@@ -8,6 +8,7 @@ class ExtractorFactory:
         extension = extension.lower()
 
         if extension == ".txt":
+            ## first stage
 
             from implementations.txt_extractor import TxtExtractor
             return TxtExtractor()
