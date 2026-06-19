@@ -1,7 +1,7 @@
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 class Chunker:
-    def __init__(self, chunk_size=1000, overlap=200):
+    def __init__(self, chunk_size=200, overlap=20):
         self.chunk_size = chunk_size
         self.overlap = overlap
 
