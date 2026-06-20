@@ -1,3 +1,18 @@
+# LangChain Core and Integrations
 langchain
-langchain_community
-pymupdf
+langchain-core
+langchain-community
+langchain-text-splitters
+
+# Document Extraction Dependencies
+pymupdf      # Required for PDF extraction (PyMuPDFLoader)
+docx2txt     # Required for DOCX extraction (Docx2txtLoader)
+unstructured # Required for PowerPoint extraction (UnstructuredPowerPointLoader)
+python-pptx  # Required for PowerPoint file parsing
+
+# API Development (FastAPI stub ready)
+fastapi
+uvicorn
+
+# Testing
+pytest
