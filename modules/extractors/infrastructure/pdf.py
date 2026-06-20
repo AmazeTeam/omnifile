@@ -7,3 +7,4 @@ class PDFExtractor(Extractor):
 
     def extract(self, path: Path) -> str:
         return PyMuPDFLoader(path).load()
+    
