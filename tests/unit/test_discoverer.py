@@ -1,133 +1,138 @@
-import unittest
-import tempfile
-from pathlib import Path
+import pytest
 from datetime import datetime
-from modules.indexing.orchestration.application.discoverer import FileDiscoverer
+from pathlib import Path
+from omnifile.modules.extractors.infrastructure.discoverer import File_Discoverer
 
-class TestFileDiscoverer(unittest.TestCase):
-    def setUp(self):
-        # Create a temporary directory structure for testing
-        self.test_dir = tempfile.TemporaryDirectory()
-        self.root_path = Path(self.test_dir.name)
 
-        # Create some files and directories
-        # Supported extensions default: pdf, docx, pptx, txt, csv, md
-        self.pdf_file = self.root_path / "document.pdf"
-        self.pdf_file.touch()
+def make_file(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("sample content")
+    return path
 
-        self.txt_file = self.root_path / "notes.txt"
-        self.txt_file.touch()
 
-        # Unsupported extension
-        self.png_file = self.root_path / "image.png"
-        self.png_file.touch()
+@pytest.fixture
+def sample_tree(tmp_path: Path) -> dict[str, Path]:
+    files = {
+        "pdf": make_file(tmp_path / "document.pdf"),
+        "txt": make_file(tmp_path / "notes.txt"),
+        "png": make_file(tmp_path / "image.png"),
+        "hidden_file": make_file(tmp_path / ".hidden.txt"),
+        "sub_pdf": make_file(tmp_path / "projects" / "project_doc.pdf"),
+        "ignored_pdf": make_file(tmp_path / "node_modules" / "package_doc.pdf"),
+        "hidden_dir_pdf": make_file(tmp_path / ".secret" / "secret_doc.pdf"),
+        "custom_ignored_pdf": make_file(tmp_path / "archive" / "archive_doc.pdf"),
+    }
+    return files
 
-        # Hidden file
-        self.hidden_file = self.root_path / ".ignored_file.txt"
-        self.hidden_file.touch()
 
-        # Subdirectory (not ignored)
-        self.sub_dir = self.root_path / "projects"
-        self.sub_dir.mkdir()
-        self.sub_pdf = self.sub_dir / "project_doc.pdf"
-        self.sub_pdf.touch()
+def test_discover_path_recursively_returns_supported_files(sample_tree: dict[str, Path], tmp_path: Path) -> None:
+    discoverer = File_Discoverer()
 
-        # Ignored subdirectory
-        self.ignored_dir = self.root_path / "node_modules"
-        self.ignored_dir.mkdir()
-        self.ignored_pdf = self.ignored_dir / "package_doc.pdf"
-        self.ignored_pdf.touch()
+    results = list(discoverer.discover_path(tmp_path, recursive=True))
 
-        # Hidden subdirectory
-        self.hidden_dir = self.root_path / ".git"
-        self.hidden_dir.mkdir()
-        self.hidden_pdf = self.hidden_dir / "git_doc.pdf"
-        self.hidden_pdf.touch()
+    assert {item.path for item in results} == {
+        sample_tree["pdf"].resolve(),
+        sample_tree["txt"].resolve(),
+        sample_tree["hidden_file"].resolve(),
+        sample_tree["sub_pdf"].resolve(),
+        sample_tree["custom_ignored_pdf"].resolve(),
+    }
 
-    def tearDown(self):
-        self.test_dir.cleanup()
 
-    def test_default_recursive_discovery(self):
-        discoverer = FileDiscoverer()
-        results = discoverer.discover(self.root_path, recursive=True)
-        
-        # Should find: document.pdf, notes.txt, projects/project_doc.pdf
-        # Should NOT find: image.png (unsupported), .ignored_file.txt (hidden), node_modules/package_doc.pdf (ignored), .git/git_doc.pdf (hidden dir)
-        discovered_paths = {r["path"] for r in results}
-        
-        self.assertEqual(len(discovered_paths), 3)
-        self.assertIn(str(self.pdf_file.resolve()), discovered_paths)
-        self.assertIn(str(self.txt_file.resolve()), discovered_paths)
-        self.assertIn(str(self.sub_pdf.resolve()), discovered_paths)
-        self.assertNotIn(str(self.png_file.resolve()), discovered_paths)
-        self.assertNotIn(str(self.hidden_file.resolve()), discovered_paths)
-        self.assertNotIn(str(self.ignored_pdf.resolve()), discovered_paths)
-        self.assertNotIn(str(self.hidden_pdf.resolve()), discovered_paths)
+def test_discover_path_non_recursive_skips_subdirectories(sample_tree: dict[str, Path], tmp_path: Path) -> None:
+    discoverer = File_Discoverer()
 
-    def test_non_recursive_discovery(self):
-        discoverer = FileDiscoverer()
-        results = discoverer.discover(self.root_path, recursive=False)
-        
-        # Should find: document.pdf, notes.txt
-        # Should NOT find: projects/project_doc.pdf
-        discovered_paths = {r["path"] for r in results}
-        
-        self.assertEqual(len(discovered_paths), 2)
-        self.assertIn(str(self.pdf_file.resolve()), discovered_paths)
-        self.assertIn(str(self.txt_file.resolve()), discovered_paths)
-        self.assertNotIn(str(self.sub_pdf.resolve()), discovered_paths)
+    results = list(discoverer.discover_path(tmp_path, recursive=False))
 
-    def test_custom_extensions(self):
-        discoverer = FileDiscoverer(supported_extensions={"png"})
-        results = discoverer.discover(self.root_path, recursive=True)
-        
-        discovered_paths = {r["path"] for r in results}
-        self.assertEqual(len(discovered_paths), 1)
-        self.assertIn(str(self.png_file.resolve()), discovered_paths)
+    assert {item.path for item in results} == {
+        sample_tree["pdf"].resolve(),
+        sample_tree["txt"].resolve(),
+        sample_tree["hidden_file"].resolve(),
+    }
 
-    def test_not_ignore_hidden(self):
-        discoverer = FileDiscoverer(ignore_hidden=False)
-        results = discoverer.discover(self.root_path, recursive=True)
-        
-        discovered_paths = {r["path"] for r in results}
-        # pdf, txt, project_doc.pdf, and .ignored_file.txt should be discovered (total 4)
-        self.assertIn(str(self.hidden_file.resolve()), discovered_paths)
 
-    def test_custom_ignored_directories(self):
-        discoverer = FileDiscoverer(ignored_directories={"projects"})
-        results = discoverer.discover(self.root_path, recursive=True)
-        
-        discovered_paths = {r["path"] for r in results}
-        # should ignore projects/project_doc.pdf, but now node_modules/package_doc.pdf will be found!
-        self.assertNotIn(str(self.sub_pdf.resolve()), discovered_paths)
-        self.assertIn(str(self.ignored_pdf.resolve()), discovered_paths)
+def test_discover_path_ignores_hidden_files_and_directories(sample_tree: dict[str, Path], tmp_path: Path) -> None:
+    discoverer = File_Discoverer()
 
-    def test_invalid_path_raises(self):
-        discoverer = FileDiscoverer()
-        with self.assertRaises(FileNotFoundError):
-            discoverer.discover(self.root_path / "non_existent_directory")
+    results = list(discoverer.discover_path(tmp_path, recursive=True))
+    discovered_paths = {item.path for item in results}
 
-    def test_file_metadata_structure(self):
-        discoverer = FileDiscoverer()
-        results = discoverer.discover(self.root_path, recursive=False)
-        
-        self.assertTrue(len(results) > 0)
-        metadata = results[0]
-        
-        self.assertIn("path", metadata)
-        self.assertIn("name", metadata)
-        self.assertIn("extension", metadata)
-        self.assertIn("size_bytes", metadata)
-        self.assertIn("last_modified", metadata)
-        self.assertIn("created_at", metadata)
-        
-        # Check type correctness
-        self.assertIsInstance(metadata["path"], str)
-        self.assertIsInstance(metadata["name"], str)
-        self.assertIsInstance(metadata["extension"], str)
-        self.assertIsInstance(metadata["size_bytes"], int)
-        self.assertIsInstance(metadata["last_modified"], str)
-        self.assertIsInstance(metadata["created_at"], str)
+    assert sample_tree["hidden_dir_pdf"].resolve() not in discovered_paths
+    assert sample_tree["hidden_file"].resolve() in discovered_paths
 
-if __name__ == "__main__":
-    unittest.main()
+
+def test_discover_path_allows_hidden_entries_when_configured(sample_tree: dict[str, Path], tmp_path: Path) -> None:
+    discoverer = File_Discoverer(ignore_hidden=False)
+
+    results = list(discoverer.discover_path(tmp_path, recursive=True))
+    discovered_paths = {item.path for item in results}
+
+    assert sample_tree["hidden_file"].resolve() in discovered_paths
+    assert sample_tree["hidden_dir_pdf"].resolve() in discovered_paths
+
+
+def test_discover_path_ignores_configured_directories(sample_tree: dict[str, Path], tmp_path: Path) -> None:
+    discoverer = File_Discoverer(ignored_directories={"projects", "archive"})
+
+    results = list(discoverer.discover_path(tmp_path, recursive=True))
+    discovered_paths = {item.path for item in results}
+
+    assert sample_tree["sub_pdf"].resolve() not in discovered_paths
+    assert sample_tree["custom_ignored_pdf"].resolve() not in discovered_paths
+    assert sample_tree["pdf"].resolve() in discovered_paths
+
+
+def test_discover_path_uses_custom_supported_extensions(sample_tree: dict[str, Path], tmp_path: Path) -> None:
+    discoverer = File_Discoverer(supported_extensions={"png"})
+
+    results = list(discoverer.discover_path(tmp_path, recursive=True))
+
+    assert [item.path for item in results] == [sample_tree["png"].resolve()]
+
+
+def test_discover_path_raises_for_missing_path(tmp_path: Path) -> None:
+    discoverer = File_Discoverer()
+
+    with pytest.raises(FileNotFoundError):
+        list(discoverer.discover_path(tmp_path / "missing"))
+
+
+def test_discover_path_raises_for_file_instead_of_directory(tmp_path: Path) -> None:
+    discoverer = File_Discoverer()
+    file_path = make_file(tmp_path / "standalone.pdf")
+
+    with pytest.raises(NotADirectoryError):
+        list(discoverer.discover_path(file_path))
+
+
+def test_get_metadata_returns_expected_fields_for_a_real_file(tmp_path: Path) -> None:
+    discoverer = File_Discoverer()
+    file_path = make_file(tmp_path / "report.pdf")
+
+    metadata = discoverer.get_metadata(file_path)
+
+    assert metadata.path == file_path
+    assert metadata.name == "report"
+    assert metadata.extension == "pdf"
+    assert metadata.size_bytes == file_path.stat().st_size
+    assert isinstance(metadata.created_at, datetime)
+    assert isinstance(metadata.last_modified, datetime)
+
+
+def test_get_metadata_returns_none_fields_when_stat_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    discoverer = File_Discoverer()
+    file_path = make_file(tmp_path / "broken.pdf")
+
+    def fail_stat(_: Path) -> None:
+        raise OSError("stat failed")
+
+    monkeypatch.setattr("omnifile.modules.extractors.infrastructure.discoverer.os.stat", fail_stat)
+
+    metadata = discoverer.get_metadata(file_path)
+
+    assert metadata.path == file_path
+    assert metadata.name is None
+    assert metadata.extension is None
+    assert metadata.size_bytes is None
+    assert metadata.created_at is None
+    assert metadata.last_modified is None
