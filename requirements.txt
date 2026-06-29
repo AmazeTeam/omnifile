@@ -1,3 +1,9 @@
 langchain
 langchain_community
 pymupdf
+
+#Database
+SQLAlchemy>=2.0.0
+faiss-cpu
+numpy
+sentence-transformers
