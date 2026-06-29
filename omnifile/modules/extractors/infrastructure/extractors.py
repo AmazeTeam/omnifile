@@ -33,14 +33,7 @@ class PPTExtractor(Extractor):
                 )
 
         return documents
-    
 
-# class PDFExtractor(Extractor):
-#     def __init__(self):
-#         super().__init__()
-
-#     def extract(self, path: Path) -> list[Document]:
-#         return PyMuPDFLoader(path).load()
 
 class PDFExtractor(Extractor):
     def __init__(self):
