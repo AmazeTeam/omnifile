@@ -1,0 +1,79 @@
+from pathlib import Path
+
+import docx2txt
+import fitz
+from langchain_core.documents import Document
+from pptx import Presentation
+from omnifile.modules.extractors.contracts.extractor import Extractor
+
+class PPTExtractor(Extractor):
+    def __init__(self):
+        super().__init__()
+
+    def extract(self, path: Path) -> list[Document]:
+        presentation = Presentation(str(path))
+        documents: list[Document] = []
+
+        for slide_number, slide in enumerate(presentation.slides, start=1):
+            text_parts = []
+            for shape in slide.shapes:
+                text = getattr(shape, "text", None)
+                if not isinstance(text, str):
+                    continue
+                text = text.strip()
+                if text:
+                    text_parts.append(text)
+
+            if text_parts:
+                documents.append(
+                    Document(
+                        page_content="\n".join(text_parts),
+                        metadata={"source": str(path), "slide": slide_number},
+                    )
+                )
+
+        return documents
+    
+
+# class PDFExtractor(Extractor):
+#     def __init__(self):
+#         super().__init__()
+
+#     def extract(self, path: Path) -> list[Document]:
+#         return PyMuPDFLoader(path).load()
+
+class PDFExtractor(Extractor):
+    def __init__(self):
+        super().__init__()
+
+    def extract(self, path: Path) -> list[Document]:
+        documents: list[Document] = []
+        with fitz.open(str(path)) as pdf:
+            for page_number in range(pdf.page_count):
+                page = pdf.load_page(page_number)
+                text = page.get_text().strip()
+                if text:
+                    documents.append(
+                        Document(
+                            page_content=text,
+                            metadata={"source": str(path), "page": page_number + 1},
+                        )
+                    )
+        return documents
+    
+
+class DOCXExtractor(Extractor):
+    def __init__(self):
+        super().__init__()
+
+    def extract(self, path: Path) -> list[Document]:
+        text = docx2txt.process(str(path))
+        if not text:
+            return []
+
+        return [
+            Document(
+                page_content=text.strip(),
+                metadata={"source": str(path)},
+            )
+        ]
