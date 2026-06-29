@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omnifile"
+version = "0.1.0"
+description = "AI-powered document processing and retrieval engine."
+readme = "README.md"
+requires-python = ">=3.11"
+
+dependencies = [
+    # LangChain
+    "langchain",
+    "langchain-core",
+    "langchain-community",
+    "langchain-text-splitters",
+
+    # Document extraction
+    "pymupdf",
+    "docx2txt",
+    "unstructured",
+    "python-pptx",
+
+    # API
+    "fastapi",
+    "uvicorn",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
