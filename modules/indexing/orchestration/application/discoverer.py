@@ -116,9 +116,13 @@ class FileDiscoverer:
             return None
 
             
-files = FileDiscoverer().discover("C:/Users/Marawan Ragab/Desktop/test", recursive=True)
-for i in files:
-    print(i)
+if __name__ == "__main__":
+    try:
+        files = FileDiscoverer().discover("C:/Users/Marawan Ragab/Desktop/test", recursive=True)
+        for i in files:
+            print(i)
+    except FileNotFoundError as e:
+        print(f"Skipping local testing: {e}")
 
 #clean this class
 #use hash to remove dublicates
