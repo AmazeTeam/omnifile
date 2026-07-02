@@ -7,8 +7,8 @@ class IBuffer(ABC):
     """Generic buffer contract. Each buffer implements save/load/claim its own way."""
 
     @abstractmethod
-    def save(self, record: dict) -> int:
-        """Insert a record. Returns the new row ID."""
+    def save(self, record: dict) -> str:
+        """Insert a record. Returns the job ID."""
         pass
 
     @abstractmethod
@@ -17,16 +17,16 @@ class IBuffer(ABC):
         pass
 
     @abstractmethod
-    def update_status(self, record_id: int, status: str, **kwargs) -> None:
+    def update_status(self, job_id: str, status: str, **kwargs) -> None:
         """Update status and optional extra fields (error_code, error_msg, etc.)."""
         pass
 
     @abstractmethod
-    def get_by_job_id(self, job_id: int) -> List[dict]:
+    def get_by_job_id(self, job_id: str) -> List[dict]:
         """Get all records belonging to a job."""
         pass
 
     @abstractmethod
-    def delete_by_job_id(self, job_id: int) -> None:
+    def delete_by_job_id(self, job_id: str) -> None:
         """Clean up all records for a completed job."""
         pass

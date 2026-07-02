@@ -1,7 +1,8 @@
 import pytest
 from datetime import datetime
 from pathlib import Path
-from omnifile.modules.extractors.infrastructure.discoverer import File_Discoverer
+from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
+from omnifile.modules.discoverer.infrastructure import discoverer as discoverer_module
 
 
 def make_file(path: Path) -> Path:
@@ -126,7 +127,7 @@ def test_get_metadata_returns_none_fields_when_stat_fails(monkeypatch: pytest.Mo
     def fail_stat(_: Path) -> None:
         raise OSError("stat failed")
 
-    monkeypatch.setattr("omnifile.modules.extractors.infrastructure.discoverer.os.stat", fail_stat)
+    monkeypatch.setattr(discoverer_module.os, "stat", fail_stat)
 
     metadata = discoverer.get_metadata(file_path)
 
