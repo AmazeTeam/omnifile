@@ -4,7 +4,7 @@ import docx2txt
 import fitz
 from langchain_core.documents import Document
 from pptx import Presentation
-from omnifile.modules.extractors.contracts.extractor import Extractor
+from omnifile.modules.extractor.contracts.extractor import Extractor
 
 class PPTExtractor(Extractor):
     def __init__(self):

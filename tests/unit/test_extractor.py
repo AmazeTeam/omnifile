@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from langchain_core.documents import Document
 
-from omnifile.modules.extractors.contracts.extractor import Extractor
-from omnifile.modules.extractors.infrastructure import extractors as extractor_module
+from omnifile.modules.extractor.contracts.extractor import Extractor
+from omnifile.modules.extractor.infrastructure import extractors as extractor_module
 
 
 class FakePDFPage:
@@ -47,6 +47,14 @@ class FakePresentation:
         self.slides = [FakePPTSlide(slide) for slide in slides]
 
 
+class FakeFitz:
+    def __init__(self, doc: FakePDFDoc) -> None:
+        self._doc = doc
+
+    def open(self, path: str) -> FakePDFDoc:
+        return self._doc
+
+
 def test_extractor_base_class_cannot_be_instantiated() -> None:
     with pytest.raises(TypeError):
         Extractor()
@@ -55,7 +63,7 @@ def test_extractor_base_class_cannot_be_instantiated() -> None:
 def test_pdf_extractor_reads_each_page(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fake_doc = FakePDFDoc(["first page", "second page"])
 
-    monkeypatch.setattr(extractor_module.fitz, "open", lambda path: fake_doc)
+    monkeypatch.setattr(extractor_module, "fitz", FakeFitz(fake_doc))
 
     extractor = extractor_module.PDFExtractor()
     result = extractor.extract(tmp_path / "report.pdf")
@@ -69,7 +77,7 @@ def test_pdf_extractor_reads_each_page(monkeypatch: pytest.MonkeyPatch, tmp_path
 def test_pdf_extractor_skips_blank_pages(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fake_doc = FakePDFDoc(["", "  "])
 
-    monkeypatch.setattr(extractor_module.fitz, "open", lambda path: fake_doc)
+    monkeypatch.setattr(extractor_module, "fitz", FakeFitz(fake_doc))
 
     extractor = extractor_module.PDFExtractor()
     result = extractor.extract(tmp_path / "empty.pdf")

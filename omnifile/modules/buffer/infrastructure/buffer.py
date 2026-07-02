@@ -1,26 +1,32 @@
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from omnifile.modules.buffer.contracts.buffer import IBuffer
+from omnifile.modules.config.buffers_init import ALL_TABLES
 
 
 def _now() -> str:
-    return datetime.utcnow().isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 class SQLiteBase:
-    """Shared connection helper."""
-
     def __init__(self, db_path: str):
         self.db_path = db_path
+        self._init_db()
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
+
+    def _init_db(self):
+        with self._conn() as conn:
+            for sql in ALL_TABLES:
+                conn.executescript(sql)
+            conn.commit()
 
     def _execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._conn() as conn:
@@ -42,90 +48,54 @@ class JobsBuffer(IBuffer, SQLiteBase):
     """The single queue for all indexing jobs."""
 
     def __init__(self, db_path: str):
-        super().__init__(db_path)
-        self._execute("""
-            CREATE TABLE IF NOT EXISTS jobs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                file_path TEXT NOT NULL UNIQUE,
-                status TEXT NOT NULL DEFAULT 'discovered',
-                error_code TEXT,
-                error_msg TEXT,
-                retry_count INTEGER DEFAULT 0,
-                retry_after TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """)
-        self._execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status)")
+        SQLiteBase.__init__(self, db_path)
 
-    def save(self, record: dict) -> int:
+    def save(self, record: dict) -> str:
         now = _now()
-        cursor = self._execute(
-            "INSERT INTO jobs (file_path, status, created_at, updated_at) VALUES (?, ?, ?, ?)",
-            (record["file_path"], record.get("status", "discovered"), now, now)
-        )
-        return cursor.lastrowid
+        self._execute(
+            """INSERT OR IGNORE INTO jobs (job_id, file_path, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)""",
+            (record["job_id"], record["file_path"],record.get("status", "discovered"), now, now))
+        return record["job_id"]
 
     def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT * FROM jobs WHERE status = ? ORDER BY id ASC LIMIT 1",(from_status,)).fetchone()
+            row = conn.execute("SELECT * FROM jobs WHERE status = ? ORDER BY created_at ASC LIMIT 1",(from_status,)).fetchone()
             if row is None:
                 conn.commit()
                 return None
-
             now = _now()
-            conn.execute(
-                "UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?",(to_status, now, row["id"]))
+            conn.execute("UPDATE jobs SET status = ?, updated_at = ? WHERE job_id = ?",(to_status, now, row["job_id"]))
             conn.commit()
             return {**dict(row), "status": to_status, "updated_at": now}
 
-    def update_status(self, record_id: int, status: str, **kwargs) -> None:
+    def update_status(self, job_id: str, status: str, **kwargs) -> None:
         fields = {"status": status, "updated_at": _now()}
-        fields.update(kwargs)  # error_code, error_msg, retry_count, etc.
+        fields.update(kwargs)
         columns = ", ".join(f"{k} = ?" for k in fields)
-        self._execute(
-            f"UPDATE jobs SET {columns} WHERE id = ?",
-            (*fields.values(), record_id)
-        )
+        self._execute(f"UPDATE jobs SET {columns} WHERE job_id = ?",(*fields.values(), job_id))
 
-    def get_by_job_id(self, job_id: int) -> List[dict]:
-        row = self._fetchone("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    def get_by_job_id(self, job_id: str) -> List[dict]:
+        row = self._fetchone("SELECT * FROM jobs WHERE job_id = ?", (job_id,))
         return [row] if row else []
 
-    def delete_by_job_id(self, job_id: int) -> None:
-        self._execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+    def delete_by_job_id(self, job_id: str) -> None:
+        self._execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
 
+    def exists(self, file_path: str) -> bool:
+        row = self._fetchone("SELECT 1 FROM jobs WHERE file_path = ? LIMIT 1", (file_path,))
+        return row is not None
 
 class MetadataBuffer(IBuffer, SQLiteBase):
     """Buffer for basic and inferred file metadata."""
 
     def __init__(self, db_path: str):
-        super().__init__(db_path)
-        self._execute("""
-            CREATE TABLE IF NOT EXISTS metadata_buffer (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                job_id INTEGER NOT NULL UNIQUE,
-                path TEXT,
-                name TEXT,
-                extension TEXT,
-                size_bytes INTEGER,
-                created_at_file TEXT,
-                last_modified TEXT,
-                title TEXT,
-                author TEXT,
-                page_count INTEGER,
-                language TEXT,
-                summary TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """)
+        SQLiteBase.__init__(self, db_path)
 
-    def save(self, record: dict) -> int:
+    def save(self, record: dict) -> str:
         now = _now()
-        cursor = self._execute(
-            """INSERT INTO metadata_buffer 
+        self._execute(
+            """INSERT OR REPLACE INTO metadata_buffer 
                (job_id, path, name, extension, size_bytes, created_at_file, last_modified,
                 title, author, page_count, language, summary, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -135,122 +105,91 @@ class MetadataBuffer(IBuffer, SQLiteBase):
              record.get("title"), record.get("author"), record.get("page_count"),
              record.get("language"), record.get("summary"), now, now)
         )
-        return cursor.lastrowid
+        return record["job_id"]
 
     def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
-        """Metadata has no queue. Always returns None."""
-        return None
+        raise NotImplementedError("MetadataBuffer does not support claim_next()")
 
-    def update_status(self, record_id: int, status: str, **kwargs) -> None:
-        """Metadata has no status. Updates title/author/language/summary instead."""
+    def update_status(self, job_id: str, status: str, **kwargs) -> None:
         fields = {k: v for k, v in kwargs.items() if v is not None}
         if not fields:
             return
         fields["updated_at"] = _now()
         columns = ", ".join(f"{k} = ?" for k in fields)
         self._execute(
-            f"UPDATE metadata_buffer SET {columns} WHERE id = ?",
-            (*fields.values(), record_id)
+            f"UPDATE metadata_buffer SET {columns} WHERE job_id = ?",
+            (*fields.values(), job_id)
         )
 
-    def get_by_job_id(self, job_id: int) -> List[dict]:
+    def get_by_job_id(self, job_id: str) -> List[dict]:
         row = self._fetchone("SELECT * FROM metadata_buffer WHERE job_id = ?", (job_id,))
         return [row] if row else []
 
-    def delete_by_job_id(self, job_id: int) -> None:
+    def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM metadata_buffer WHERE job_id = ?", (job_id,))
 
-
 class ChunksBuffer(IBuffer, SQLiteBase):
-    """Buffer for extracted text chunks."""
+    """Buffer for extracted text chunks. PK is (job_id, chunk_index)."""
 
     def __init__(self, db_path: str):
-        super().__init__(db_path)
-        self._execute("""
-            CREATE TABLE IF NOT EXISTS chunks_buffer (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                job_id INTEGER NOT NULL,
-                chunk_index INTEGER NOT NULL,
-                text TEXT NOT NULL,
-                start_offset INTEGER,
-                end_offset INTEGER,
-                page_number INTEGER,
-                section_title TEXT,
-                paragraph_index INTEGER,
-                created_at TEXT NOT NULL
-            )
-        """)
-        self._execute("CREATE INDEX IF NOT EXISTS idx_chunks_job ON chunks_buffer(job_id)")
+        SQLiteBase.__init__(self, db_path)
 
-    def save(self, record: dict) -> int:
-        now = _now()
-        cursor = self._execute(
-            """INSERT INTO chunks_buffer 
+    def save(self, record: dict) -> str:
+        self._execute(
+            """INSERT OR REPLACE INTO chunks_buffer 
                (job_id, chunk_index, text, start_offset, end_offset, 
                 page_number, section_title, paragraph_index, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (record["job_id"], record["chunk_index"], record["text"],
              record.get("start_offset"), record.get("end_offset"),
              record.get("page_number"), record.get("section_title"),
-             record.get("paragraph_index"), now)
+             record.get("paragraph_index"), _now())
         )
-        return cursor.lastrowid
+        return record["job_id"]
 
     def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
-        """Chunks have no queue. Always returns None."""
-        return None
+        raise NotImplementedError("ChunksBuffer does not support claim_next()")
 
-    def update_status(self, record_id: int, status: str, **kwargs) -> None:
-        """Chunks have no status. No-op."""
-        pass
+    def update_status(self, job_id: str, status: str, **kwargs) -> None:
+        raise NotImplementedError("ChunksBuffer does not support update_status()")
 
-    def get_by_job_id(self, job_id: int) -> List[dict]:
+    def get_by_job_id(self, job_id: str) -> List[dict]:
         return self._fetchall(
             "SELECT * FROM chunks_buffer WHERE job_id = ? ORDER BY chunk_index ASC",
             (job_id,)
         )
 
-    def delete_by_job_id(self, job_id: int) -> None:
+    def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM chunks_buffer WHERE job_id = ?", (job_id,))
 
-
 class VectorBuffer(IBuffer, SQLiteBase):
-    """Buffer for embedding vectors before permanent storage."""
+    """Buffer for embedding vectors. PK is (job_id, chunk_index)."""
 
     def __init__(self, db_path: str):
-        super().__init__(db_path)
-        self._execute("""
-            CREATE TABLE IF NOT EXISTS vector_buffer (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                job_id INTEGER NOT NULL,
-                chunk_id INTEGER NOT NULL,
-                vector TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-        """)
-        self._execute("CREATE INDEX IF NOT EXISTS idx_vectors_job ON vector_buffer(job_id)")
+        SQLiteBase.__init__(self, db_path)
 
-    def save(self, record: dict) -> int:
-        now = _now()
-        cursor = self._execute(
-            "INSERT INTO vector_buffer (job_id, chunk_id, vector, created_at) VALUES (?, ?, ?, ?)",
-            (record["job_id"], record["chunk_id"], json.dumps(record["vector"]), now)
+    def save(self, record: dict) -> str:
+        self._execute(
+            "INSERT OR REPLACE INTO vector_buffer (job_id, chunk_index, vector, created_at) VALUES (?, ?, ?, ?)",
+            (record["job_id"], record["chunk_index"], json.dumps(record["vector"]), _now())
         )
-        return cursor.lastrowid
+        return record["job_id"]
 
     def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
-        """Vectors have no queue. Always returns None."""
-        return None
+        raise NotImplementedError("VectorBuffer does not support claim_next()")
 
-    def update_status(self, record_id: int, status: str, **kwargs) -> None:
-        """Vectors have no status. No-op."""
-        pass
+    def update_status(self, job_id: str, status: str, **kwargs) -> None:
+        raise NotImplementedError("VectorBuffer does not support update_status()")
 
-    def get_by_job_id(self, job_id: int) -> List[dict]:
-        rows = self._fetchall("SELECT * FROM vector_buffer WHERE job_id = ?", (job_id,))
+    def get_by_job_id(self, job_id: str) -> List[dict]:
+        rows = self._fetchall(
+            "SELECT * FROM vector_buffer WHERE job_id = ? ORDER BY chunk_index ASC",
+            (job_id,)
+        )
         for row in rows:
             row["vector"] = json.loads(row["vector"])
         return rows
 
-    def delete_by_job_id(self, job_id: int) -> None:
+    def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM vector_buffer WHERE job_id = ?", (job_id,))
+
