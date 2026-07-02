@@ -62,12 +62,7 @@ class FaissStore(IVectorStore):
     - ``created_at`` is recorded once and never overwritten on subsequent saves.
     """
 
-    def __init__(
-        self,
-        dimension: int,
-        index_dir: str | Path = "data/faiss",
-        embedding_model: str = "unknown",
-    ) -> None:
+    def __init__(self, dimension: int, index_dir: str | Path = "data/faiss", embedding_model: str = "unknown",) -> None:
 
         if dimension <= 0:
             raise ValueError("Embedding dimension must be positive.")
@@ -193,9 +188,10 @@ class FaissStore(IVectorStore):
     def _validate_metadata_consistency(self) -> None:
         """
         Cross-check the on-disk metadata against this instance's config.
+        Raises ``FaissStoreError`` if dimension or model are inconsistent, [oooooooooo, 1, oooppppppoooo ,1]
 
-        Raises ``FaissStoreError`` if dimension or model are inconsistent,
-        which prevents a wrong index file from silently producing garbage
+
+        which prevents a wrong index file from silently producing garbage  ######========>>>[id, embedding]
         search results.
         """
         meta = self._load_metadata()
@@ -240,6 +236,7 @@ class FaissStore(IVectorStore):
         Cleanup: if ``faiss.write_index`` raises, the temp file is
         deleted so no orphaned files accumulate.
         """
+        
         with self._lock:
             # ── 1. Write index to a temp file ─────────────────────────
             fd, tmp_index_name = tempfile.mkstemp(
@@ -306,11 +303,7 @@ class FaissStore(IVectorStore):
     # CRUD Operations
     # ------------------------------------------------------------------
 
-    def add(
-        self,
-        ids: np.ndarray,
-        embeddings: np.ndarray,
-    ) -> None:
+    def add(self, ids: np.ndarray, embeddings: np.ndarray,) -> None:
         """
         Add embeddings to the index.
 
@@ -340,11 +333,7 @@ class FaissStore(IVectorStore):
                 self._index.ntotal,
             )
 
-    def search(
-        self,
-        query_embedding: np.ndarray,
-        top_k: int = 5,
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def search(self, query_embedding: np.ndarray, top_k: int = 5,) -> tuple[np.ndarray, np.ndarray]:
         """
         Search for the nearest neighbours of ``query_embedding``.
 
