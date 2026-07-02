@@ -3,7 +3,7 @@ import logging
 from pathlib import Path
 from typing import Set, Optional
 from datetime import datetime
-from omnifile.modules.schemas import FileMetadata
+from omnifile.modules.config.schemas import FileMetadata
 
 class File_Discoverer:
     def __init__(
