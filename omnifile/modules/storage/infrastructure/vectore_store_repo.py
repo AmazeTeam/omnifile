@@ -17,9 +17,8 @@ from ..contracts.vector_store import IVectorStore
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Custom exceptions
-# ---------------------------------------------------------------------------
+
+#Custome Exception
 
 class FaissStoreError(Exception):
     """Base exception for the FAISS store."""
@@ -41,9 +40,7 @@ class DuplicateVectorError(FaissStoreError):
     """Raised when attempting to add IDs that already exist in the index."""
 
 
-# ---------------------------------------------------------------------------
-# FaissStore
-# ---------------------------------------------------------------------------
+
 
 class FaissStore(IVectorStore):
     """
@@ -88,9 +85,7 @@ class FaissStore(IVectorStore):
 
         self._index = self._load_or_create_index()
 
-    # ------------------------------------------------------------------
-    # Public properties (read-only access to internal state)
-    # ------------------------------------------------------------------
+  
 
     @property
     def dimension(self) -> int:
@@ -108,9 +103,7 @@ class FaissStore(IVectorStore):
     def meta_file(self) -> Path:
         return self._meta_file
 
-    # ------------------------------------------------------------------
-    # Initialization
-    # ------------------------------------------------------------------
+ 
 
     def _load_or_create_index(self) -> faiss.IndexIDMap2:
         if self._index_file.exists():
@@ -124,10 +117,8 @@ class FaissStore(IVectorStore):
         self._write_metadata()
         return index
 
-    # ------------------------------------------------------------------
+    
     # Validation helpers
-    # ------------------------------------------------------------------
-
     def _validate_embeddings(self, embeddings: np.ndarray) -> np.ndarray:
         if not isinstance(embeddings, np.ndarray):
             raise InvalidEmbeddingError("Embeddings must be numpy.ndarray.")
@@ -163,10 +154,8 @@ class FaissStore(IVectorStore):
 
         return ids
 
-    # ------------------------------------------------------------------
+    
     # Metadata
-    # ------------------------------------------------------------------
-
     def _metadata(self) -> dict[str, Any]:
         return {
             "version": 1,
@@ -225,9 +214,6 @@ class FaissStore(IVectorStore):
             # Restore the original creation timestamp from disk.
             self._created_at = meta["created_at"]
 
-    # ------------------------------------------------------------------
-    # Persistence
-    # ------------------------------------------------------------------
 
     def save(self) -> None:
         """
@@ -302,15 +288,10 @@ class FaissStore(IVectorStore):
             )
             return index
 
-    # ------------------------------------------------------------------
+    
     # CRUD Operations
-    # ------------------------------------------------------------------
 
-    def add(
-        self,
-        ids: np.ndarray,
-        embeddings: np.ndarray,
-    ) -> None:
+    def add(self,ids: np.ndarray,embeddings: np.ndarray) -> None:
         """
         Add embeddings to the index.
 
@@ -340,11 +321,7 @@ class FaissStore(IVectorStore):
                 self._index.ntotal,
             )
 
-    def search(
-        self,
-        query_embedding: np.ndarray,
-        top_k: int = 5,
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def search(self,query_embedding: np.ndarray,top_k: int = 5) -> tuple[np.ndarray, np.ndarray]:
         """
         Search for the nearest neighbours of ``query_embedding``.
 
@@ -425,9 +402,8 @@ class FaissStore(IVectorStore):
             )
             logger.warning("FAISS index cleared.")
 
-    # ------------------------------------------------------------------
+
     # Statistics & Introspection
-    # ------------------------------------------------------------------
 
     @property
     def size(self) -> int:
@@ -477,9 +453,8 @@ class FaissStore(IVectorStore):
                 "embedding_model": self._embedding_model,
             }
 
-    # ------------------------------------------------------------------
+ 
     # Python helpers
-    # ------------------------------------------------------------------
 
     def __len__(self) -> int:
         return self._index.ntotal

@@ -1,111 +1,84 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
 
 
-def main():
-    print("=" * 60)
-    print("Creating FAISS Store...")
-    print("=" * 60)
-
-    store = FaissStore(
-        dimension=384,
-        index_dir=Path("data/faiss"),
-        embedding_model="all-MiniLM-L6-v2",
-    )
-
-    print(store)
-
-    # ---------------------------------------------------
-    # Create Dummy Data
-    # ---------------------------------------------------
-
+@pytest.fixture
+def sample_data():
     np.random.seed(42)
 
     ids = np.array([1, 2, 3, 4, 5], dtype=np.int64)
-
     embeddings = np.random.rand(5, 384).astype(np.float32)
 
-    print("\nAdding vectors...")
+    return ids, embeddings
 
-    store.add(ids, embeddings)
 
-    print(f"Vectors in index : {len(store)}")
-
-    # ---------------------------------------------------
-    # Search
-    # ---------------------------------------------------
-
-    print("\nSearching...")
-
-    query = embeddings[0]
-
-    found_ids, scores = store.search(
-        query_embedding=query,
-        top_k=3,
-    )
-
-    print("Returned IDs :", found_ids)
-    print("Scores       :", scores)
-
-    # ---------------------------------------------------
-    # Save
-    # ---------------------------------------------------
-
-    print("\nSaving index...")
-
-    store.save()
-
-    print("Saved successfully!")
-
-    # ---------------------------------------------------
-    # Load Again
-    # ---------------------------------------------------
-
-    print("\nLoading another instance...")
-
-    new_store = FaissStore(
+@pytest.fixture
+def store(tmp_path):
+    return FaissStore(
         dimension=384,
-        index_dir=Path("data/faiss"),
+        index_dir=tmp_path,
         embedding_model="all-MiniLM-L6-v2",
     )
 
-    print(f"Loaded vectors : {len(new_store)}")
+def test_add_vectors(store, sample_data):
+    ids, embeddings = sample_data
 
-    # ---------------------------------------------------
-    # Search Again
-    # ---------------------------------------------------
+    store.add(ids, embeddings)
 
-    print("\nSearching after reload...")
+    assert len(store) == 5
 
-    found_ids, scores = new_store.search(
-        query_embedding=query,
+def test_search(store, sample_data):
+    ids, embeddings = sample_data
+
+    store.add(ids, embeddings)
+
+    found_ids, scores = store.search(
+        query_embedding=embeddings[0],
         top_k=3,
     )
 
-    print("Returned IDs :", found_ids)
-    print("Scores       :", scores)
+    assert len(found_ids) == 3
+    assert len(scores) == 3
+    assert found_ids[0] == 1
 
-    # ---------------------------------------------------
-    # Remove
-    # ---------------------------------------------------
+def test_save_and_reload(tmp_path, sample_data):
+    ids, embeddings = sample_data
 
-    print("\nRemoving ID = 1")
+    store = FaissStore(
+        dimension=384,
+        index_dir=tmp_path,
+        embedding_model="all-MiniLM-L6-v2",
+    )
 
-    new_store.remove(np.array([1], dtype=np.int64))
+    store.add(ids, embeddings)
+    store.save()
 
-    print(f"Vectors left : {len(new_store)}")
+    new_store = FaissStore(
+        dimension=384,
+        index_dir=tmp_path,
+        embedding_model="all-MiniLM-L6-v2",
+    )
 
-    # ---------------------------------------------------
-    # Save Again
-    # ---------------------------------------------------
+    assert len(new_store) == 5
 
-    new_store.save()
+    found_ids, scores = new_store.search(
+        query_embedding=embeddings[0],
+        top_k=3,
+    )
 
-    print("\nEverything works successfully [OK]")
+    assert len(found_ids) == 3
+    assert len(scores) == 3
+    assert found_ids[0] == 1
 
+def test_remove(store, sample_data):
+    ids, embeddings = sample_data
 
-if __name__ == "__main__":
-    main()
+    store.add(ids, embeddings)
+
+    store.remove(np.array([1], dtype=np.int64))
+
+    assert len(store) == 4
