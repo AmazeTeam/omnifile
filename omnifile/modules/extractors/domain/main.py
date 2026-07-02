@@ -1,7 +1,7 @@
 from .. import PDFExtractor, Chunker , DOCXExtractor , PPTExtractor
 
 e = PDFExtractor()
-text = e.extract(r'C:\\Users\\ahmed\\OneDrive\\Documents\\Job Seeking\\Resumes\Ahmed_Aboalesaad.pdf')
+text = e.extract(r'..\tests\assets\test_pdf.pdf')
 chunker = Chunker()
 result = chunker.chunk(text)
 print(result)
