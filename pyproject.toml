@@ -25,6 +25,12 @@ dependencies = [
     # API
     "fastapi",
     "uvicorn",
+
+    # embedding
+    "sentence-transformers",
+    "torch",
+    "transformers",
+    "Pillow"
 ]
 
 [project.optional-dependencies]
