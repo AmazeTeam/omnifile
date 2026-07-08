@@ -6,7 +6,7 @@ import pytest
 from langchain_core.documents import Document
 
 from omnifile.modules.extractor.contracts.extractor import Extractor
-from omnifile.modules.extractor.infrastructure import extractors as extractor_module
+from omnifile.modules.extractor.infrastructure import extractor as extractor_module
 
 
 class FakePDFPage:

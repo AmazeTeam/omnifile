@@ -1,0 +1,103 @@
+import os
+from datetime import datetime, timezone
+
+import psycopg
+from psycopg.rows import dict_row
+
+from omnifile.modules.config.schemas import BasicMetadata, InferredMetadata
+from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
+from omnifile.modules.metadata_storage.domain.entities import MetadataRecord
+from omnifile.modules.metadata_storage.domain.mappers import (
+    basic_to_columns,
+    inferred_to_columns,
+    row_to_record,
+)
+from omnifile.modules.metadata_storage.infrastructure.schema import METADATA_TABLE
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class PostgresMetadataDB(MetadataDB):
+    """PostgreSQL adapter for permanent on-disk metadata storage."""
+
+    def __init__(self, database_url: str | None = None):
+        self.database_url = database_url or os.environ["METADATA_DATABASE_URL"]
+        self._ensure_schema()
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, row_factory=dict_row)
+
+    def _ensure_schema(self) -> None:
+        with self._connect() as conn:
+            conn.execute(METADATA_TABLE)
+            conn.commit()
+
+    def upsert_basic(self, job_id: str, metadata: BasicMetadata) -> None:
+        columns = basic_to_columns(metadata)
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO metadata (
+                    job_id, path, name, extension, size_bytes,
+                    created_at_file, last_modified, created_at, updated_at
+                )
+                VALUES (%(job_id)s, %(path)s, %(name)s, %(extension)s, %(size_bytes)s,
+                        %(created_at_file)s, %(last_modified)s, %(created_at)s, %(updated_at)s)
+                ON CONFLICT (job_id) DO UPDATE SET
+                    path = EXCLUDED.path,
+                    name = EXCLUDED.name,
+                    extension = EXCLUDED.extension,
+                    size_bytes = EXCLUDED.size_bytes,
+                    created_at_file = EXCLUDED.created_at_file,
+                    last_modified = EXCLUDED.last_modified,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                {"job_id": job_id, **columns, "created_at": now, "updated_at": now},
+            )
+            conn.commit()
+
+    def upsert_inferred(self, job_id: str, metadata: InferredMetadata) -> None:
+        columns = inferred_to_columns(metadata)
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO metadata (
+                    job_id, title, author, page_count, language, summary,
+                    created_at, updated_at
+                )
+                VALUES (%(job_id)s, %(title)s, %(author)s, %(page_count)s, %(language)s,
+                        %(summary)s, %(created_at)s, %(updated_at)s)
+                ON CONFLICT (job_id) DO UPDATE SET
+                    title = EXCLUDED.title,
+                    author = EXCLUDED.author,
+                    page_count = EXCLUDED.page_count,
+                    language = EXCLUDED.language,
+                    summary = EXCLUDED.summary,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                {"job_id": job_id, **columns, "created_at": now, "updated_at": now},
+            )
+            conn.commit()
+
+    def get_by_job_id(self, job_id: str) -> MetadataRecord | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM metadata WHERE job_id = %s",
+                (job_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return row_to_record(job_id, row)
+
+    def delete_by_job_id(self, job_id: str) -> bool:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM metadata WHERE job_id = %s",
+                (job_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0

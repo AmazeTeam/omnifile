@@ -3,7 +3,7 @@ import logging
 from pathlib import Path
 from typing import Set, Optional
 from datetime import datetime
-from omnifile.modules.config.schemas import FileMetadata
+from omnifile.modules.config.schemas import BasicMetadata
 
 class File_Discoverer:
     def __init__(
@@ -53,11 +53,11 @@ class File_Discoverer:
             if not recursive:   
                 break
 
-    def get_metadata(self, path: Path) -> FileMetadata:
+    def get_metadata(self, path: Path) -> BasicMetadata:
         """Get metadata for the given file path"""
         try:
             file_stat = os.stat(path) # file status and metadata
-            metadata = FileMetadata(
+            metadata = BasicMetadata(
                 path=path,
                 name=path.stem,
                 extension=path.suffix.lower().lstrip('.'),
@@ -67,7 +67,7 @@ class File_Discoverer:
             )
         except Exception as e:
             logging.error(f"Discoverer: Error retrieving metadata for: {path}: {e}")
-            metadata = FileMetadata(
+            metadata = BasicMetadata(
                 path=path,
                 name=None,
                 extension=None,

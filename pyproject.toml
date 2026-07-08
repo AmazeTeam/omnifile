@@ -31,6 +31,9 @@ dependencies = [
     "torch",
     "transformers",
     "Pillow"
+    
+    # Metadata storage
+    "psycopg[binary]",
 ]
 
 [project.optional-dependencies]

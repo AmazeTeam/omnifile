@@ -5,14 +5,13 @@ from attr import dataclass
 
 
 @dataclass
-class FileMetadata:
+class BasicMetadata:
     path: Path
     name: str | None
     extension: str | None
     size_bytes: int | None
     created_at: datetime | None
     last_modified: datetime | None
-
 
 @dataclass
 class ChunkData:
@@ -21,3 +20,11 @@ class ChunkData:
     text: str
     start_offset: int
     end_offset: int
+
+@dataclass
+class InferredMetadata:
+    title: str | None
+    author: str | None
+    page_count: int | None
+    language: str | None
+    summary: str | None
