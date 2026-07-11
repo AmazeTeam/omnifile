@@ -63,7 +63,7 @@ class CLIPEmbeddingService(MultimodalEmbeddingService):
 
             outputs = self.model.get_text_features(**inputs)
 
-        vectors = outputs.pooler_output.cpu().numpy()
+        vectors = outputs.detach().cpu().numpy()  # REVIEW FIX (#10): get_*_features returns the tensor directly (no .pooler_output)
 
         return [
             EmbeddingResult(
@@ -108,10 +108,9 @@ class CLIPEmbeddingService(MultimodalEmbeddingService):
         with torch.no_grad():
 
             outputs = self.model.get_image_features(**inputs)
-            print("image output type",type(outputs))
 
 
-        vectors = outputs.pooler_output.cpu().numpy()
+        vectors = outputs.detach().cpu().numpy()  # REVIEW FIX (#10): get_*_features returns the tensor directly (no .pooler_output)
 
 
         return [
