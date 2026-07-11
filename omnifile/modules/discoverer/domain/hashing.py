@@ -3,6 +3,7 @@ import hashlib
 from pathlib import Path
 
 
+# REVIEW FIX (#20): planned utility for change-detection / reindexing; not yet wired into the pipeline.
 def compute_file_hash(file_path: Path) -> str:
     """
     Compute a unique hash for a file.

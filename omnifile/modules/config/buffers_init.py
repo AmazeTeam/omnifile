@@ -7,7 +7,7 @@ JOBS_TABLE = """
     CREATE TABLE IF NOT EXISTS jobs (
         job_id TEXT PRIMARY KEY,
         file_path TEXT NOT NULL UNIQUE,
-        status TEXT NOT NULL DEFAULT 'discovered',
+        status TEXT NOT NULL DEFAULT 'queued_extract',  -- REVIEW FIX (#18): documented initial state
         error_code TEXT,
         error_msg TEXT,
         retry_count INTEGER DEFAULT 0,

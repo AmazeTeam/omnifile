@@ -1,14 +1,16 @@
 # modules/indexing/contracts/buffer_contracts.py
 from abc import ABC, abstractmethod
-from typing import Any, List, Optional
+from typing import List, Optional
 
 
-class IBuffer(ABC):
-    """Generic buffer contract. Each buffer implements save/load/claim its own way."""
+# REVIEW FIX (#17): split the former fat IBuffer into a queue port and an artifact port
+# so each buffer exposes only the operations it supports (Interface Segregation).
+class IJobQueue(ABC):
+    """Queue contract for the jobs buffer: supports status-based atomic claiming."""
 
     @abstractmethod
     def save(self, record: dict) -> str:
-        """Insert a record. Returns the job ID."""
+        """Insert a job record. Returns the job ID."""
         pass
 
     @abstractmethod
@@ -29,4 +31,24 @@ class IBuffer(ABC):
     @abstractmethod
     def delete_by_job_id(self, job_id: str) -> None:
         """Clean up all records for a completed job."""
+        pass
+
+
+class IArtifactBuffer(ABC):
+    """Buffer contract for pipeline artifacts (metadata, chunks, vectors):
+    write / read / cleanup only -- no status-based claiming."""
+
+    @abstractmethod
+    def save(self, record: dict) -> str:
+        """Insert a record. Returns the job ID."""
+        pass
+
+    @abstractmethod
+    def get_by_job_id(self, job_id: str) -> List[dict]:
+        """Get all records belonging to a job."""
+        pass
+
+    @abstractmethod
+    def delete_by_job_id(self, job_id: str) -> None:
+        """Clean up all records for a job."""
         pass

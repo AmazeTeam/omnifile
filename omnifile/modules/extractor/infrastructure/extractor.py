@@ -70,3 +70,13 @@ class DOCXExtractor(Extractor):
                 metadata={"source": str(path)},
             )
         ]
+
+
+# REVIEW FIX (#9): plain-text extractor so discovered .txt/.md/.csv files aren't rejected at extraction
+class TextExtractor(Extractor):
+    def extract(self, path: Path) -> list[Document]:
+        text = path.read_text(encoding="utf-8", errors="ignore").strip()
+        if not text:
+            return []
+
+        return [Document(page_content=text, metadata={"source": str(path)})]

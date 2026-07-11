@@ -62,7 +62,8 @@ class File_Discoverer:
                 name=path.stem,
                 extension=path.suffix.lower().lstrip('.'),
                 size_bytes=file_stat.st_size,
-                created_at=datetime.fromtimestamp(file_stat.st_birthtime),
+                # REVIEW FIX (#16): st_birthtime is Windows/macOS-only; fall back to st_mtime for portability
+                created_at=datetime.fromtimestamp(getattr(file_stat, "st_birthtime", file_stat.st_mtime)),
                 last_modified=datetime.fromtimestamp(file_stat.st_mtime),
             )
         except Exception as e:

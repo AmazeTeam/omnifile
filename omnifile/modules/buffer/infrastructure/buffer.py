@@ -3,8 +3,9 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from omnifile.modules.buffer.contracts.buffer import IBuffer
+from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
 from omnifile.modules.config.buffers_init import ALL_TABLES
+from omnifile.modules.config.schemas import JobStatus  # REVIEW FIX (#18)
 
 
 def _now() -> str:
@@ -44,7 +45,7 @@ class SQLiteBase:
             return [dict(row) for row in conn.execute(sql, params).fetchall()]
 
 
-class JobsBuffer(IBuffer, SQLiteBase):
+class JobsBuffer(IJobQueue, SQLiteBase):
     """The single queue for all indexing jobs."""
 
     def __init__(self, db_path: str):
@@ -54,13 +55,15 @@ class JobsBuffer(IBuffer, SQLiteBase):
         now = _now()
         self._execute(
             """INSERT OR IGNORE INTO jobs (job_id, file_path, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)""",
-            (record["job_id"], record["file_path"],record.get("status", "discovered"), now, now))
+            # REVIEW FIX (#18): default to documented initial state (queued_extract)
+            (record["job_id"], record["file_path"], record.get("status", JobStatus.QUEUED_EXTRACT.value), now, now))
         return record["job_id"]
 
     def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT * FROM jobs WHERE status = ? ORDER BY created_at ASC LIMIT 1",(from_status,)).fetchone()
+            # REVIEW FIX (#18): skip jobs whose retry_after is still in the future
+            row = conn.execute("SELECT * FROM jobs WHERE status = ? AND (retry_after IS NULL OR retry_after <= ?) ORDER BY created_at ASC LIMIT 1",(from_status, _now())).fetchone()
             if row is None:
                 conn.commit()
                 return None
@@ -86,7 +89,7 @@ class JobsBuffer(IBuffer, SQLiteBase):
         row = self._fetchone("SELECT 1 FROM jobs WHERE file_path = ? LIMIT 1", (file_path,))
         return row is not None
 
-class MetadataBuffer(IBuffer, SQLiteBase):
+class MetadataBuffer(IArtifactBuffer, SQLiteBase):
     """Buffer for basic and inferred file metadata."""
 
     def __init__(self, db_path: str):
@@ -107,11 +110,9 @@ class MetadataBuffer(IBuffer, SQLiteBase):
         )
         return record["job_id"]
 
-    def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
-        raise NotImplementedError("MetadataBuffer does not support claim_next()")
-
-    def update_status(self, job_id: str, status: str, **kwargs) -> None:
-        fields = {k: v for k, v in kwargs.items() if v is not None}
+    # REVIEW FIX (#17): drop unsupported claim_next; metadata updates are field writes, not status transitions
+    def update_fields(self, job_id: str, **fields) -> None:
+        fields = {k: v for k, v in fields.items() if v is not None}
         if not fields:
             return
         fields["updated_at"] = _now()
@@ -128,7 +129,7 @@ class MetadataBuffer(IBuffer, SQLiteBase):
     def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM metadata_buffer WHERE job_id = ?", (job_id,))
 
-class ChunksBuffer(IBuffer, SQLiteBase):
+class ChunksBuffer(IArtifactBuffer, SQLiteBase):
     """Buffer for extracted text chunks. PK is (job_id, chunk_index)."""
 
     def __init__(self, db_path: str):
@@ -147,12 +148,6 @@ class ChunksBuffer(IBuffer, SQLiteBase):
         )
         return record["job_id"]
 
-    def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
-        raise NotImplementedError("ChunksBuffer does not support claim_next()")
-
-    def update_status(self, job_id: str, status: str, **kwargs) -> None:
-        raise NotImplementedError("ChunksBuffer does not support update_status()")
-
     def get_by_job_id(self, job_id: str) -> List[dict]:
         return self._fetchall(
             "SELECT * FROM chunks_buffer WHERE job_id = ? ORDER BY chunk_index ASC",
@@ -162,7 +157,7 @@ class ChunksBuffer(IBuffer, SQLiteBase):
     def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM chunks_buffer WHERE job_id = ?", (job_id,))
 
-class VectorBuffer(IBuffer, SQLiteBase):
+class VectorBuffer(IArtifactBuffer, SQLiteBase):
     """Buffer for embedding vectors. PK is (job_id, chunk_index)."""
 
     def __init__(self, db_path: str):
@@ -174,12 +169,6 @@ class VectorBuffer(IBuffer, SQLiteBase):
             (record["job_id"], record["chunk_index"], json.dumps(record["vector"]), _now())
         )
         return record["job_id"]
-
-    def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
-        raise NotImplementedError("VectorBuffer does not support claim_next()")
-
-    def update_status(self, job_id: str, status: str, **kwargs) -> None:
-        raise NotImplementedError("VectorBuffer does not support update_status()")
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
         rows = self._fetchall(

@@ -30,7 +30,7 @@ dependencies = [
     "sentence-transformers",
     "torch",
     "transformers",
-    "Pillow"
+    "Pillow",
     
     # Metadata storage
     "psycopg[binary]",
@@ -40,6 +40,10 @@ dependencies = [
 dev = [
     "pytest",
 ]
+
+[tool.setuptools.packages.find]
+include = ["omnifile", "omnifile.*"]
+
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
