@@ -38,6 +38,13 @@ dependencies = [
 
     # Metadata storage
     "psycopg[binary]",
+
+    # embedding
+    "sentence-transformers",
+    # REVIEW FIX (#2): valid PEP 621 requirement strings (were invalid Poetry-style entries)
+    "torch",
+    "transformers",
+    "Pillow",
 ]
 
 [project.optional-dependencies]
