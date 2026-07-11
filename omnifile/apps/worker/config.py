@@ -1,1 +1,47 @@
-# config.py 
+"""
+Worker runtime configuration.
+
+Purpose:
+    Central, implementation-detached configuration for the indexing worker
+    runtime: poll cadence, per-stage worker counts, batch sizes, and timeouts.
+
+Where it fits in the pipeline:
+    Read-only tuning object for the worker runtime. It changes *how fast* /
+    *how many* the pipeline runs, never *what* it does.
+
+Depended on by:
+    - apps/worker/main.py            (PipelineCoordinator)
+    - apps/worker/text_workers.py    (Extraction/Embedding/Storage workers)
+    - apps/worker/discovery_producer.py (DiscoveryProducer)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass
+class WorkerConfig:
+    """
+    Responsibility:
+        Hold tunable parameters for the worker runtime and stage workers.
+
+    Collaborators:
+        Read (never mutated) by PipelineCoordinator, the stage workers, and the
+        DiscoveryProducer.
+
+    Expected lifecycle:
+        Built once at worker-runtime startup (from env / config file) and passed
+        by reference to every worker; immutable for the run.
+    """
+
+    # TODO (implementation): declare the fields the pipeline needs, e.g.
+    #   buffers_db_path: str                 # SQLite file backing the buffers
+    #   poll_interval_seconds: float         # idle wait when no job is claimable
+    #   extract_workers / embed_workers / store_workers: int
+    #   embed_batch_size: int
+    #   extract_timeout_s / embed_timeout_s / store_timeout_s: float
+    #   embedding_model_name: str
+    #   faiss_index_dir: str
+    #   metadata_database_url: str
+    # Keep values out of source; load them from configuration at startup.
+    pass
