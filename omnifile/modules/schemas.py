@@ -1,7 +1,7 @@
-import datetime
-from pathlib import Path
+# REVIEW FIX (#6/#3): use stdlib dataclasses; drop shadowed datetime import & attrs dependency
+from dataclasses import dataclass
 from datetime import datetime
-from attr import dataclass
+from pathlib import Path
 
 
 @dataclass

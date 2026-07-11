@@ -25,6 +25,10 @@ dependencies = [
     # API
     "fastapi",
     "uvicorn",
+
+    # vector store
+    "faiss-cpu",   # REVIEW FIX (#3)
+    "numpy",       # REVIEW FIX (#3)
 ]
 
 [project.optional-dependencies]
