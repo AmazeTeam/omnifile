@@ -15,17 +15,18 @@ class JobStatus(str, Enum):
     STORING = "storing"
     DONE = "done"
     FAILED = "failed"
-from pathlib import Path
 
 
+# REVIEW FIX (post-merge): consumers import BasicMetadata; a branch rename to FileMetadata broke them
 @dataclass
-class FileMetadata:
+class BasicMetadata:
     path: Path
     name: str | None
     extension: str | None
     size_bytes: int | None
     created_at: datetime | None
     last_modified: datetime | None
+
 
 @dataclass
 class ChunkData:
@@ -35,6 +36,7 @@ class ChunkData:
     start_offset: int
     end_offset: int
 
+
 @dataclass
 class InferredMetadata:
     title: str | None
@@ -42,4 +44,3 @@ class InferredMetadata:
     page_count: int | None
     language: str | None
     summary: str | None
-

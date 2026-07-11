@@ -4,7 +4,7 @@ import pytest
 from langchain_core.documents import Document
 
 from omnifile.modules.extractor.domain.extraction_orchestrator import ExtractionOrchestrator
-from omnifile.modules.extractor.infrastructure.extractors import (
+from omnifile.modules.extractor.infrastructure.extractor import (
     PDFExtractor,
     DOCXExtractor,
     PPTExtractor,

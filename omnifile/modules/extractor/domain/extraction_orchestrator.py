@@ -2,7 +2,7 @@ from pathlib import Path
 
 from langchain_core.documents import Document
 
-from omnifile.modules.extractor.infrastructure.extractors import (
+from omnifile.modules.extractor.infrastructure.extractor import (
     PDFExtractor,
     DOCXExtractor,
     PPTExtractor,
