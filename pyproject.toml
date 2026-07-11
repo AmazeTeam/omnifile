@@ -26,12 +26,16 @@ dependencies = [
     "fastapi",
     "uvicorn",
 
+    # vector store
+    "faiss-cpu",   # REVIEW FIX (#3)
+    "numpy",       # REVIEW FIX (#3)
+
     # embedding
     "sentence-transformers",
     "torch",
     "transformers",
     "Pillow",
-    
+
     # Metadata storage
     "psycopg[binary]",
 ]
