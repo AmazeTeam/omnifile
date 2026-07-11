@@ -15,10 +15,11 @@ class JobStatus(str, Enum):
     STORING = "storing"
     DONE = "done"
     FAILED = "failed"
+from pathlib import Path
 
 
 @dataclass
-class BasicMetadata:
+class FileMetadata:
     path: Path
     name: str | None
     extension: str | None
@@ -41,3 +42,4 @@ class InferredMetadata:
     page_count: int | None
     language: str | None
     summary: str | None
+
