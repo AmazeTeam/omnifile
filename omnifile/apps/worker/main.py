@@ -24,6 +24,7 @@ Called by:
 """
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -31,6 +32,8 @@ if TYPE_CHECKING:
 
     from omnifile.apps.worker.config import WorkerConfig
     from omnifile.apps.worker.discovery_producer import DiscoveryProducer
+
+logger = logging.getLogger(__name__)
 
 
 class PipelineCoordinator:
@@ -61,59 +64,161 @@ class PipelineCoordinator:
         Outputs: None.
         Called by: main().
         """
-        raise NotImplementedError("Implementation pending")
+        self._producer = producer
+        self._workers = list(workers)
+        self._config = config
+        self._stop = False
 
-    def start(self, path: "Path", recursive: bool = True) -> None:
+    def start(self, path: "Path", recursive: bool = True) -> int:
         """
-        Purpose: begin an indexing run for ``path``.
-        Inputs: path (folder to index), recursive.
-        Outputs: None.
-        Expected behavior:
-            # TODO:
-            # 1. producer.seed(path, recursive) to enqueue jobs.
-            # 2. Start each stage worker (threads/processes per WorkerConfig).
-            # 3. Poll workers' run_once() until all queues drain or shutdown.
-        Calls: DiscoveryProducer.seed; the stage workers' run_once().
-        Called by: main().
+        Begin an indexing run for ``path``.
+
+        Seeds discovery, then polls every stage worker's ``run_once`` in a round
+        until a full pass makes no progress -- i.e. every queue has drained --
+        or ``shutdown()`` is requested. Returns the number of jobs enqueued.
+
+        Stage workers only ever advance one job per ``run_once`` and hand off via
+        the Jobs Buffer, so a single-threaded round-robin drains the whole
+        pipeline deterministically; ``*_workers`` counts in the config let a
+        stage be polled more than once per round.
         """
-        raise NotImplementedError("Implementation pending")
+        self._stop = False
+        enqueued = self._producer.seed(path, recursive)
+
+        # How many times to poll each stage per round (concurrency knob).
+        rounds = self._worker_rounds()
+
+        while not self._stop:
+            progressed = False
+            for worker, times in rounds:
+                for _ in range(times):
+                    if self._stop:
+                        break
+                    if worker.run_once():
+                        progressed = True
+            if not progressed:
+                break  # every queue is empty -> the run has drained
+
+        logger.info("Indexing run finished (%d jobs seeded).", enqueued)
+        return enqueued
+
+    def _worker_rounds(self) -> "list":
+        """Pair each worker with how many times to poll it per round."""
+        counts = {
+            "ExtractionWorker": self._config.extract_workers,
+            "EmbeddingWorker": self._config.embed_workers,
+            "StorageWorker": self._config.store_workers,
+        }
+        return [
+            (worker, max(1, int(counts.get(type(worker).__name__, 1))))
+            for worker in self._workers
+        ]
 
     def shutdown(self) -> None:
         """
-        Purpose: stop all workers gracefully.
-        Inputs: none. Outputs: None.
-        Expected behavior:
-            # TODO:
-            # 1. Signal workers to stop after their current job.
-            # 2. Reset any in-flight job from its *-ing state back to its queued
-            #    state so nothing is lost (see interruption handling in the docs).
-        Calls: the stage workers.
-        Called by: main() / OS shutdown signal.
+        Signal the run loop to stop after the current ``run_once``.
+
+        Any job left mid-stage (in a ``*-ing`` state) is recovered by the
+        HousekeepingWorker, which resets stuck jobs back to their ``queued_*``
+        state, so nothing is lost on an abrupt stop.
         """
-        raise NotImplementedError("Implementation pending")
+        self._stop = True
+
+
+def build_coordinator(config: "WorkerConfig") -> "PipelineCoordinator":
+    """
+    Construct the concrete pipeline (the ONLY place that knows implementations).
+
+    Wires the shared SQLite buffers, the stage components, and the three stage
+    workers + DiscoveryProducer into a PipelineCoordinator. Kept separate from
+    ``main()`` so a target folder / lifecycle can be driven differently (e.g. by
+    the API layer) without duplicating the wiring.
+    """
+    from omnifile.apps.worker.discovery_producer import DiscoveryProducer
+    from omnifile.apps.worker.text_workers import (
+        EmbeddingWorker,
+        ExtractionWorker,
+        StorageWorker,
+    )
+    from omnifile.modules.buffer.infrastructure.buffer import (
+        ChunksBuffer,
+        JobsBuffer,
+        MetadataBuffer,
+        VectorBuffer,
+    )
+    from omnifile.modules.chunker.infrastructure.chunker import RecursiveChunker
+    from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
+    from omnifile.modules.embedding.infrastructure.local_embedding import (
+        LocalEmbeddingService,
+    )
+    from omnifile.modules.extractor.domain.extraction_orchestrator import (
+        ExtractionOrchestrator,
+    )
+    from omnifile.modules.metadata_storage.infrastructure.postgres import (
+        PostgresMetadataDB,
+    )
+    from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
+
+    # All four buffers share one SQLite file so their cross-table foreign keys
+    # (metadata/chunks/vectors -> jobs) are enforced within a single database.
+    db_path = config.buffers_db_path
+    jobs = JobsBuffer(db_path)
+    metadata_buffer = MetadataBuffer(db_path)
+    chunks_buffer = ChunksBuffer(db_path)
+    vector_buffer = VectorBuffer(db_path)
+
+    extractor = ExtractionOrchestrator()
+    chunker = RecursiveChunker()
+    embedder = LocalEmbeddingService(config.embedding_model_name)
+    metadata_db = PostgresMetadataDB(config.metadata_database_url)
+
+    # Probe the embedding dimension once so the FAISS index is created correctly.
+    dimension = len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
+    vector_store = FaissStore(
+        dimension=dimension,
+        index_dir=config.faiss_index_dir,
+        embedding_model=config.embedding_model_name,
+    )
+
+    discoverer = File_Discoverer()
+    producer = DiscoveryProducer(discoverer, jobs, metadata_buffer, config)
+    workers = [
+        ExtractionWorker(jobs, chunks_buffer, metadata_buffer, extractor, chunker, config),
+        EmbeddingWorker(jobs, chunks_buffer, vector_buffer, embedder, config),
+        StorageWorker(jobs, metadata_buffer, vector_buffer, metadata_db, vector_store, config),
+    ]
+    return PipelineCoordinator(producer, workers, config)
 
 
 def main() -> None:
     """
-    Purpose:
-        Worker-runtime entry point: load WorkerConfig, construct concrete
-        buffers + stage components, build the workers and the DiscoveryProducer,
-        create a PipelineCoordinator, and run it.
-    Inputs: none (reads configuration/environment).
-    Outputs: None.
-    Expected behavior:
-        # TODO:
-        # 1. Load WorkerConfig.
-        # 2. Construct JobsBuffer + the three artifact buffers.
-        # 3. Construct ExtractionOrchestrator, RecursiveChunker, an EmbeddingService,
-        #    PostgresMetadataDB, FaissStore.
-        # 4. Build ExtractionWorker / EmbeddingWorker / StorageWorker and a
-        #    DiscoveryProducer, injecting the above.
-        # 5. Create PipelineCoordinator and call start(...) with the target folder.
-    Calls: everything above.
-    Called by: the process manager (python -m omnifile.apps.worker.main).
+    Worker-runtime entry point.
+
+    Usage: ``python -m omnifile.apps.worker.main <folder-to-index> [--no-recursive]``
+
+    Loads WorkerConfig, builds the concrete pipeline, and runs one indexing pass
+    over the target folder.
+    Called by: the process manager.
     """
-    raise NotImplementedError("Implementation pending")
+    import sys
+    from pathlib import Path
+
+    from omnifile.apps.worker.config import WorkerConfig
+
+    logging.basicConfig(level=logging.INFO)
+
+    args = [a for a in sys.argv[1:]]
+    recursive = "--no-recursive" not in args
+    positional = [a for a in args if not a.startswith("--")]
+    if not positional:
+        raise SystemExit(
+            "usage: python -m omnifile.apps.worker.main <folder> [--no-recursive]"
+        )
+    target = Path(positional[0])
+
+    config = WorkerConfig()
+    coordinator = build_coordinator(config)
+    coordinator.start(target, recursive=recursive)
 
 
 if __name__ == "__main__":
