@@ -16,7 +16,8 @@ Depended on by:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -52,7 +53,13 @@ class WorkerConfig:
     #   metadata_database_url -> connection string for PostgresMetadataDB
     buffers_db_path: str = "data/buffers.db"
     faiss_index_dir: str = "data/faiss"
-    metadata_database_url: str | None = "postgresql://postgres:123@localhost:5432/omnifile_test"
+    # No credentials in source: the PostgreSQL connection string is read from the
+    # METADATA_DATABASE_URL environment variable at startup, e.g.
+    #   postgresql://USER:PASSWORD@localhost:5432/omnifile_test
+    # It stays None if the variable is unset (callers can inject one explicitly).
+    metadata_database_url: str | None = field(
+        default_factory=lambda: os.environ.get("METADATA_DATABASE_URL")
+    )
 
     # Poll cadence: idle wait (seconds) a stage worker sleeps when no job is claimable.
     poll_interval_seconds: float = 1.0
