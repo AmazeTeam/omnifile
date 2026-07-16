@@ -22,11 +22,59 @@ Called by:
 """
 from __future__ import annotations
 
+import logging
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
+
+from omnifile.modules.config.error_policies import ErrorStage, resolve_policy
+from omnifile.modules.config.schemas import JobStatus
 
 if TYPE_CHECKING:
     from omnifile.apps.scheduler.config import SchedulerConfig
     from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
+
+logger = logging.getLogger(__name__)
+
+# Which '*-ing' status maps to which 'queued_*' status when a job is recovered,
+# and which config timeout governs it.
+_STUCK_TRANSITIONS = {
+    JobStatus.EXTRACTING: (JobStatus.QUEUED_EXTRACT, "extract_timeout_s"),
+    JobStatus.EMBEDDING: (JobStatus.QUEUED_EMBED, "embed_timeout_s"),
+    JobStatus.STORING: (JobStatus.QUEUED_STORE, "store_timeout_s"),
+}
+
+# Which 'queued_*' status a failed job returns to, keyed by the error's stage.
+_STAGE_REQUEUE = {
+    ErrorStage.EXTRACTION: JobStatus.QUEUED_EXTRACT,
+    ErrorStage.EMBEDDING: JobStatus.QUEUED_EMBED,
+    ErrorStage.STORAGE: JobStatus.QUEUED_STORE,
+    ErrorStage.DISCOVERY: JobStatus.QUEUED_EXTRACT,
+}
+
+
+def _age_seconds(iso_timestamp: str | None) -> float:
+    """Seconds elapsed since an ISO-8601 ``updated_at`` string (0 if unparseable)."""
+    if not iso_timestamp:
+        return 0.0
+    try:
+        parsed = datetime.fromisoformat(iso_timestamp)
+    except (TypeError, ValueError):
+        return 0.0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - parsed).total_seconds()
+
+
+def _iso_in(seconds: float) -> str:
+    """ISO-8601 timestamp ``seconds`` in the future (used for retry_after).
+
+    JobsBuffer.claim_next skips a job while ``retry_after`` is still in the
+    future, comparing ISO strings lexicographically -- valid because they share
+    the same UTC format.
+    """
+    from datetime import timedelta
+
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
 
 
 class HousekeepingWorker:
@@ -59,23 +107,89 @@ class HousekeepingWorker:
         Outputs: None.
         Called by: apps/scheduler/main.py.
         """
-        raise NotImplementedError("Implementation pending")
+        self._jobs = jobs
+        self._metadata_buffer = metadata_buffer
+        self._chunks_buffer = chunks_buffer
+        self._vector_buffer = vector_buffer
+        self._config = config
 
     def sweep(self) -> None:
         """
-        Purpose: run one full maintenance pass.
-        Inputs: none. Outputs: None.
-        Expected behavior:
-            # TODO:
-            # 1. CLEANUP: for jobs in JobStatus.DONE past the retention window,
-            #    delete their rows from the metadata/chunks/vector buffers.
-            # 2. STUCK: for jobs sitting in a '*-ing' state past the stage timeout,
-            #    reset them to the matching 'queued_*' state (bounded by retries).
-            # 3. FAILED: for JobStatus.FAILED jobs, resolve_policy(error_code) and
-            #    either re-queue (increment retry_count, set retry_after) or leave
-            #    them failed; surface WARN/ALERT severities.
-            # Must not touch jobs that are actively being processed.
-        Calls: IJobQueue, IArtifactBuffer, error_policies.resolve_policy.
-        Called by: the scheduler loop.
+        Run one full maintenance pass: clean up finished jobs, recover stuck
+        jobs, and retry/kill failed jobs per their error policy. Never touches a
+        job that is legitimately mid-flight (within its stage timeout).
         """
-        raise NotImplementedError("Implementation pending")
+        self._cleanup_done()
+        self._recover_stuck()
+        self._handle_failed()
+
+    # 1. CLEANUP -----------------------------------------------------------
+    def _cleanup_done(self) -> None:
+        """Delete buffered artifacts of 'done' jobs past the retention window.
+
+        The job row itself is kept as the permanent record (and as the
+        de-duplication key for re-indexing); only the transient metadata/chunks/
+        vector buffer rows are released.
+        """
+        retention = self._config.done_retention_seconds
+        for job in self._jobs.list_by_status(JobStatus.DONE.value):
+            if _age_seconds(job.get("updated_at")) < retention:
+                continue
+            job_id = job["job_id"]
+            self._metadata_buffer.delete_by_job_id(job_id)
+            self._chunks_buffer.delete_by_job_id(job_id)
+            self._vector_buffer.delete_by_job_id(job_id)
+            logger.info("Housekeeping: cleaned buffers for done job %s", job_id)
+
+    # 2. STUCK -------------------------------------------------------------
+    def _recover_stuck(self) -> None:
+        """Reset jobs stuck in a '*-ing' state past their stage timeout."""
+        for ing_status, (queued_status, timeout_attr) in _STUCK_TRANSITIONS.items():
+            timeout = getattr(self._config, timeout_attr)
+            for job in self._jobs.list_by_status(ing_status.value):
+                if _age_seconds(job.get("updated_at")) < timeout:
+                    continue  # still legitimately in-flight
+                job_id = job["job_id"]
+                self._jobs.update_status(job_id, queued_status.value)
+                logger.warning(
+                    "Housekeeping: recovered stuck job %s (%s -> %s)",
+                    job_id,
+                    ing_status.value,
+                    queued_status.value,
+                )
+
+    # 3. FAILED ------------------------------------------------------------
+    def _handle_failed(self) -> None:
+        """Re-queue retryable failures with backoff; leave the rest failed."""
+        for job in self._jobs.list_by_status(JobStatus.FAILED.value):
+            job_id = job["job_id"]
+            policy = resolve_policy(job.get("error_code"))
+            retry_count = int(job.get("retry_count") or 0)
+
+            if not policy.is_retryable or retry_count >= policy.max_retries:
+                if policy.severity.value in ("warn", "alert"):
+                    logger.warning(
+                        "Housekeeping: job %s permanently failed (%s, severity=%s)",
+                        job_id,
+                        job.get("error_code"),
+                        policy.severity.value,
+                    )
+                continue
+
+            queued_status = _STAGE_REQUEUE.get(policy.stage, JobStatus.QUEUED_EXTRACT)
+            retry_after = _iso_in(policy.retry_after_seconds)
+            self._jobs.update_status(
+                job_id,
+                queued_status.value,
+                retry_count=retry_count + 1,
+                retry_after=retry_after,
+                error_code=None,
+                error_msg=None,
+            )
+            logger.info(
+                "Housekeeping: re-queued failed job %s to %s (attempt %d, after %ss)",
+                job_id,
+                queued_status.value,
+                retry_count + 1,
+                policy.retry_after_seconds,
+            )

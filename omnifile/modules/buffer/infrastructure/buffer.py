@@ -89,6 +89,17 @@ class JobsBuffer(IJobQueue, SQLiteBase):
         row = self._fetchone("SELECT 1 FROM jobs WHERE file_path = ? LIMIT 1", (file_path,))
         return row is not None
 
+    def list_by_status(self, status: str) -> List[dict]:
+        """Return all job records currently in ``status`` (oldest first).
+
+        Used by the HousekeepingWorker to sweep 'done' / stuck '*-ing' / 'failed'
+        jobs. The stage workers never scan by status -- they use claim_next --
+        so this read-only helper lives outside the IJobQueue claim contract.
+        """
+        return self._fetchall(
+            "SELECT * FROM jobs WHERE status = ? ORDER BY updated_at ASC", (status,)
+        )
+
 class MetadataBuffer(IArtifactBuffer, SQLiteBase):
     """Buffer for basic and inferred file metadata."""
 

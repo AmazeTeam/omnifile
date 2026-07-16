@@ -6,16 +6,23 @@ from omnifile.modules.extractor.infrastructure.extractor import (
     PDFExtractor,
     DOCXExtractor,
     PPTExtractor,
+    TextExtractor,
 )
 
 # REVIEW FIX (#7): map each extension directly to an extractor instance.
 # The old two-step lookup went ".pdf" -> "PDFExtractor" (a class-name string) ->
 # EXTRACTOR_IMPLEMENTATIONS["PDFExtractor"] -> None, so every file raised ValueError.
+# REVIEW FIX (#9): register the plain-text extractor so the .txt/.md/.csv files the
+# discoverer whitelists are actually extractable end-to-end (they raised ValueError before).
+_TEXT_EXTRACTOR = TextExtractor()
 EXTRACTORS = {
     ".pdf": PDFExtractor(),
     ".docx": DOCXExtractor(),
     ".ppt": PPTExtractor(),
     ".pptx": PPTExtractor(),
+    ".txt": _TEXT_EXTRACTOR,
+    ".md": _TEXT_EXTRACTOR,
+    ".csv": _TEXT_EXTRACTOR,
 }
 
 

@@ -1,0 +1,133 @@
+"""
+Discovery producer (pipeline entry / job seeding).
+
+Purpose:
+    Bridge file discovery to the pipeline. Wraps the existing File_Discoverer:
+    for each accepted file it records basic metadata and enqueues a job so the
+    stage workers can pick it up.
+
+Where it fits in the pipeline:
+    The *producer* at the head of the pipeline:
+        DiscoveryProducer --> JobsBuffer(queued_extract) --> ExtractionWorker --> ...
+
+Depends on (existing components):
+    - discoverer.infrastructure.discoverer.File_Discoverer : yields BasicMetadata
+    - buffer.contracts.buffer.IJobQueue                    : JobsBuffer
+    - buffer.contracts.buffer.IArtifactBuffer              : MetadataBuffer
+    - config.schemas.JobStatus, config.schemas.BasicMetadata
+
+Called by:
+    - apps/worker/main.py (PipelineCoordinator) at the start of an indexing run.
+"""
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
+
+from omnifile.modules.config.schemas import JobStatus
+from omnifile.modules.discoverer.domain.hashing import compute_file_hash
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from omnifile.apps.worker.config import WorkerConfig
+    from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
+    from omnifile.modules.config.schemas import BasicMetadata
+    from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
+
+logger = logging.getLogger(__name__)
+
+
+class DiscoveryProducer:
+    """
+    Responsibility:
+        Turn discovered files into pipeline jobs: persist basic metadata, then
+        enqueue a ``queued_extract`` job for each accepted file.
+
+    Collaborators:
+        File_Discoverer (source of files + BasicMetadata); MetadataBuffer and
+        JobsBuffer (destinations).
+
+    Expected lifecycle:
+        Short-lived / on-demand: created and invoked by the PipelineCoordinator
+        for each folder the user asks to index.
+    """
+
+    def __init__(
+        self,
+        discoverer: "File_Discoverer",
+        jobs: "IJobQueue",
+        metadata_buffer: "IArtifactBuffer",
+        config: "WorkerConfig",
+    ) -> None:
+        """
+        Purpose: inject collaborators (no work here).
+        Inputs: discoverer, jobs, metadata_buffer, config.
+        Outputs: None.
+        Called by: apps/worker/main.py (PipelineCoordinator).
+        """
+        self._discoverer = discoverer
+        self._jobs = jobs
+        self._metadata_buffer = metadata_buffer
+        self._config = config
+
+    def seed(self, path: "Path", recursive: bool = True) -> int:
+        """
+        Purpose:
+            Discover files under ``path`` and enqueue an indexing job for each.
+        Inputs:
+            path: root folder to index.
+            recursive: whether to descend into sub-folders.
+        Outputs:
+            int -- number of jobs enqueued.
+        Calls: File_Discoverer, IArtifactBuffer (metadata), IJobQueue.
+        Called by: PipelineCoordinator.
+        """
+        enqueued = 0
+        for meta in self._discoverer.discover_path(path, recursive):
+            file_path = str(meta.path)
+
+            # De-duplicate: a file already tracked (queued, in-flight, or done)
+            # is skipped so re-indexing a folder is idempotent.
+            if self._jobs.exists(file_path):
+                continue
+
+            try:
+                job_id = self._job_id_for(meta)
+            except Exception:  # pragma: no cover - defensive; unreadable file
+                logger.exception("Discovery: could not derive job id for %s", file_path)
+                continue
+
+            # Enqueue the job FIRST: the metadata_buffer row carries a foreign key
+            # to jobs(job_id), so the parent row must exist before we write the
+            # child. save() stamps the documented initial state (queued_extract).
+            self._jobs.save(
+                {
+                    "job_id": job_id,
+                    "file_path": file_path,
+                    "status": JobStatus.QUEUED_EXTRACT.value,
+                }
+            )
+            self._metadata_buffer.save(self._basic_row(job_id, meta))
+            enqueued += 1
+
+        logger.info("Discovery: enqueued %d new job(s) under %s", enqueued, path)
+        return enqueued
+
+    @staticmethod
+    def _job_id_for(meta: "BasicMetadata") -> str:
+        """Stable per-file id derived from content+size+mtime (see hashing)."""
+        return compute_file_hash(meta.path)
+
+    @staticmethod
+    def _basic_row(job_id: str, meta: "BasicMetadata") -> dict:
+        """Map BasicMetadata onto the metadata_buffer's basic columns."""
+        return {
+            "job_id": job_id,
+            "path": str(meta.path),
+            "name": meta.name,
+            "extension": meta.extension,
+            "size_bytes": meta.size_bytes,
+            "created_at_file": meta.created_at.isoformat() if meta.created_at else None,
+            "last_modified": meta.last_modified.isoformat() if meta.last_modified else None,
+        }

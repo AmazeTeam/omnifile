@@ -1,7 +1,10 @@
 from pathlib import Path
 
 import docx2txt
-import fitz
+try:
+    import pymupdf as fitz
+except ImportError:  # pragma: no cover - compatibility with older PyMuPDF
+    import fitz
 from langchain_core.documents import Document
 from pptx import Presentation
 from omnifile.modules.extractor.contracts.extractor import Extractor
