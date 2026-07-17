@@ -39,6 +39,9 @@ dependencies = [
     # Metadata storage
     "psycopg[binary]",
 
+    # Config / secrets loading (.env)
+    "python-dotenv",
+
     # embedding
     "sentence-transformers",
     # REVIEW FIX (#2): valid PEP 621 requirement strings (were invalid Poetry-style entries)

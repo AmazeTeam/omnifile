@@ -20,23 +20,31 @@ from pathlib import Path
 import fitz  # PyMuPDF
 import numpy as np
 import psycopg
+from dotenv import load_dotenv
 
 from omnifile.config.worker import WorkerConfig
-from omnifile.apps.worker.main import build_coordinator
 from omnifile.config.scheduler import SchedulerConfig
-from omnifile.apps.scheduler.housekeeping import HousekeepingWorker
-from omnifile.apps.worker.text_workers import chunk_vector_id
+from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
+from omnifile.modules.text_indexing.application.housekeeping import HousekeepingWorker
+from omnifile.modules.text_indexing.application.stage_workers import chunk_vector_id
+from omnifile.modules.embedding.infrastructure.local_embedding import LocalEmbeddingService
+from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
 from omnifile.modules.buffer.infrastructure.buffer import (ChunksBuffer,JobsBuffer, MetadataBuffer,VectorBuffer,)
 from omnifile.modules.shared.schemas import JobStatus
 
-# No credentials in source. Set METADATA_DATABASE_URL to your own local
-# PostgreSQL instance before running this script, e.g.
-#   export METADATA_DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/omnifile_test"
-#   (PowerShell) $env:METADATA_DATABASE_URL = "postgresql://USER:PASSWORD@localhost:5432/omnifile_test"
+# No credentials in source. The PostgreSQL connection string is loaded from a
+# local, gitignored .env at the repo root (copy .env.example -> .env and fill it
+# in). An already-exported METADATA_DATABASE_URL takes precedence, since
+# load_dotenv does not override values already present in the environment.
 # Create the empty `omnifile_test` database first; the schema is created on connect.
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 DB_URL = os.environ.get("METADATA_DATABASE_URL")
 if not DB_URL:
-    raise SystemExit("Set METADATA_DATABASE_URL to your local PostgreSQL, e.g.\n" '  postgresql://USER:PASSWORD@localhost:5432/omnifile_test')
+    raise SystemExit(
+        "METADATA_DATABASE_URL is not set. Add it to a .env file at the repo root "
+        "(copy .env.example) or export it, e.g.\n"
+        "  postgresql://USER:PASSWORD@localhost:5432/omnifile_test"
+    )
 
 
 def rule(title: str) -> None:
@@ -85,8 +93,6 @@ def make_sample_files(folder: Path) -> None:
 
 
 def main() -> None:
-    os.environ["METADATA_DATABASE_URL"] = DB_URL
-
     tmp = Path(tempfile.mkdtemp(prefix="omnifile_e2e_"))
     db_path = str(tmp / "buffers.db")
     faiss_dir = str(tmp / "faiss")
@@ -105,11 +111,10 @@ def main() -> None:
     for f in sorted(docs.iterdir()):
         print(f"  {f.name:20s} {f.stat().st_size:>7d} bytes")
 
-    # Make sure the permanent metadata table starts empty for a clean view.
+    # Reset the permanent metadata table so this demo starts from a clean view.
+    # DROP IF EXISTS is a no-op when the table is absent; PostgresMetadataDB then
+    # recreates it with the real schema on connect (during engine build below).
     with psycopg.connect(DB_URL) as conn:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS metadata (job_id TEXT PRIMARY KEY)"
-        )  # ensure exists so TRUNCATE won't fail on very first run
         conn.execute("DROP TABLE IF EXISTS metadata")
         conn.commit()
 
@@ -121,11 +126,23 @@ def main() -> None:
     )
 
     rule("BUILDING REAL PIPELINE (loads all-MiniLM-L6-v2 -- may download once)")
-    coordinator = build_coordinator(config)
+    # Build the embedder + vector store here so this script can query them after
+    # the run; inject them into the module's factory, which wires everything else.
+    embedder = LocalEmbeddingService(config.embedding_model_name)
+    dim = len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
+    vector_store = FaissStore(
+        dimension=dim,
+        index_dir=faiss_dir,
+        embedding_model=config.embedding_model_name,
+    )
+    engine = build_text_indexing_engine(
+        config, embedder=embedder, vector_store=vector_store
+    )
     print("  Pipeline built. Embedding model loaded.")
 
-    rule("RUNNING PIPELINE: discovery -> extraction -> embedding -> storage")
-    enqueued = coordinator.start(docs, recursive=True)
+    rule("RUNNING PIPELINE: discovery -> extraction -> embedding -> storage (real threads)")
+    final = engine.run_blocking(docs, recursive=True)
+    enqueued = final["enqueued"]
     print(f"  Jobs enqueued by discovery: {enqueued}")
 
     # ── Inspect the jobs buffer (real SQLite) ─────────────────────────────
@@ -158,7 +175,6 @@ def main() -> None:
         print(f"      summary: {summary!r}")
 
     # ── Inspect FAISS (real vector index on disk) ─────────────────────────
-    vector_store = coordinator._workers[2]._vector_store  # StorageWorker's store
     rule("FAISS index (on disk)")
     print(f"  index dir : {faiss_dir}")
     print(f"  vectors   : {vector_store.size}")
@@ -174,8 +190,7 @@ def main() -> None:
             id_to_chunk[vid] = (fname, ch["text"])
 
     # ── REAL semantic search over the stored index ────────────────────────
-    embedder = coordinator._workers[1]._embedder  # EmbeddingWorker's embedder
-    query = "Frontend"
+    query = "How many psychiatrists are there in Mansoura?"
     qvec = np.array(
         embedder.embed([{"chunk_id": 0, "text": query}], "query")[0].vector,
         dtype=np.float32,

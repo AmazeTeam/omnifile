@@ -10,6 +10,11 @@ Where it fits in the pipeline:
     The *producer* at the head of the pipeline:
         DiscoveryProducer --> JobsBuffer(queued_extract) --> ExtractionWorker --> ...
 
+    Runs on its own thread inside TextIndexingEngine, concurrently with the stage
+    workers: because File_Discoverer.discover_path is a generator, jobs are
+    enqueued incrementally and the workers start draining them while discovery is
+    still walking deeper folders (rather than waiting for a full pre-pass).
+
 Depends on (existing components):
     - discoverer.infrastructure.discoverer.File_Discoverer : yields BasicMetadata
     - buffer.contracts.buffer.IJobQueue                    : JobsBuffer
@@ -17,7 +22,7 @@ Depends on (existing components):
     - modules/shared/schemas.py (JobStatus, BasicMetadata)
 
 Called by:
-    - apps/worker/main.py (PipelineCoordinator) at the start of an indexing run.
+    - text_indexing.application.engine.TextIndexingEngine at the start of a run.
 """
 from __future__ import annotations
 
@@ -29,6 +34,7 @@ from omnifile.modules.discoverer.domain.hashing import compute_file_hash
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from threading import Event
 
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
@@ -49,8 +55,8 @@ class DiscoveryProducer:
         JobsBuffer (destinations).
 
     Expected lifecycle:
-        Short-lived / on-demand: created and invoked by the PipelineCoordinator
-        for each folder the user asks to index.
+        Short-lived / on-demand: created and invoked by the TextIndexingEngine on
+        a discovery thread for each folder the user asks to index.
     """
 
     def __init__(
@@ -64,27 +70,39 @@ class DiscoveryProducer:
         Purpose: inject collaborators (no work here).
         Inputs: discoverer, jobs, metadata_buffer, config.
         Outputs: None.
-        Called by: apps/worker/main.py (PipelineCoordinator).
+        Called by: text_indexing.application.engine.TextIndexingEngine.
         """
         self._discoverer = discoverer
         self._jobs = jobs
         self._metadata_buffer = metadata_buffer
         self._config = config
 
-    def seed(self, path: "Path", recursive: bool = True) -> int:
+    def seed(
+        self,
+        path: "Path",
+        recursive: bool = True,
+        stop_event: "Event | None" = None,
+    ) -> int:
         """
         Purpose:
-            Discover files under ``path`` and enqueue an indexing job for each.
+            Discover files under ``path`` and enqueue an indexing job for each,
+            streaming: each job is enqueued as it is discovered so workers can
+            begin immediately.
         Inputs:
             path: root folder to index.
             recursive: whether to descend into sub-folders.
+            stop_event: if set mid-walk, discovery stops early (graceful shutdown).
         Outputs:
             int -- number of jobs enqueued.
         Calls: File_Discoverer, IArtifactBuffer (metadata), IJobQueue.
-        Called by: PipelineCoordinator.
+        Called by: TextIndexingEngine (on the discovery thread).
         """
         enqueued = 0
         for meta in self._discoverer.discover_path(path, recursive):
+            if stop_event is not None and stop_event.is_set():
+                logger.info("Discovery: stop requested; halting after %d job(s).", enqueued)
+                break
+
             file_path = str(meta.path)
 
             # De-duplicate: a file already tracked (queued, in-flight, or done)

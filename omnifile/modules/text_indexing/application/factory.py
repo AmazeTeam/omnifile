@@ -1,0 +1,164 @@
+"""
+Composition root for the text indexing engine.
+
+Purpose:
+    The ONE place that knows the concrete adapters (FAISS, PostgreSQL, the local
+    embedding model) and wires them, together with the buffers, stage workers,
+    discovery producer, and orchestrator, into a ready-to-run TextIndexingEngine.
+
+    This is what point (1) of the refactor is about: apps must NOT connect the
+    pipeline components themselves. They pass a WorkerConfig and get back an engine
+    that already knows how discovery -> extraction -> embedding -> storage fit
+    together.
+
+Injection:
+    Every concrete collaborator can be overridden (embedder, metadata_db,
+    vector_store, extractor, chunker) so tests can supply fakes or a test database
+    without re-implementing the wiring.
+
+Depends on: the concrete module adapters + config/worker.py + config/scheduler.py.
+Called by: apps/worker/main.py and apps/scheduler/main.py (thin entry points).
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from omnifile.config.scheduler import SchedulerConfig
+    from omnifile.config.worker import WorkerConfig
+    from omnifile.modules.chunker.contracts.chunker import IChunker
+    from omnifile.modules.embedding.contracts.embedding_service import EmbeddingService
+    from omnifile.modules.extractor.domain.extraction_orchestrator import (
+        ExtractionOrchestrator,
+    )
+    from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
+    from omnifile.modules.storage.contracts.vector_store import IVectorStore
+    from omnifile.modules.text_indexing.application.engine import TextIndexingEngine
+    from omnifile.modules.text_indexing.application.housekeeping import HousekeepingWorker
+
+
+def build_text_indexing_engine(
+    config: "WorkerConfig",
+    *,
+    embedder: "Optional[EmbeddingService]" = None,
+    metadata_db: "Optional[MetadataDB]" = None,
+    vector_store: "Optional[IVectorStore]" = None,
+    extractor: "Optional[ExtractionOrchestrator]" = None,
+    chunker: "Optional[IChunker]" = None,
+) -> "TextIndexingEngine":
+    """
+    Build a fully wired TextIndexingEngine from ``config``.
+
+    Constructs the shared SQLite buffers, the stage components (defaulting to the
+    production adapters, overridable for tests), and the stage workers + discovery
+    producer + orchestrator. Per-stage worker counts come from ``config``, so the
+    orchestrator runs that many real threads per stage.
+    """
+    from omnifile.modules.buffer.infrastructure.buffer import (
+        ChunksBuffer,
+        JobsBuffer,
+        MetadataBuffer,
+        VectorBuffer,
+    )
+    from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
+    from omnifile.modules.text_indexing.application.discovery_producer import (
+        DiscoveryProducer,
+    )
+    from omnifile.modules.text_indexing.application.engine import TextIndexingEngine
+    from omnifile.modules.text_indexing.application.stage_workers import (
+        EmbeddingWorker,
+        ExtractionWorker,
+        StorageWorker,
+    )
+    from omnifile.modules.text_indexing.application.worker_orchestrator import (
+        WorkerOrchestrator,
+    )
+
+    # All four buffers share one SQLite file so their cross-table foreign keys
+    # (metadata/chunks/vectors -> jobs) are enforced within a single database.
+    db_path = config.buffers_db_path
+    jobs = JobsBuffer(db_path)
+    metadata_buffer = MetadataBuffer(db_path)
+    chunks_buffer = ChunksBuffer(db_path)
+    vector_buffer = VectorBuffer(db_path)
+
+    # Each production adapter is imported lazily, only when it is NOT injected, so
+    # callers that supply their own (e.g. tests with fakes) don't need the heavy
+    # deps (sentence-transformers / psycopg / faiss) installed at all.
+    if extractor is None:
+        from omnifile.modules.extractor.domain.extraction_orchestrator import (
+            ExtractionOrchestrator,
+        )
+
+        extractor = ExtractionOrchestrator()
+    if chunker is None:
+        from omnifile.modules.chunker.infrastructure.chunker import RecursiveChunker
+
+        chunker = RecursiveChunker()
+    if embedder is None:
+        from omnifile.modules.embedding.infrastructure.local_embedding import (
+            LocalEmbeddingService,
+        )
+
+        embedder = LocalEmbeddingService(config.embedding_model_name)
+    if metadata_db is None:
+        from omnifile.modules.metadata_storage.infrastructure.postgres import (
+            PostgresMetadataDB,
+        )
+
+        metadata_db = PostgresMetadataDB(config.metadata_database_url)
+    if vector_store is None:
+        from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
+
+        # Probe the embedding dimension once so the FAISS index is created correctly.
+        dimension = len(
+            embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector
+        )
+        vector_store = FaissStore(
+            dimension=dimension,
+            index_dir=config.faiss_index_dir,
+            embedding_model=config.embedding_model_name,
+        )
+
+    producer = DiscoveryProducer(File_Discoverer(), jobs, metadata_buffer, config)
+    stages = [
+        (
+            ExtractionWorker(
+                jobs, chunks_buffer, metadata_buffer, extractor, chunker, config
+            ),
+            config.extract_workers,
+        ),
+        (
+            EmbeddingWorker(jobs, chunks_buffer, vector_buffer, embedder, config),
+            config.embed_workers,
+        ),
+        (
+            StorageWorker(
+                jobs, metadata_buffer, vector_buffer, metadata_db, vector_store, config
+            ),
+            config.store_workers,
+        ),
+    ]
+    orchestrator = WorkerOrchestrator(stages, config)
+    return TextIndexingEngine(producer, orchestrator, jobs, config)
+
+
+def build_housekeeper(
+    config: "SchedulerConfig", db_path: str
+) -> "HousekeepingWorker":
+    """Construct a HousekeepingWorker over the shared buffers at ``db_path``."""
+    from omnifile.modules.buffer.infrastructure.buffer import (
+        ChunksBuffer,
+        JobsBuffer,
+        MetadataBuffer,
+        VectorBuffer,
+    )
+    from omnifile.modules.text_indexing.application.housekeeping import HousekeepingWorker
+
+    jobs = JobsBuffer(db_path)
+    metadata_buffer = MetadataBuffer(db_path)
+    chunks_buffer = ChunksBuffer(db_path)
+    vector_buffer = VectorBuffer(db_path)
+    return HousekeepingWorker(
+        jobs, metadata_buffer, chunks_buffer, vector_buffer, config
+    )

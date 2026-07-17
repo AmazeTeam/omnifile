@@ -7,6 +7,22 @@ from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
 from omnifile.modules.shared.buffers_init import ALL_TABLES
 from omnifile.modules.shared.schemas import JobStatus  # REVIEW FIX (#18)
 
+# Statuses a job is still moving through the pipeline (not yet DONE/FAILED). Used
+# by has_active_jobs() so the engine can tell when a run has fully drained.
+_ACTIVE_STATUSES = (
+    JobStatus.QUEUED_EXTRACT.value,
+    JobStatus.EXTRACTING.value,
+    JobStatus.QUEUED_EMBED.value,
+    JobStatus.EMBEDDING.value,
+    JobStatus.QUEUED_STORE.value,
+    JobStatus.STORING.value,
+)
+
+# How long a blocked SQLite writer waits for the lock before raising
+# "database is locked". Needed now that multiple worker threads write the shared
+# buffers file concurrently (real, not round-robin, concurrency).
+_BUSY_TIMEOUT_MS = 30_000
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -18,13 +34,20 @@ class SQLiteBase:
         self._init_db()
 
     def _conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=_BUSY_TIMEOUT_MS / 1000)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        # Block (up to the timeout) instead of failing immediately when another
+        # thread holds the write lock; concurrent stage workers all write here.
+        conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
         return conn
 
     def _init_db(self):
         with self._conn() as conn:
+            # WAL lets readers proceed while one writer holds the lock, which is
+            # what the concurrent stage-worker threads need. It is a persistent,
+            # database-level setting, so applying it once on init is enough.
+            conn.execute("PRAGMA journal_mode = WAL")
             for sql in ALL_TABLES:
                 conn.executescript(sql)
             conn.commit()
@@ -99,6 +122,28 @@ class JobsBuffer(IJobQueue, SQLiteBase):
         return self._fetchall(
             "SELECT * FROM jobs WHERE status = ? ORDER BY updated_at ASC", (status,)
         )
+
+    def has_active_jobs(self) -> bool:
+        """True while any job is still mid-pipeline (a queued_* or *-ing state).
+
+        The TextIndexingEngine polls this to decide when a run has drained: once
+        discovery has finished AND no job is active, every file has reached a
+        terminal state (done/failed). DONE and FAILED are intentionally excluded
+        so a run does not block forever on files that legitimately failed.
+        """
+        placeholders = ", ".join("?" for _ in _ACTIVE_STATUSES)
+        row = self._fetchone(
+            f"SELECT 1 FROM jobs WHERE status IN ({placeholders}) LIMIT 1",
+            _ACTIVE_STATUSES,
+        )
+        return row is not None
+
+    def status_counts(self) -> dict:
+        """Return a {status: count} snapshot across all jobs (for status()/monitoring)."""
+        rows = self._fetchall(
+            "SELECT status, COUNT(*) AS n FROM jobs GROUP BY status"
+        )
+        return {row["status"]: row["n"] for row in rows}
 
 class MetadataBuffer(IArtifactBuffer, SQLiteBase):
     """Buffer for basic and inferred file metadata."""

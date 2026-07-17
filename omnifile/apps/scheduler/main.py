@@ -1,17 +1,12 @@
 """
-Scheduler runtime entry point (housekeeping loop).
+Scheduler runtime entry point (thin housekeeping loop).
 
 Purpose:
-    The runnable maintenance process. Builds a HousekeepingWorker and invokes its
-    ``sweep`` on a fixed interval.
-
-Where it fits in the pipeline:
-    A separate runtime from the workers; keeps the indexing environment healthy.
-
-Depends on:
-    - config/scheduler.py            (SchedulerConfig)
-    - apps/scheduler/housekeeping.py (HousekeepingWorker)
-    - the concrete JobsBuffer + artifact buffers (constructed here).
+    The runnable maintenance process. It only loads configuration, asks the
+    text_indexing module to build a HousekeepingWorker, and invokes ``sweep`` on a
+    fixed interval. The maintenance/recovery logic itself lives in the module
+    (text_indexing.application.housekeeping), alongside the pipeline and the
+    worker orchestrator, per docs/indexing/engine.
 
 Called by:
     - the OS / process manager (python -m omnifile.apps.scheduler.main).
@@ -22,37 +17,18 @@ import logging
 import time
 
 
-def build_housekeeper(config, db_path: str):
-    """Construct a HousekeepingWorker over the shared buffers at ``db_path``."""
-    from omnifile.apps.scheduler.housekeeping import HousekeepingWorker
-    from omnifile.modules.buffer.infrastructure.buffer import (
-        ChunksBuffer,
-        JobsBuffer,
-        MetadataBuffer,
-        VectorBuffer,
-    )
-
-    jobs = JobsBuffer(db_path)
-    metadata_buffer = MetadataBuffer(db_path)
-    chunks_buffer = ChunksBuffer(db_path)
-    vector_buffer = VectorBuffer(db_path)
-    return HousekeepingWorker(
-        jobs, metadata_buffer, chunks_buffer, vector_buffer, config
-    )
-
-
 def main() -> None:
     """
-    Scheduler entry point: load SchedulerConfig, construct the buffers, build a
-    HousekeepingWorker, and call ``sweep()`` on a fixed interval.
+    Scheduler entry point: load SchedulerConfig, build a HousekeepingWorker via the
+    text_indexing module, and call ``sweep()`` on a fixed interval.
 
     Usage: ``python -m omnifile.apps.scheduler.main [buffers_db_path]``
-    Called by: the process manager.
     """
     import sys
 
     from omnifile.config.scheduler import SchedulerConfig
     from omnifile.config.worker import WorkerConfig
+    from omnifile.modules.text_indexing.application.factory import build_housekeeper
 
     logging.basicConfig(level=logging.INFO)
 
