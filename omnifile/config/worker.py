@@ -10,9 +10,10 @@ Where it fits in the pipeline:
     *how many* the pipeline runs, never *what* it does.
 
 Depended on by:
-    - apps/worker/main.py            (PipelineCoordinator)
-    - apps/worker/text_workers.py    (Extraction/Embedding/Storage workers)
-    - apps/worker/discovery_producer.py (DiscoveryProducer)
+    - modules/text_indexing/application/factory.py  (builds the engine from this)
+    - modules/text_indexing/application/stage_workers.py (Extraction/Embedding/Storage)
+    - modules/text_indexing/application/worker_orchestrator.py (poll cadence, thread counts)
+    - modules/text_indexing/application/discovery_producer.py (DiscoveryProducer)
 """
 from __future__ import annotations
 
@@ -33,8 +34,8 @@ class WorkerConfig:
         Hold tunable parameters for the worker runtime and stage workers.
 
     Collaborators:
-        Read (never mutated) by PipelineCoordinator, the stage workers, and the
-        DiscoveryProducer.
+        Read (never mutated) by the text_indexing factory/engine, the
+        WorkerOrchestrator, the stage workers, and the DiscoveryProducer.
 
     Expected lifecycle:
         Built once at worker-runtime startup (from env / config file) and passed
@@ -42,7 +43,8 @@ class WorkerConfig:
     """
 
     # Keep values out of source; load them from configuration at startup.
-    # Storage locations for the concrete components wired in apps/worker/main.py.
+    # Storage locations for the concrete components wired in the text_indexing
+    # factory (modules/text_indexing/application/factory.py).
     #   buffers_db_path       -> SQLite file backing JobsBuffer + the artifact buffers
     #   faiss_index_dir       -> directory FaissStore reads/writes its index in
     #   metadata_database_url -> connection string for PostgresMetadataDB

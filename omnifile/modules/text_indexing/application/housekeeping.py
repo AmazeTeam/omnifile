@@ -6,9 +6,12 @@ Purpose:
     cleans buffered artifacts of completed jobs, and recovers jobs that are
     stuck (exceeded a stage timeout) or failed, according to the error policy.
 
-Where it fits in the pipeline:
-    Runs beside the pipeline; it never processes documents. It keeps the buffers
-    clean and returns recoverable jobs to a queued state so stage workers retry.
+Where it fits (docs/indexing/engine/housekeeping.md):
+    Part of the Indexing Engine, alongside the pipeline and the worker
+    orchestrator. It never processes documents; it keeps the buffers clean and
+    returns recoverable jobs to a queued state so stage workers retry. It lives in
+    the text_indexing module (business logic), and is driven on a timer by the thin
+    apps/scheduler runtime.
 
 Depends on (existing components):
     - buffer.contracts.buffer.IJobQueue        (JobsBuffer): status + retry fields
@@ -18,7 +21,7 @@ Depends on (existing components):
     - config/scheduler.py (SchedulerConfig)
 
 Called by:
-    - apps/scheduler/main.py (the scheduler loop).
+    - apps/scheduler/main.py (the thin scheduler loop).
 """
 from __future__ import annotations
 

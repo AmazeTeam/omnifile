@@ -22,7 +22,8 @@ Depends on (existing components -- do not reimplement):
     - storage.contracts.vector_store.IVectorStore
 
 Called by:
-    - apps/worker/main.py (PipelineCoordinator) constructs and polls these.
+    - text_indexing.application.worker_orchestrator.WorkerOrchestrator runs each
+      worker's run_once() in a dedicated thread loop.
 """
 from __future__ import annotations
 
@@ -92,8 +93,8 @@ class ExtractionWorker:
         ExtractionOrchestrator; IChunker.
 
     Expected lifecycle:
-        Long-lived; created by the PipelineCoordinator and polled in a loop
-        until shutdown.
+        Long-lived; created by the factory and polled in a thread loop by the
+        WorkerOrchestrator until shutdown.
     """
 
     def __init__(
@@ -201,7 +202,8 @@ class EmbeddingWorker:
         (IArtifactBuffer); EmbeddingService.
 
     Expected lifecycle:
-        Long-lived; created by the PipelineCoordinator and polled until shutdown.
+        Long-lived; created by the factory and polled in a thread loop by the
+        WorkerOrchestrator until shutdown.
     """
 
     def __init__(
@@ -289,7 +291,8 @@ class StorageWorker:
         (IArtifactBuffer); MetadataDB; IVectorStore.
 
     Expected lifecycle:
-        Long-lived; created by the PipelineCoordinator and polled until shutdown.
+        Long-lived; created by the factory and polled in a thread loop by the
+        WorkerOrchestrator until shutdown.
     """
 
     def __init__(

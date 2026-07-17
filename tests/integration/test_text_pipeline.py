@@ -28,30 +28,21 @@ import numpy as np
 import pytest
 
 from omnifile.config.scheduler import SchedulerConfig
-from omnifile.apps.scheduler.housekeeping import HousekeepingWorker
 from omnifile.config.worker import WorkerConfig
-from omnifile.apps.worker.discovery_producer import DiscoveryProducer
-from omnifile.apps.worker.main import PipelineCoordinator
-from omnifile.apps.worker.text_workers import (
-    EmbeddingWorker,
-    ExtractionWorker,
-    StorageWorker,
-    chunk_vector_id,
+from omnifile.modules.text_indexing.application.factory import (
+    build_text_indexing_engine,
 )
+from omnifile.modules.text_indexing.application.housekeeping import HousekeepingWorker
+from omnifile.modules.text_indexing.application.stage_workers import chunk_vector_id
 from omnifile.modules.buffer.infrastructure.buffer import (
     ChunksBuffer,
     JobsBuffer,
     MetadataBuffer,
     VectorBuffer,
 )
-from omnifile.modules.chunker.infrastructure.chunker import RecursiveChunker
 from omnifile.modules.shared.schemas import JobStatus
-from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
 from omnifile.modules.embedding.infrastructure.local_embedding import (
     LocalEmbeddingService,
-)
-from omnifile.modules.extractor.domain.extraction_orchestrator import (
-    ExtractionOrchestrator,
 )
 from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
 
@@ -135,11 +126,6 @@ def _build_pipeline(tmp_path: Path, embedder: LocalEmbeddingService, metadata_db
         embed_batch_size=16,
     )
 
-    jobs = JobsBuffer(db_path)
-    metadata_buffer = MetadataBuffer(db_path)
-    chunks_buffer = ChunksBuffer(db_path)
-    vector_buffer = VectorBuffer(db_path)
-
     # Real FAISS index sized to the real model's embedding dimension.
     dim = len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
     vector_store = FaissStore(
@@ -148,24 +134,22 @@ def _build_pipeline(tmp_path: Path, embedder: LocalEmbeddingService, metadata_db
         embedding_model=config.embedding_model_name,
     )
 
-    producer = DiscoveryProducer(File_Discoverer(), jobs, metadata_buffer, config)
-    workers = [
-        ExtractionWorker(
-            jobs, chunks_buffer, metadata_buffer,
-            ExtractionOrchestrator(), RecursiveChunker(), config,
-        ),
-        EmbeddingWorker(jobs, chunks_buffer, vector_buffer, embedder, config),
-        StorageWorker(
-            jobs, metadata_buffer, vector_buffer, metadata_db, vector_store, config
-        ),
-    ]
-    coordinator = PipelineCoordinator(producer, workers, config)
+    # The module wires the whole pipeline; the test only injects the real
+    # collaborators it wants to inspect (embedder / metadata_db / vector_store).
+    engine = build_text_indexing_engine(
+        config,
+        embedder=embedder,
+        metadata_db=metadata_db,
+        vector_store=vector_store,
+    )
+
+    # Independent buffer handles over the SAME SQLite file, for read-back/inspection.
     return {
-        "coordinator": coordinator,
-        "jobs": jobs,
-        "metadata_buffer": metadata_buffer,
-        "chunks_buffer": chunks_buffer,
-        "vector_buffer": vector_buffer,
+        "engine": engine,
+        "jobs": JobsBuffer(db_path),
+        "metadata_buffer": MetadataBuffer(db_path),
+        "chunks_buffer": ChunksBuffer(db_path),
+        "vector_buffer": VectorBuffer(db_path),
         "vector_store": vector_store,
     }
 
@@ -176,11 +160,11 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
     _make_sample_files(docs)
 
     p = _build_pipeline(tmp_path, embedder, metadata_db)
-    coordinator, jobs = p["coordinator"], p["jobs"]
+    engine, jobs = p["engine"], p["jobs"]
 
-    # ── Run the real pipeline end to end ──────────────────────────────────
-    enqueued = coordinator.start(docs, recursive=True)
-    assert enqueued == 3  # readme.txt + architecture.md + engine.pdf
+    # ── Run the real pipeline end to end (discovery + workers on real threads) ─
+    final = engine.run_blocking(docs, recursive=True)
+    assert final["enqueued"] == 3  # readme.txt + architecture.md + engine.pdf
 
     done = jobs.list_by_status(JobStatus.DONE.value)
     assert len(done) == 3
@@ -257,14 +241,16 @@ def test_reindexing_same_folder_is_idempotent(tmp_path, embedder, metadata_db, c
     _make_sample_files(docs)
 
     p = _build_pipeline(tmp_path, embedder, metadata_db)
-    coordinator = p["coordinator"]
+    engine = p["engine"]
 
-    assert coordinator.start(docs, recursive=True) == 3
+    assert engine.run_blocking(docs, recursive=True)["enqueued"] == 3
     cleanup_jobs.extend(
         j["job_id"] for j in p["jobs"].list_by_status(JobStatus.DONE.value)
     )
     # A second run over the same folder enqueues nothing new (dedup by path).
-    assert coordinator.start(docs, recursive=True) == 0
+    assert engine.run_blocking(docs, recursive=True)["enqueued"] == 0
+    # And nothing regressed: the three jobs are still DONE, none re-activated.
+    assert len(p["jobs"].list_by_status(JobStatus.DONE.value)) == 3
 
 
 def test_extraction_failure_is_recorded_and_retried(tmp_path, embedder, metadata_db):
@@ -274,9 +260,9 @@ def test_extraction_failure_is_recorded_and_retried(tmp_path, embedder, metadata
     (docs / "broken.pdf").write_bytes(b"this is not a real pdf file")
 
     p = _build_pipeline(tmp_path, embedder, metadata_db)
-    coordinator, jobs = p["coordinator"], p["jobs"]
+    engine, jobs = p["engine"], p["jobs"]
 
-    assert coordinator.start(docs, recursive=True) == 1
+    assert engine.run_blocking(docs, recursive=True)["enqueued"] == 1
 
     failed = jobs.list_by_status(JobStatus.FAILED.value)
     assert len(failed) == 1
