@@ -20,8 +20,8 @@ from pathlib import Path
 import fitz  # PyMuPDF
 import numpy as np
 import psycopg
-from dotenv import load_dotenv
 
+from omnifile.config.env import load_local_env
 from omnifile.config.worker import WorkerConfig
 from omnifile.config.scheduler import SchedulerConfig
 from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
@@ -37,7 +37,7 @@ from omnifile.modules.shared.schemas import JobStatus
 # in). An already-exported METADATA_DATABASE_URL takes precedence, since
 # load_dotenv does not override values already present in the environment.
 # Create the empty `omnifile_test` database first; the schema is created on connect.
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+load_local_env()
 DB_URL = os.environ.get("METADATA_DATABASE_URL")
 if not DB_URL:
     raise SystemExit(
