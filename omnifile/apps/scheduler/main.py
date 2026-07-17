@@ -26,11 +26,15 @@ def main() -> None:
     """
     import sys
 
+    from omnifile.config.env import load_local_env
     from omnifile.config.scheduler import SchedulerConfig
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.text_indexing.application.factory import build_housekeeper
 
     logging.basicConfig(level=logging.INFO)
+
+    # Pull secrets from the repo-root .env before reading configuration.
+    load_local_env()
 
     # Default to the same buffers file the worker runtime uses.
     db_path = sys.argv[1] if len(sys.argv) > 1 else WorkerConfig().buffers_db_path

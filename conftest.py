@@ -11,8 +11,6 @@ already present in ``os.environ``. When neither the environment nor ``.env`` set
 the URL, those tests skip themselves, so a plain ``pytest`` still passes without a
 database.
 """
-from pathlib import Path
+from omnifile.config.env import load_local_env
 
-from dotenv import load_dotenv
-
-load_dotenv(Path(__file__).parent / ".env")
+load_local_env()

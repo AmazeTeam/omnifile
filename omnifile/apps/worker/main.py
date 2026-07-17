@@ -34,12 +34,17 @@ def main() -> None:
     import sys
     from pathlib import Path
 
+    from omnifile.config.env import load_local_env
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.text_indexing.application.factory import (
         build_text_indexing_engine,
     )
 
     logging.basicConfig(level=logging.INFO)
+
+    # Pull METADATA_DATABASE_URL (and any other secrets) from the repo-root .env
+    # before WorkerConfig reads the environment.
+    load_local_env()
 
     args = list(sys.argv[1:])
     recursive = "--no-recursive" not in args
