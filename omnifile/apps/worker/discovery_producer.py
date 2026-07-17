@@ -14,7 +14,7 @@ Depends on (existing components):
     - discoverer.infrastructure.discoverer.File_Discoverer : yields BasicMetadata
     - buffer.contracts.buffer.IJobQueue                    : JobsBuffer
     - buffer.contracts.buffer.IArtifactBuffer              : MetadataBuffer
-    - config.schemas.JobStatus, config.schemas.BasicMetadata
+    - modules/shared/schemas.py (JobStatus, BasicMetadata)
 
 Called by:
     - apps/worker/main.py (PipelineCoordinator) at the start of an indexing run.
@@ -24,15 +24,15 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from omnifile.modules.config.schemas import JobStatus
+from omnifile.modules.shared.schemas import JobStatus
 from omnifile.modules.discoverer.domain.hashing import compute_file_hash
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from omnifile.apps.worker.config import WorkerConfig
+    from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
-    from omnifile.modules.config.schemas import BasicMetadata
+    from omnifile.modules.shared.schemas import BasicMetadata
     from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
 
 logger = logging.getLogger(__name__)

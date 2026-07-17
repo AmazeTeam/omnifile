@@ -23,16 +23,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-try:
-    import pymupdf as fitz
-except ImportError:  # pragma: no cover - compatibility with older PyMuPDF
-    import fitz  # PyMuPDF
+import fitz  # PyMuPDF
 import numpy as np
 import pytest
 
-from omnifile.apps.scheduler.config import SchedulerConfig
+from omnifile.config.scheduler import SchedulerConfig
 from omnifile.apps.scheduler.housekeeping import HousekeepingWorker
-from omnifile.apps.worker.config import WorkerConfig
+from omnifile.config.worker import WorkerConfig
 from omnifile.apps.worker.discovery_producer import DiscoveryProducer
 from omnifile.apps.worker.main import PipelineCoordinator
 from omnifile.apps.worker.text_workers import (
@@ -48,7 +45,7 @@ from omnifile.modules.buffer.infrastructure.buffer import (
     VectorBuffer,
 )
 from omnifile.modules.chunker.infrastructure.chunker import RecursiveChunker
-from omnifile.modules.config.schemas import JobStatus
+from omnifile.modules.shared.schemas import JobStatus
 from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
 from omnifile.modules.embedding.infrastructure.local_embedding import (
     LocalEmbeddingService,
@@ -58,14 +55,19 @@ from omnifile.modules.extractor.domain.extraction_orchestrator import (
 )
 from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
 
-# Run for real by default: point at the local omnifile_test database unless the
-# caller overrides it (same convention as tests/unit/test_metadata_storage.py).
-# If PostgreSQL is unreachable the ``metadata_db`` fixture skips cleanly.
-if not os.environ.get("METADATA_DATABASE_URL"):
-    os.environ["METADATA_DATABASE_URL"] = (
-        "postgresql://postgres:123@localhost:5432/omnifile_test"
-    )
-DATABASE_URL = os.environ["METADATA_DATABASE_URL"]
+# This test talks to a REAL PostgreSQL server. No credentials are hard-coded:
+# point it at your own local instance by setting METADATA_DATABASE_URL before
+# running, e.g. (bash)     export METADATA_DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/omnifile_test"
+#              (PowerShell) $env:METADATA_DATABASE_URL = "postgresql://USER:PASSWORD@localhost:5432/omnifile_test"
+# When the variable is unset the whole module is skipped, so a plain `pytest`
+# still passes without a database. Create the empty `omnifile_test` database
+# first; the schema is created automatically on first connect.
+DATABASE_URL = os.environ.get("METADATA_DATABASE_URL")
+
+pytestmark = pytest.mark.skipif(
+    not DATABASE_URL,
+    reason="METADATA_DATABASE_URL not set; set it to a running PostgreSQL to run the real pipeline test",
+)
 
 
 @pytest.fixture(scope="module")

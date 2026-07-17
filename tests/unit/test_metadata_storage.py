@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from omnifile.modules.config.schemas import BasicMetadata, InferredMetadata
+from omnifile.modules.shared.schemas import BasicMetadata, InferredMetadata
 from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
 
 # No credentials in source. Set METADATA_DATABASE_URL to your own PostgreSQL

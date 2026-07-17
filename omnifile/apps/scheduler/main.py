@@ -9,7 +9,7 @@ Where it fits in the pipeline:
     A separate runtime from the workers; keeps the indexing environment healthy.
 
 Depends on:
-    - apps/scheduler/config.py       (SchedulerConfig)
+    - config/scheduler.py            (SchedulerConfig)
     - apps/scheduler/housekeeping.py (HousekeepingWorker)
     - the concrete JobsBuffer + artifact buffers (constructed here).
 
@@ -51,8 +51,8 @@ def main() -> None:
     """
     import sys
 
-    from omnifile.apps.scheduler.config import SchedulerConfig
-    from omnifile.apps.worker.config import WorkerConfig
+    from omnifile.config.scheduler import SchedulerConfig
+    from omnifile.config.worker import WorkerConfig
 
     logging.basicConfig(level=logging.INFO)
 

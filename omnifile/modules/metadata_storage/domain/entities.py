@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from omnifile.modules.config.schemas import BasicMetadata, InferredMetadata
+from omnifile.modules.shared.schemas import BasicMetadata, InferredMetadata
 
 
 @dataclass

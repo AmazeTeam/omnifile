@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
-from omnifile.modules.config.schemas import JobStatus
+from omnifile.modules.shared.schemas import JobStatus
 from omnifile.modules.buffer.infrastructure.buffer import (
     ChunksBuffer,
     JobsBuffer,

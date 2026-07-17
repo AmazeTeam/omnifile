@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
-from omnifile.modules.config.buffers_init import ALL_TABLES
-from omnifile.modules.config.schemas import JobStatus  # REVIEW FIX (#18)
+from omnifile.modules.shared.buffers_init import ALL_TABLES
+from omnifile.modules.shared.schemas import JobStatus  # REVIEW FIX (#18)
 
 
 def _now() -> str:
