@@ -13,9 +13,9 @@ Where it fits in the pipeline:
 Depends on (existing components):
     - buffer.contracts.buffer.IJobQueue        (JobsBuffer): status + retry fields
     - buffer.contracts.buffer.IArtifactBuffer   (Metadata/Chunks/Vector buffers): cleanup
-    - config.schemas.JobStatus
-    - config.error_policies.resolve_policy      : retry/kill decision
-    - apps/scheduler/config.py (SchedulerConfig)
+    - modules/shared/schemas.py (JobStatus)
+    - modules/shared/error_policies.py (resolve_policy) : retry/kill decision
+    - config/scheduler.py (SchedulerConfig)
 
 Called by:
     - apps/scheduler/main.py (the scheduler loop).
@@ -26,11 +26,11 @@ import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from omnifile.modules.config.error_policies import ErrorStage, resolve_policy
-from omnifile.modules.config.schemas import JobStatus
+from omnifile.modules.shared.error_policies import ErrorStage, resolve_policy
+from omnifile.modules.shared.schemas import JobStatus
 
 if TYPE_CHECKING:
-    from omnifile.apps.scheduler.config import SchedulerConfig
+    from omnifile.config.scheduler import SchedulerConfig
     from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
 
 logger = logging.getLogger(__name__)

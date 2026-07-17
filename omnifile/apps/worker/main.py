@@ -12,7 +12,7 @@ Where it fits in the pipeline:
     everything else depends on contracts.
 
 Depends on:
-    - apps/worker/config.py            (WorkerConfig)
+    - config/worker.py                 (WorkerConfig)
     - apps/worker/discovery_producer.py (DiscoveryProducer)
     - apps/worker/text_workers.py      (Extraction/Embedding/Storage workers)
     - the concrete buffers, extractor, chunker, embedder, metadata DB, vector store
@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from omnifile.apps.worker.config import WorkerConfig
+    from omnifile.config.worker import WorkerConfig
     from omnifile.apps.worker.discovery_producer import DiscoveryProducer
 
 logger = logging.getLogger(__name__)
@@ -203,7 +203,7 @@ def main() -> None:
     import sys
     from pathlib import Path
 
-    from omnifile.apps.worker.config import WorkerConfig
+    from omnifile.config.worker import WorkerConfig
 
     logging.basicConfig(level=logging.INFO)
 

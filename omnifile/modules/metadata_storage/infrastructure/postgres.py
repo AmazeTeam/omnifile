@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import psycopg
 from psycopg.rows import dict_row
 
-from omnifile.modules.config.schemas import BasicMetadata, InferredMetadata
+from omnifile.modules.shared.schemas import BasicMetadata, InferredMetadata
 from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
 from omnifile.modules.metadata_storage.domain.entities import MetadataRecord
 from omnifile.modules.metadata_storage.domain.mappers import (

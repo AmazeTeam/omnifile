@@ -17,24 +17,26 @@ import sys
 import tempfile
 from pathlib import Path
 
-import pymupdf as fitz
+import fitz  # PyMuPDF
 import numpy as np
 import psycopg
 
-from omnifile.apps.worker.config import WorkerConfig
+from omnifile.config.worker import WorkerConfig
 from omnifile.apps.worker.main import build_coordinator
-from omnifile.apps.scheduler.config import SchedulerConfig
+from omnifile.config.scheduler import SchedulerConfig
 from omnifile.apps.scheduler.housekeeping import HousekeepingWorker
 from omnifile.apps.worker.text_workers import chunk_vector_id
-from omnifile.modules.buffer.infrastructure.buffer import (
-    ChunksBuffer,
-    JobsBuffer,
-    MetadataBuffer,
-    VectorBuffer,
-)
-from omnifile.modules.config.schemas import JobStatus
+from omnifile.modules.buffer.infrastructure.buffer import (ChunksBuffer,JobsBuffer, MetadataBuffer,VectorBuffer,)
+from omnifile.modules.shared.schemas import JobStatus
 
-DB_URL = "postgresql://postgres:123@localhost:5432/omnifile_test"
+# No credentials in source. Set METADATA_DATABASE_URL to your own local
+# PostgreSQL instance before running this script, e.g.
+#   export METADATA_DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/omnifile_test"
+#   (PowerShell) $env:METADATA_DATABASE_URL = "postgresql://USER:PASSWORD@localhost:5432/omnifile_test"
+# Create the empty `omnifile_test` database first; the schema is created on connect.
+DB_URL = os.environ.get("METADATA_DATABASE_URL")
+if not DB_URL:
+    raise SystemExit("Set METADATA_DATABASE_URL to your local PostgreSQL, e.g.\n" '  postgresql://USER:PASSWORD@localhost:5432/omnifile_test')
 
 
 def rule(title: str) -> None:

@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 
-from omnifile.modules.config.schemas import ChunkData
+from omnifile.modules.shared.schemas import ChunkData
 
 
 class IChunker(ABC):

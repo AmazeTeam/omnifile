@@ -14,7 +14,7 @@ Where it fits in the pipeline:
 Depends on (existing components -- do not reimplement):
     - buffer.contracts.buffer.IJobQueue          (JobsBuffer): claim/advance jobs
     - buffer.contracts.buffer.IArtifactBuffer     (Metadata/Chunks/Vector buffers)
-    - config.schemas.JobStatus                    : status vocabulary
+    - modules/shared/schemas.py (JobStatus)       : status vocabulary
     - extractor.domain.extraction_orchestrator.ExtractionOrchestrator
     - chunker.contracts.chunker.IChunker
     - embedding.contracts.embedding_service.EmbeddingService
@@ -32,8 +32,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from omnifile.modules.config import error_policies as codes
-from omnifile.modules.config.schemas import (
+from omnifile.modules.shared import error_policies as codes
+from omnifile.modules.shared.schemas import (
     BasicMetadata,
     InferredMetadata,
     JobStatus,
@@ -41,7 +41,7 @@ from omnifile.modules.config.schemas import (
 from omnifile.modules.extractor.contracts.extractor import Extractor  # noqa: F401  (typing)
 
 if TYPE_CHECKING:
-    from omnifile.apps.worker.config import WorkerConfig
+    from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
     from omnifile.modules.chunker.contracts.chunker import IChunker
     from omnifile.modules.embedding.contracts.embedding_service import EmbeddingService
