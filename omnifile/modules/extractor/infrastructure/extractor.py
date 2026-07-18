@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import docx2txt
-import fitz
+import pymupdf
 from langchain_core.documents import Document
 from pptx import Presentation
 from omnifile.modules.extractor.contracts.extractor import Extractor
@@ -41,7 +41,7 @@ class PDFExtractor(Extractor):
 
     def extract(self, path: Path) -> list[Document]:
         documents: list[Document] = []
-        with fitz.open(str(path)) as pdf:
+        with pymupdf.open(str(path)) as pdf:
             for page_number in range(pdf.page_count):
                 page = pdf.load_page(page_number)
                 text = page.get_text().strip()

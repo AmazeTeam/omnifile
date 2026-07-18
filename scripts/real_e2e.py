@@ -17,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-import fitz  # PyMuPDF
+import pymupdf   # PyMuPDF
 import numpy as np
 import psycopg
 
@@ -71,7 +71,7 @@ def make_sample_files(folder: Path) -> None:
         encoding="utf-8",
     )
     # A genuine multi-page PDF.
-    doc = fitz.open()
+    doc = pymupdf.open()
     p1 = doc.new_page()
     p1.insert_text(
         (72, 72),
