@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import fitz  # PyMuPDF
+import pymupdf  # PyMuPDF
 import numpy as np
 import pytest
 
@@ -101,7 +101,7 @@ def _make_sample_files(folder: Path) -> None:
         "Metadata lives in PostgreSQL; vector embeddings live in a FAISS index.",
         encoding="utf-8",
     )
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text(
         (72, 72),

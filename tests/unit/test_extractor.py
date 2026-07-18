@@ -47,7 +47,7 @@ class FakePresentation:
         self.slides = [FakePPTSlide(slide) for slide in slides]
 
 
-class FakeFitz:
+class Fakepymupdf:
     def __init__(self, doc: FakePDFDoc) -> None:
         self._doc = doc
 
@@ -63,7 +63,7 @@ def test_extractor_base_class_cannot_be_instantiated() -> None:
 def test_pdf_extractor_reads_each_page(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fake_doc = FakePDFDoc(["first page", "second page"])
 
-    monkeypatch.setattr(extractor_module, "fitz", FakeFitz(fake_doc))
+    monkeypatch.setattr(extractor_module, "pymupdf", Fakepymupdf(fake_doc))
 
     extractor = extractor_module.PDFExtractor()
     result = extractor.extract(tmp_path / "report.pdf")
@@ -77,7 +77,7 @@ def test_pdf_extractor_reads_each_page(monkeypatch: pytest.MonkeyPatch, tmp_path
 def test_pdf_extractor_skips_blank_pages(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fake_doc = FakePDFDoc(["", "  "])
 
-    monkeypatch.setattr(extractor_module, "fitz", FakeFitz(fake_doc))
+    monkeypatch.setattr(extractor_module, "pymupdf", Fakepymupdf(fake_doc))
 
     extractor = extractor_module.PDFExtractor()
     result = extractor.extract(tmp_path / "empty.pdf")
