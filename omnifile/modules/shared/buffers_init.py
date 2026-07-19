@@ -15,7 +15,10 @@ JOBS_TABLE = """
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+    -- Composite index so claim_next (WHERE status = ? ORDER BY created_at) is an
+    -- index range-scan instead of a sort; its leading 'status' column also serves
+    -- the status-only lookups (status_counts, has_active_jobs, list_by_status).
+    CREATE INDEX IF NOT EXISTS idx_jobs_claim ON jobs(status, created_at);
 """
 
 METADATA_TABLE = """

@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
+    from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.shared.schemas import BasicMetadata
     from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
 
@@ -64,17 +65,19 @@ class DiscoveryProducer:
         discoverer: "File_Discoverer",
         jobs: "IJobQueue",
         metadata_buffer: "IArtifactBuffer",
+        metadata_db: "MetadataDB",
         config: "WorkerConfig",
     ) -> None:
         """
         Purpose: inject collaborators (no work here).
-        Inputs: discoverer, jobs, metadata_buffer, config.
+        Inputs: discoverer, jobs, metadata_buffer, metadata_db, config.
         Outputs: None.
         Called by: text_indexing.application.engine.TextIndexingEngine.
         """
         self._discoverer = discoverer
         self._jobs = jobs
         self._metadata_buffer = metadata_buffer
+        self._metadata_db = metadata_db
         self._config = config
 
     def seed(
@@ -105,15 +108,17 @@ class DiscoveryProducer:
 
             file_path = str(meta.path)
 
-            # De-duplicate: a file already tracked (queued, in-flight, or done)
-            # is skipped so re-indexing a folder is idempotent.
-            if self._jobs.exists(file_path):
-                continue
-
             try:
                 job_id = self._job_id_for(meta)
             except Exception:  # pragma: no cover - defensive; unreadable file
                 logger.exception("Discovery: could not derive job id for %s", file_path)
+                continue
+
+            # De-duplicate against the *permanent* store (by content hash), not the
+            # transient jobs buffer: skip if this exact content is already indexed,
+            # or already queued in this run. A changed file yields a new job_id, so
+            # it is (correctly) re-enqueued rather than skipped by path.
+            if self._metadata_db.exists(job_id) or self._jobs.get_by_job_id(job_id):
                 continue
 
             # Enqueue the job FIRST: the metadata_buffer row carries a foreign key

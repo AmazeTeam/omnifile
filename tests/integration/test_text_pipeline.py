@@ -228,11 +228,12 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
         assert p["vector_buffer"].get_by_job_id(job_id) == []
         assert p["metadata_buffer"].get_by_job_id(job_id) == []
 
-    # Permanent stores survive cleanup.
+    # Permanent stores survive cleanup; the transient jobs rows are pruned once
+    # past retention (the permanent record now lives in PostgreSQL).
     assert p["vector_store"].size == total_chunks
     for job_id in job_ids:
         assert metadata_db.get_by_job_id(job_id) is not None
-    assert len(jobs.list_by_status(JobStatus.DONE.value)) == 3
+    assert jobs.list_by_status(JobStatus.DONE.value) == []
 
 
 def test_reindexing_same_folder_is_idempotent(tmp_path, embedder, metadata_db, cleanup_jobs):

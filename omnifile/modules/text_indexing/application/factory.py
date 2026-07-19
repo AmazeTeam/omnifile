@@ -120,7 +120,9 @@ def build_text_indexing_engine(
             embedding_model=config.embedding_model_name,
         )
 
-    producer = DiscoveryProducer(File_Discoverer(), jobs, metadata_buffer, config)
+    producer = DiscoveryProducer(
+        File_Discoverer(), jobs, metadata_buffer, metadata_db, config
+    )
     stages = [
         (
             ExtractionWorker(

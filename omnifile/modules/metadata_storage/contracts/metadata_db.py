@@ -19,6 +19,11 @@ class MetadataDB(ABC):
         pass
 
     @abstractmethod
+    def exists(self, job_id: str) -> bool:
+        """True if metadata for this job_id is already persisted."""
+        pass
+
+    @abstractmethod
     def get_by_job_id(self, job_id: str) -> Optional[MetadataRecord]:
         """Return the combined metadata record for a job, or None if missing."""
         pass
