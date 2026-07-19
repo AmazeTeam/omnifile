@@ -128,11 +128,12 @@ class HousekeepingWorker:
 
     # 1. CLEANUP -----------------------------------------------------------
     def _cleanup_done(self) -> None:
-        """Delete buffered artifacts of 'done' jobs past the retention window.
+        """Delete 'done' jobs and their buffered artifacts past the retention window.
 
-        The job row itself is kept as the permanent record (and as the
-        de-duplication key for re-indexing); only the transient metadata/chunks/
-        vector buffer rows are released.
+        The permanent record now lives in the durable metadata store (and dedup
+        consults it), so the transient jobs row no longer needs to be kept. Both
+        the artifact buffers and the jobs row are released, keeping the queue table
+        bounded to in-flight and recently-finished work.
         """
         retention = self._config.done_retention_seconds
         for job in self._jobs.list_by_status(JobStatus.DONE.value):
@@ -142,7 +143,8 @@ class HousekeepingWorker:
             self._metadata_buffer.delete_by_job_id(job_id)
             self._chunks_buffer.delete_by_job_id(job_id)
             self._vector_buffer.delete_by_job_id(job_id)
-            logger.info("Housekeeping: cleaned buffers for done job %s", job_id)
+            self._jobs.delete_by_job_id(job_id)
+            logger.info("Housekeeping: pruned done job %s", job_id)
 
     # 2. STUCK -------------------------------------------------------------
     def _recover_stuck(self) -> None:

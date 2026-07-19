@@ -83,6 +83,14 @@ class PostgresMetadataDB(MetadataDB):
             )
             conn.commit()
 
+    def exists(self, job_id: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM metadata WHERE job_id = %s LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        return row is not None
+
     def get_by_job_id(self, job_id: str) -> MetadataRecord | None:
         with self._connect() as conn:
             row = conn.execute(
