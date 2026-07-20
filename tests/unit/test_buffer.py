@@ -94,6 +94,64 @@ def test_chunks_buffer_saves_returns_sorted_rows_and_rejects_queue_methods(db_pa
     assert [chunk["text"] for chunk in chunks] == ["first chunk", "second chunk"]
 
 
+def test_chunks_buffer_save_many_writes_every_row(db_path: Path) -> None:
+    JobsBuffer(str(db_path)).save({"job_id": "job-1", "file_path": "/files/report.pdf"})
+    buffer = ChunksBuffer(str(db_path))
+
+    buffer.save_many(
+        [
+            {"job_id": "job-1", "chunk_index": i, "text": f"chunk {i}"}
+            for i in range(5)
+        ]
+    )
+
+    chunks = buffer.get_by_job_id("job-1")
+    assert [chunk["chunk_index"] for chunk in chunks] == [0, 1, 2, 3, 4]
+    assert [chunk["text"] for chunk in chunks] == [f"chunk {i}" for i in range(5)]
+
+
+def test_vector_buffer_save_many_round_trips_vectors(db_path: Path) -> None:
+    JobsBuffer(str(db_path)).save({"job_id": "job-1", "file_path": "/files/report.pdf"})
+    buffer = VectorBuffer(str(db_path))
+
+    buffer.save_many(
+        [
+            {"job_id": "job-1", "chunk_index": 0, "vector": [0.1, 0.2]},
+            {"job_id": "job-1", "chunk_index": 1, "vector": [1.0, 2.0]},
+        ]
+    )
+
+    vectors = buffer.get_by_job_id("job-1")
+    assert [row["vector"] for row in vectors] == [[0.1, 0.2], [1.0, 2.0]]
+
+
+def test_save_many_with_no_records_is_a_noop(db_path: Path) -> None:
+    JobsBuffer(str(db_path)).save({"job_id": "job-1", "file_path": "/files/report.pdf"})
+    buffer = ChunksBuffer(str(db_path))
+
+    buffer.save_many([])
+
+    assert buffer.get_by_job_id("job-1") == []
+
+
+def test_metadata_buffer_inherits_default_save_many(db_path: Path) -> None:
+    """MetadataBuffer does not override save_many; the port's default must work."""
+    jobs = JobsBuffer(str(db_path))
+    jobs.save({"job_id": "job-1", "file_path": "/files/a.pdf"})
+    jobs.save({"job_id": "job-2", "file_path": "/files/b.pdf"})
+    buffer = MetadataBuffer(str(db_path))
+
+    buffer.save_many(
+        [
+            {"job_id": "job-1", "name": "a"},
+            {"job_id": "job-2", "name": "b"},
+        ]
+    )
+
+    assert buffer.get_by_job_id("job-1")[0]["name"] == "a"
+    assert buffer.get_by_job_id("job-2")[0]["name"] == "b"
+
+
 def test_vector_buffer_saves_and_decodes_vectors(db_path: Path) -> None:
     JobsBuffer(str(db_path)).save({"job_id": "job-1", "file_path": "/files/report.pdf"})
     buffer = VectorBuffer(str(db_path))

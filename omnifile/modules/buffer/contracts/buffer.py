@@ -43,6 +43,15 @@ class IArtifactBuffer(ABC):
         """Insert a record. Returns the job ID."""
         pass
 
+    # Deliberately NOT abstract: buffers holding one row per job (metadata) are
+    # correct with this default, while the many-rows-per-job buffers (chunks,
+    # vectors) override it to write the whole batch in a single transaction --
+    # one lock acquisition and one commit instead of one per row.
+    def save_many(self, records: List[dict]) -> None:
+        """Insert many records. Override for a batched, single-transaction write."""
+        for record in records:
+            self.save(record)
+
     @abstractmethod
     def get_by_job_id(self, job_id: str) -> List[dict]:
         """Get all records belonging to a job."""
