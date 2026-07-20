@@ -4,15 +4,18 @@ from datetime import datetime, timezone
 import psycopg
 from psycopg.rows import dict_row
 
-from omnifile.modules.shared.schemas import BasicMetadata, InferredMetadata
+from omnifile.modules.shared.schemas import (
+    BasicMetadata,
+    InferredMetadata,
+    MetadataRecord,
+)
 from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
-from omnifile.modules.metadata_storage.domain.entities import MetadataRecord
 from omnifile.modules.metadata_storage.domain.mappers import (
     basic_to_columns,
     inferred_to_columns,
     row_to_record,
 )
-from omnifile.modules.metadata_storage.infrastructure.schema import METADATA_TABLE
+from omnifile.modules.shared.postgres_init import METADATA_TABLE
 
 
 def _utc_now() -> datetime:

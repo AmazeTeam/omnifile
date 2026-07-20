@@ -45,6 +45,9 @@ from omnifile.modules.embedding.infrastructure.local_embedding import (
     LocalEmbeddingService,
 )
 from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
+from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
+    PostgresChunkStore,
+)
 
 # This test talks to a REAL PostgreSQL server. No credentials are hard-coded:
 # point it at your own local instance by setting METADATA_DATABASE_URL before
@@ -134,12 +137,16 @@ def _build_pipeline(tmp_path: Path, embedder: LocalEmbeddingService, metadata_db
         embedding_model=config.embedding_model_name,
     )
 
+    chunk_store = PostgresChunkStore(DATABASE_URL)
+
     # The module wires the whole pipeline; the test only injects the real
-    # collaborators it wants to inspect (embedder / metadata_db / vector_store).
+    # collaborators it wants to inspect (embedder / metadata_db / chunk_store /
+    # vector_store).
     engine = build_text_indexing_engine(
         config,
         embedder=embedder,
         metadata_db=metadata_db,
+        chunk_store=chunk_store,
         vector_store=vector_store,
     )
 
@@ -151,6 +158,7 @@ def _build_pipeline(tmp_path: Path, embedder: LocalEmbeddingService, metadata_db
         "chunks_buffer": ChunksBuffer(db_path),
         "vector_buffer": VectorBuffer(db_path),
         "vector_store": vector_store,
+        "chunk_store": chunk_store,
     }
 
 
@@ -194,13 +202,6 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
     assert p["vector_store"].dimension == 384  # all-MiniLM-L6-v2
     assert (tmp_path / "faiss" / "index.faiss").exists()
 
-    # Map vector ids back to their source chunk before cleanup releases them.
-    id_to_source = {}
-    for job in done:
-        fname = Path(job["file_path"]).name
-        for ch in p["chunks_buffer"].get_by_job_id(job["job_id"]):
-            id_to_source[chunk_vector_id(job["job_id"], ch["chunk_index"])] = fname
-
     # ── A real semantic query returns the most relevant document first ────
     query = "How does semantic search and the retrieval engine work?"
     qvec = np.array(
@@ -209,9 +210,15 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
     )
     ids, scores = p["vector_store"].search(qvec, top_k=3)
     assert len(ids) == total_chunks
-    top_source = id_to_source[int(ids[0])]
-    assert top_source == "engine.pdf"  # the retrieval-engine doc wins
     assert float(scores[0]) > 0.3  # a genuine, meaningful similarity
+
+    # Resolve the hit through the PERMANENT chunk store, not the transient
+    # buffers: the FAISS id is a one-way hash, so this table is the only route
+    # back to citable text.
+    job_id_to_file = {j["job_id"]: Path(j["file_path"]).name for j in done}
+    top_chunk = p["chunk_store"].get_by_vector_ids([int(ids[0])])[0]
+    assert job_id_to_file[top_chunk.job_id] == "engine.pdf"  # retrieval-engine doc wins
+    assert top_chunk.text  # the citable text itself came back
 
     # ── Real housekeeping cleanup releases buffers, keeps permanent stores ─
     housekeeper = HousekeepingWorker(
@@ -234,6 +241,22 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
     for job_id in job_ids:
         assert metadata_db.get_by_job_id(job_id) is not None
     assert jobs.list_by_status(JobStatus.DONE.value) == []
+
+    # ── The real guarantee: citation still works AFTER the buffers are gone ──
+    # This is what the old buffer-based assertion could never prove.
+    cited = p["chunk_store"].get_by_vector_ids([int(ids[0])])
+    assert len(cited) == 1
+    assert cited[0].text == top_chunk.text
+    assert job_id_to_file[cited[0].job_id] == "engine.pdf"
+
+    # And the chunk store knows exactly which vectors each job owns -- what
+    # cleanup of superseded versions needs (no chunk-count guesswork).
+    assert sum(len(p["chunk_store"].get_vector_ids_by_job(j)) for j in job_ids) == (
+        total_chunks
+    )
+    for job_id in job_ids:
+        owned = p["chunk_store"].get_vector_ids_by_job(job_id)
+        assert owned == [chunk_vector_id(job_id, i) for i in range(len(owned))]
 
 
 def test_reindexing_same_folder_is_idempotent(tmp_path, embedder, metadata_db, cleanup_jobs):

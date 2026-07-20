@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING
 from omnifile.modules.shared import error_policies as codes
 from omnifile.modules.shared.schemas import (
     BasicMetadata,
+    ChunkRecord,
     InferredMetadata,
     JobStatus,
 )
@@ -49,6 +50,7 @@ if TYPE_CHECKING:
     from omnifile.modules.extractor.domain.extraction_orchestrator import (
         ExtractionOrchestrator,
     )
+    from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.storage.contracts.vector_store import IVectorStore
 
@@ -299,15 +301,19 @@ class StorageWorker:
         self,
         jobs: "IJobQueue",
         metadata_buffer: "IArtifactBuffer",
+        chunks_buffer: "IArtifactBuffer",
         vector_buffer: "IArtifactBuffer",
         metadata_db: "MetadataDB",
+        chunk_store: "ChunkStore",
         vector_store: "IVectorStore",
         config: "WorkerConfig",
     ) -> None:
         self._jobs = jobs
         self._metadata_buffer = metadata_buffer
+        self._chunks_buffer = chunks_buffer
         self._vector_buffer = vector_buffer
         self._metadata_db = metadata_db
+        self._chunk_store = chunk_store
         self._vector_store = vector_store
         self._config = config
 
@@ -322,7 +328,11 @@ class StorageWorker:
         job_id = job["job_id"]
 
         try:
+            # Order matters: the metadata row is the FK parent of the chunk rows,
+            # and the chunks table is what makes the FAISS vectors resolvable back
+            # to citable text, so both land before the vectors do.
             self._persist_metadata(job_id)
+            self._persist_chunks(job_id)
             self._persist_vectors(job_id)
 
             self._jobs.update_status(
@@ -359,6 +369,32 @@ class StorageWorker:
         )
         self._metadata_db.upsert_basic(job_id, basic)
         self._metadata_db.upsert_inferred(job_id, inferred)
+
+    def _persist_chunks(self, job_id: str) -> None:
+        """Copy the job's chunks into the permanent, citable chunk store.
+
+        Each row is keyed by the same ``chunk_vector_id`` used for the FAISS
+        vector, so a search hit can be resolved back to its text. Without this the
+        id is a one-way hash and the chunk text would vanish with the buffers.
+        """
+        rows = self._chunks_buffer.get_by_job_id(job_id)
+        if not rows:
+            return
+
+        records = [
+            ChunkRecord(
+                vector_id=chunk_vector_id(job_id, row["chunk_index"]),
+                job_id=job_id,
+                chunk_index=row["chunk_index"],
+                text=row["text"],
+                page_number=row.get("page_number"),
+                section_title=row.get("section_title"),
+                start_offset=row.get("start_offset"),
+                end_offset=row.get("end_offset"),
+            )
+            for row in rows
+        ]
+        self._chunk_store.save_many(records)
 
     def _persist_vectors(self, job_id: str) -> None:
         import numpy as np

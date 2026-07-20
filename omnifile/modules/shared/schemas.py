@@ -44,3 +44,46 @@ class InferredMetadata:
     page_count: int | None
     language: str | None
     summary: str | None
+
+
+# ── Permanent-store records ───────────────────────────────────────────────
+# What the durable stores read back, as opposed to the in-flight shapes above.
+
+
+@dataclass
+class MetadataRecord:
+    """A file's combined permanent metadata (one row per file)."""
+
+    job_id: str
+    basic: BasicMetadata
+    inferred: InferredMetadata
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass
+class ChunkRecord:
+    """One permanently stored chunk, keyed by the FAISS vector id.
+
+    ``vector_id`` is what a search returns; the rest is what a citation needs
+    (the text itself plus where it came from inside the document).
+    """
+
+    vector_id: int
+    job_id: str
+    chunk_index: int
+    text: str
+    page_number: int | None = None
+    section_title: str | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
+
+
+# ── Embedding ─────────────────────────────────────────────────────────────
+
+
+@dataclass
+class EmbeddingResult:
+    vector: list[float]
+    job_id: str
+    chunk_id: str
