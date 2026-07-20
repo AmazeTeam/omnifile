@@ -40,6 +40,14 @@ class SQLiteBase:
         # Block (up to the timeout) instead of failing immediately when another
         # thread holds the write lock; concurrent stage workers all write here.
         conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+        # Skip the fsync on every commit. Unlike journal_mode (persisted in the
+        # file header), synchronous is per-connection and resets to FULL each
+        # time, so it has to be set here. With WAL, NORMAL still cannot corrupt
+        # the database and stays durable across application crashes; only an OS
+        # crash / power loss can drop the most recent commits. That is the right
+        # trade for transient work state -- the permanent record lives in
+        # PostgreSQL + FAISS, and housekeeping re-drives interrupted jobs.
+        conn.execute("PRAGMA synchronous = NORMAL")
         return conn
 
     def _init_db(self):
@@ -57,6 +65,14 @@ class SQLiteBase:
             cursor = conn.execute(sql, params)
             conn.commit()
             return cursor
+
+    def _executemany(self, sql: str, seq_of_params: List[tuple]) -> None:
+        """Write many rows in ONE transaction (one lock acquisition, one commit)."""
+        if not seq_of_params:
+            return
+        with self._conn() as conn:
+            conn.executemany(sql, seq_of_params)
+            conn.commit()
 
     def _fetchone(self, sql: str, params: tuple = ()) -> Optional[dict]:
         with self._conn() as conn:
@@ -191,18 +207,25 @@ class ChunksBuffer(IArtifactBuffer, SQLiteBase):
     def __init__(self, db_path: str):
         SQLiteBase.__init__(self, db_path)
 
-    def save(self, record: dict) -> str:
-        self._execute(
-            """INSERT OR REPLACE INTO chunks_buffer 
-               (job_id, chunk_index, text, start_offset, end_offset, 
+    _INSERT_SQL = """INSERT OR REPLACE INTO chunks_buffer
+               (job_id, chunk_index, text, start_offset, end_offset,
                 page_number, section_title, paragraph_index, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (record["job_id"], record["chunk_index"], record["text"],
-             record.get("start_offset"), record.get("end_offset"),
-             record.get("page_number"), record.get("section_title"),
-             record.get("paragraph_index"), _now())
-        )
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+
+    @staticmethod
+    def _row(record: dict) -> tuple:
+        return (record["job_id"], record["chunk_index"], record["text"],
+                record.get("start_offset"), record.get("end_offset"),
+                record.get("page_number"), record.get("section_title"),
+                record.get("paragraph_index"), _now())
+
+    def save(self, record: dict) -> str:
+        self._execute(self._INSERT_SQL, self._row(record))
         return record["job_id"]
+
+    def save_many(self, records: List[dict]) -> None:
+        """All chunks of a job in one transaction instead of one per chunk."""
+        self._executemany(self._INSERT_SQL, [self._row(r) for r in records])
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
         return self._fetchall(
@@ -219,12 +242,23 @@ class VectorBuffer(IArtifactBuffer, SQLiteBase):
     def __init__(self, db_path: str):
         SQLiteBase.__init__(self, db_path)
 
+    _INSERT_SQL = (
+        "INSERT OR REPLACE INTO vector_buffer (job_id, chunk_index, vector, created_at) "
+        "VALUES (?, ?, ?, ?)"
+    )
+
+    @staticmethod
+    def _row(record: dict) -> tuple:
+        return (record["job_id"], record["chunk_index"],
+                json.dumps(record["vector"]), _now())
+
     def save(self, record: dict) -> str:
-        self._execute(
-            "INSERT OR REPLACE INTO vector_buffer (job_id, chunk_index, vector, created_at) VALUES (?, ?, ?, ?)",
-            (record["job_id"], record["chunk_index"], json.dumps(record["vector"]), _now())
-        )
+        self._execute(self._INSERT_SQL, self._row(record))
         return record["job_id"]
+
+    def save_many(self, records: List[dict]) -> None:
+        """A whole embed batch in one transaction instead of one per vector."""
+        self._executemany(self._INSERT_SQL, [self._row(r) for r in records])
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
         rows = self._fetchall(

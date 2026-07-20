@@ -146,8 +146,11 @@ class ExtractionWorker:
                 self._fail(job_id, codes.ERR_EXTRACT_EMPTY, "Chunker produced 0 chunks.")
                 return True
 
-            for chunk in chunks:
-                self._chunks_buffer.save(
+            # One transaction for the whole document rather than one per chunk:
+            # each commit takes the SQLite global write lock, so batching here is
+            # what keeps a 50-chunk file from blocking other workers 50 times.
+            self._chunks_buffer.save_many(
+                [
                     {
                         "job_id": job_id,
                         "chunk_index": chunk.chunk_index,
@@ -155,7 +158,9 @@ class ExtractionWorker:
                         "start_offset": chunk.start_offset,
                         "end_offset": chunk.end_offset,
                     }
-                )
+                    for chunk in chunks
+                ]
+            )
 
             # Record what we can infer from extraction. update_fields() only
             # touches the columns we pass, preserving the basic metadata the
@@ -249,14 +254,18 @@ class EmbeddingWorker:
                     for row in batch
                 ]
                 results = self._embedder.embed(payload, job_id)
-                for result in results:
-                    self._vector_buffer.save(
+                # One transaction per embed batch (not per vector): most of the
+                # batching win, with vector memory still bounded by batch size.
+                self._vector_buffer.save_many(
+                    [
                         {
                             "job_id": job_id,
                             "chunk_index": int(result.chunk_id),
                             "vector": result.vector,
                         }
-                    )
+                        for result in results
+                    ]
+                )
 
             self._jobs.update_status(
                 job_id, JobStatus.QUEUED_STORE.value, error_code=None, error_msg=None
