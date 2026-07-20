@@ -26,7 +26,9 @@ from omnifile.config.worker import WorkerConfig
 from omnifile.config.scheduler import SchedulerConfig
 from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
 from omnifile.modules.text_indexing.application.housekeeping import HousekeepingWorker
-from omnifile.modules.text_indexing.application.stage_workers import chunk_vector_id
+from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
+    PostgresChunkStore,
+)
 from omnifile.modules.embedding.infrastructure.local_embedding import LocalEmbeddingService
 from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
 from omnifile.modules.buffer.infrastructure.buffer import (ChunksBuffer,JobsBuffer, MetadataBuffer,VectorBuffer,)
@@ -111,10 +113,13 @@ def main() -> None:
     for f in sorted(docs.iterdir()):
         print(f"  {f.name:20s} {f.stat().st_size:>7d} bytes")
 
-    # Reset the permanent metadata table so this demo starts from a clean view.
-    # DROP IF EXISTS is a no-op when the table is absent; PostgresMetadataDB then
-    # recreates it with the real schema on connect (during engine build below).
+    # Reset the permanent tables so this demo starts from a clean view.
+    # DROP IF EXISTS is a no-op when a table is absent; the Postgres adapters then
+    # recreate them with the real schema on connect (during engine build below).
+    # Order matters: chunks carries a foreign key to metadata, so the child table
+    # has to go first.
     with psycopg.connect(DB_URL) as conn:
+        conn.execute("DROP TABLE IF EXISTS chunks")
         conn.execute("DROP TABLE IF EXISTS metadata")
         conn.commit()
 
@@ -135,8 +140,10 @@ def main() -> None:
         index_dir=faiss_dir,
         embedding_model=config.embedding_model_name,
     )
+    # Held here too so the script can resolve citations after the run.
+    chunk_store = PostgresChunkStore(DB_URL)
     engine = build_text_indexing_engine(
-        config, embedder=embedder, vector_store=vector_store
+        config, embedder=embedder, vector_store=vector_store, chunk_store=chunk_store
     )
     print("  Pipeline built. Embedding model loaded.")
 
@@ -181,13 +188,10 @@ def main() -> None:
     print(f"  dimension : {vector_store.dimension}")
     print(f"  files     : {[p.name for p in Path(faiss_dir).iterdir()]}")
 
-    # Build id -> chunk text map from the buffers BEFORE cleanup.
-    id_to_chunk: dict[int, tuple[str, str]] = {}
-    for job in done:
-        fname = Path(job["file_path"]).name
-        for ch in chunks_buffer.get_by_job_id(job["job_id"]):
-            vid = chunk_vector_id(job["job_id"], ch["chunk_index"])
-            id_to_chunk[vid] = (fname, ch["text"])
+    # Citations resolve through the PERMANENT chunk store, not the buffers: the
+    # FAISS id is a one-way hash, so this table is the only route back to text
+    # (and it keeps working after housekeeping releases the buffers below).
+    job_id_to_file = {j["job_id"]: Path(j["file_path"]).name for j in done}
 
     # ── REAL semantic search over the stored index ────────────────────────
     query = "How many psychiatrists are there in Mansoura?"
@@ -198,9 +202,12 @@ def main() -> None:
     ids, scores = vector_store.search(qvec, top_k=3)
     rule("REAL SEMANTIC SEARCH")
     print(f"  query: {query!r}\n")
+    hits = {c.vector_id: c for c in chunk_store.get_by_vector_ids(ids.tolist())}
     for rank, (vid, score) in enumerate(zip(ids.tolist(), scores.tolist()), 1):
-        fname, text = id_to_chunk.get(vid, ("?", "<not found>"))
-        snippet = " ".join(text.split())[:90]
+        chunk = hits.get(vid)
+        fname = job_id_to_file.get(chunk.job_id, "?") if chunk else "?"
+        text = chunk.text if chunk else "<not found>"
+        snippet = " ".join(text.split())[:]
         print(f"  #{rank}  score={score:.4f}  [{fname}]")
         print(f"        {snippet}…")
 

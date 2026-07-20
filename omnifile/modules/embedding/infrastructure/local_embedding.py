@@ -1,7 +1,7 @@
 from sentence_transformers import SentenceTransformer
 
 from omnifile.modules.embedding.contracts.embedding_service import EmbeddingService
-from omnifile.modules.embedding.domain.embedding_result import EmbeddingResult
+from omnifile.modules.shared.schemas import EmbeddingResult
 
 class LocalEmbeddingService(EmbeddingService):
 

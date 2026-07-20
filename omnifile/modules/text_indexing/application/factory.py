@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from omnifile.modules.extractor.domain.extraction_orchestrator import (
         ExtractionOrchestrator,
     )
+    from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.storage.contracts.vector_store import IVectorStore
     from omnifile.modules.text_indexing.application.engine import TextIndexingEngine
@@ -42,6 +43,7 @@ def build_text_indexing_engine(
     *,
     embedder: "Optional[EmbeddingService]" = None,
     metadata_db: "Optional[MetadataDB]" = None,
+    chunk_store: "Optional[ChunkStore]" = None,
     vector_store: "Optional[IVectorStore]" = None,
     extractor: "Optional[ExtractionOrchestrator]" = None,
     chunker: "Optional[IChunker]" = None,
@@ -107,6 +109,12 @@ def build_text_indexing_engine(
         )
 
         metadata_db = PostgresMetadataDB(config.metadata_database_url)
+    if chunk_store is None:
+        from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
+            PostgresChunkStore,
+        )
+
+        chunk_store = PostgresChunkStore(config.metadata_database_url)
     if vector_store is None:
         from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
 
@@ -136,7 +144,14 @@ def build_text_indexing_engine(
         ),
         (
             StorageWorker(
-                jobs, metadata_buffer, vector_buffer, metadata_db, vector_store, config
+                jobs,
+                metadata_buffer,
+                chunks_buffer,
+                vector_buffer,
+                metadata_db,
+                chunk_store,
+                vector_store,
+                config,
             ),
             config.store_workers,
         ),

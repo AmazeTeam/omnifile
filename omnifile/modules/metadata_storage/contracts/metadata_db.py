@@ -1,8 +1,11 @@
 from abc import ABC, abstractmethod
 from typing import Optional
 
-from omnifile.modules.shared.schemas import BasicMetadata, InferredMetadata
-from omnifile.modules.metadata_storage.domain.entities import MetadataRecord
+from omnifile.modules.shared.schemas import (
+    BasicMetadata,
+    InferredMetadata,
+    MetadataRecord,
+)
 
 
 class MetadataDB(ABC):
