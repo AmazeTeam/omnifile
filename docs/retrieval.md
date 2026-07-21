@@ -1,0 +1,259 @@
+# Retrieval (as built)
+
+How search works in OmniFile today: hybrid dense + sparse retrieval, fused with Reciprocal Rank
+Fusion, resolved back to citable text through the permanent chunk store.
+
+This document describes **what is in the tree**. For the design rationale that led here — why
+hybrid, why RRF, why chunk text must be stored — see [`retrieval_design.md`](retrieval_design.md),
+which predates integration and differs in its storage-layer proposal.
+
+---
+
+## Why a chunk store exists at all
+
+A FAISS search returns `int64` vector ids and nothing else. Those ids are produced by
+`chunk_vector_id(job_id, chunk_index)` — a **blake2b hash**, which is one-way. Given a search hit
+you cannot recover which job or chunk it came from, and the FAISS index stores no payload
+alongside the vector.
+
+Chunk text used to live only in `chunks_buffer` (transient SQLite), which housekeeping deletes
+after its retention window. So once buffers were cleaned there was **no way to cite a result** —
+the id could not be resolved and the text no longer existed anywhere.
+
+The permanent `chunks` table closes that gap. It is the only route from a vector id back to text.
+
+## The stores
+
+| Store | Holds | Grain |
+|---|---|---|
+| FAISS (`FaissStore`) | vectors, keyed by `vector_id` | one row per chunk |
+| PostgreSQL `chunks` (`ChunkStore`) | chunk text + location | one row per chunk |
+| PostgreSQL `metadata` (`MetadataDB`) | file-level metadata | one row per **file** |
+
+`chunks` and `metadata` are separate tables because they are different grains — one file has many
+chunks. `chunks.job_id` is a foreign key to `metadata.job_id` with `ON DELETE CASCADE`, so deleting
+a file's metadata removes its chunks automatically.
+
+DDL lives in [`shared/postgres_init.py`](../omnifile/modules/shared/postgres_init.py), alongside
+`buffers_init.py` which does the same job for the transient SQLite buffers.
+
+```sql
+CREATE TABLE IF NOT EXISTS chunks (
+    vector_id     BIGINT PRIMARY KEY,          -- the FAISS id
+    job_id        TEXT NOT NULL REFERENCES metadata(job_id) ON DELETE CASCADE,
+    chunk_index   INTEGER NOT NULL,
+    text          TEXT NOT NULL,
+    page_number   INTEGER,
+    section_title TEXT,
+    start_offset  INTEGER,
+    end_offset    INTEGER,
+    created_at    TIMESTAMPTZ NOT NULL,
+    UNIQUE (job_id, chunk_index)
+);
+```
+
+### The `ChunkStore` port
+
+`ChunkStore` is deliberately **separate** from `MetadataDB` rather than adding chunk methods to it —
+the two hold different grains of data, and the codebase already applies that Interface-Segregation
+split (`IJobQueue` / `IArtifactBuffer`).
+
+| Method | Used by |
+|---|---|
+| `save_many(records)` | `StorageWorker`, on commit. Upserts on `vector_id`, so re-indexing is idempotent |
+| `get_by_vector_ids(ids)` | search — resolves hits to citable text in one batched query |
+| `get_all()` | BM25 — builds the sparse corpus |
+| `get_vector_ids_by_job(job_id)` | cleanup — the **exact** ids a job owns |
+| `delete_by_job_id(job_id)` | cleanup |
+
+`get_vector_ids_by_job` is what makes superseded-version cleanup exact: because the mapping is
+stored, there is no need to infer ids from a chunk count and no assumption that chunk indices are
+contiguous.
+
+## The write path
+
+`StorageWorker.run_once` persists in this order, and the order matters:
+
+```
+_persist_metadata(job_id)   # FK parent — must exist first
+_persist_chunks(job_id)     # durable, citable text keyed by vector_id
+_persist_vectors(job_id)    # FAISS
+```
+
+Chunk rows and FAISS vectors are keyed by the same `chunk_vector_id(job_id, chunk_index)`, so the
+two can never disagree about which id belongs to which chunk.
+
+## The read path
+
+```
+Query(text, top_k, strategy)
+        │
+        ├── DenseRetriever   embed query → FAISS search        → candidates
+        └── BM25Retriever    tokenize → BM25 over the corpus   → candidates
+                    │
+              reciprocal_rank_fusion(...)        (hybrid only)
+                    │
+        ChunkStore.get_by_vector_ids(...)        one batched query
+                    │
+              list[SearchResult]                 text + provenance
+```
+
+**Dense and sparse run concurrently** in a `ThreadPoolExecutor`, so hybrid costs
+`max(dense, sparse)` rather than their sum.
+
+**A failing retriever degrades the result set, it never fails the query** — an exception in one
+retriever is logged and that retriever contributes nothing.
+
+**Resolution is one batched query**, and only for the final page of results — never for the full
+candidate set.
+
+### Reciprocal Rank Fusion
+
+`score = Σ weight / (k + rank)`, default `k = 60`.
+
+Fusion is over **ranks, not raw scores**, because cosine similarity and BM25 scores are not on a
+comparable scale and cannot be meaningfully added. Implemented in
+[`retrieval/domain/fusion.py`](../omnifile/modules/retrieval/domain/fusion.py) because langchain's
+`EnsembleRetriever` was removed in langchain 1.x and langchain-community is sunset.
+
+### Orphaned vectors
+
+A vector id with no chunk row is logged and **skipped** rather than raised. This happens when a
+FAISS vector outlives its chunk row — for example a superseded document version. An omitted result
+is better than an uncitable one.
+
+## Staleness: dense is live, sparse is not
+
+`DenseRetriever` queries FAISS directly, so it is always current. `BM25Retriever` holds a
+**materialised, in-memory copy** of the corpus and goes stale the moment new documents are indexed.
+
+`ISearchService.refresh()` exists for exactly this, and **must be called after an ingestion run**:
+
+```python
+service.refresh()   # dense: no-op; sparse: rebuilds the BM25 corpus
+```
+
+`IRetriever.refresh()` is a non-abstract no-op by default, so retrievers that read live from their
+store are correct without implementing anything — only BM25 overrides it. (Same pattern as
+`IArtifactBuffer.save_many`.)
+
+⚠️ Nothing calls `refresh()` automatically. The demo UI calls it after each indexing run. When the
+API layer lands it will need its own refresh policy.
+
+## Configuration
+
+[`config/retrieval.py`](../omnifile/config/retrieval.py):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `default_top_k` / `max_top_k` | 10 / 100 | requested and hard-capped result count |
+| `candidate_multiplier` | 4 | each retriever fetches `top_k × 4` so a document ranked well by one retriever and just outside the other's cut still gets fused |
+| `rrf_k` | 60 | RRF smoothing constant; smaller amplifies rank differences |
+| `dense_weight` / `sparse_weight` | 1.0 / 1.0 | per-retriever fusion weights |
+
+## Evaluating it
+
+`scripts/eval_beir.py` is the **only** benchmark in the project. It runs a real IR benchmark with
+real relevance judgments, which is the only way to answer *"is our retrieval implementation
+correct?"* rather than just *"which of my three strategies wins on examples I wrote myself?"*
+
+**Indexing and scoring are separate steps** — a large index (tens of minutes) is built once and
+scored many times, so re-scoring never re-indexes:
+
+```bash
+pip install -e ".[eval]"                                       # installs `datasets`
+python scripts/eval_beir.py list                               # datasets + time estimates
+python scripts/eval_beir.py index --dataset scifact --embed-workers 8   # build once
+python scripts/eval_beir.py score --dataset scifact            # score (seconds, repeatable)
+python scripts/eval_beir.py score --dataset nfcorpus,scifact,arguana    # mean across datasets
+python scripts/eval_beir.py score --dataset scifact --queries 0         # full, definitive
+python scripts/eval_beir.py run   --dataset scifact            # index then score in one go
+```
+
+Reports **nDCG@10** (BEIR's standard metric), Recall@k, MRR, latency, and (on `index`) **throughput
+in docs/sec**. A multi-dataset `score` prints the mean nDCG@10 across datasets, which is how BEIR is
+normally reported.
+
+**Isolation & persistence** (why the split exists):
+
+- Each dataset gets its **own PostgreSQL database** `omnifile_beir_<dataset>`, derived from
+  `METADATA_DATABASE_URL` and **auto-created**. The benchmark never touches your test database, and
+  the test suite never touches the benchmark.
+- Artifacts (FAISS index + manifest) persist under `data/beir/<dataset>/` (gitignored). `score`
+  reads them **read-only**; `index` **refuses to overwrite** an existing index without `--force`, so
+  a completed index can't be wiped by accident.
+- The manifest records the filename→doc-id map, so `score` reconstructs which document each result
+  refers to without re-indexing.
+
+⚠️ **Id coercion.** BEIR datasets are inconsistent about id types — nfcorpus uses string ids, but
+scifact's qrels load `query-id`/`corpus-id` as **ints** while the corpus keeps them as **strings**.
+The loader coerces every id to `str`, or the join silently matches nothing and every metric comes
+out `0.0000`.
+
+### Datasets
+
+Capped at ~8.7K documents on purpose:
+
+| Dataset | ~Docs | Note |
+|---|---|---|
+| `nfcorpus` | 3.6K | medical, jargon-heavy — the sharpest test of whether BM25 adds anything |
+| `scifact` | 5.2K | scientific claim verification; short claims |
+| `arguana` | 8.7K | argument retrieval; unusually long queries |
+
+Larger BEIR sets (scidocs ~26K, fiqa ~58K, trec-covid ~171K, and the million-document sets) are
+omitted because **ingestion, not retrieval, is the bottleneck** — indexing them through this
+pipeline takes hours to days. Any BEIR name still works via `--dataset`; it just has no size
+estimate. Measured throughput is ~3.5 docs/sec, and the script warns before a long run.
+
+Two things it gets deliberately right:
+
+- **nDCG uses the trec_eval convention** — `DCG = Σ relᵢ / log₂(i+1)` with **linear** gain, not
+  `2^rel − 1`. The other convention silently produces numbers that cannot be compared to published
+  baselines.
+- **Subsetting never drops relevant documents.** Every document judged relevant to a selected query
+  is always indexed; the remaining budget is filled with distractors. Taking an arbitrary corpus
+  slice would discard most relevant docs and make Recall meaningless. Judged documents that did not
+  make it into the index are excluded from scoring rather than counted as misses.
+
+The two subsetting flags belong to different steps and are **not** equivalent:
+
+- **`--docs` (on `index`)** subsets the corpus → removes distractors → inflates every score →
+  **breaks comparability** with published baselines. Use it only for a fast shake-out.
+- **`--queries` (on `score`)** samples queries → an *unbiased* estimate of the full-set mean, just
+  noisier. Use `--queries 0` for the definitive number.
+
+**The most valuable use of this harness:** compare your *sparse* nDCG@10 (on a full `--queries 0`
+run) against the published BM25 baseline for the same dataset. If it lands far below, that is a bug
+in tokenization or BM25 parameters — not evidence about hybrid retrieval. Without that check you
+cannot tell a weak implementation from a genuine finding.
+
+## Known limitations
+
+- **`get_all()` loads the entire corpus into memory** to build the BM25 index. Fine at current
+  scale; the first thing to revisit as the index grows.
+- **`refresh()` is manual** — see above.
+- **No connection pooling.** `PostgresChunkStore._connect()` and `PostgresMetadataDB._connect()`
+  open a new connection per call.
+- **Superseded versions are not cleaned up.** A changed file gets a new `job_id`, and the old
+  version's chunks and vectors remain — so search can return stale text. `get_vector_ids_by_job`
+  is the prerequisite for fixing this; the cleanup itself is not built.
+- **No API.** `apps/api/routes/search.py` is still a stub; retrieval is reachable through the
+  demo UI and the factory only.
+
+## Files
+
+| File | Role |
+|---|---|
+| `config/retrieval.py` | `RetrievalConfig` |
+| `modules/retrieval/application/factory.py` | composition root — `build_search_service` |
+| `modules/retrieval/application/search_services.py` | `HybridSearchService` |
+| `modules/retrieval/application/dense_retriever.py` | FAISS retrieval |
+| `modules/retrieval/application/sparse_retriever.py` | BM25 retrieval |
+| `modules/retrieval/domain/fusion.py` | RRF |
+| `modules/retrieval/contracts/search_interface.py` | `IRetriever`, `ISearchService` |
+| `modules/metadata_storage/contracts/chunk_store.py` | `ChunkStore` port |
+| `modules/metadata_storage/infrastructure/postgres_chunks.py` | `PostgresChunkStore` |
+| `modules/shared/schemas.py` | `Query`, `SearchStrategy`, `RetrievalCandidate`, `SearchResult`, `ChunkRecord` |
+| `modules/shared/postgres_init.py` | `METADATA_TABLE`, `CHUNKS_TABLE` DDL |
+| `scripts/eval_beir.py` | BEIR benchmark — the project's only RAG benchmark |
+| `e2e/app.py` | throwaway Streamlit demo (`pip install -e ".[demo]"`) |
