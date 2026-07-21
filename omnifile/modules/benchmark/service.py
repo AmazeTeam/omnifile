@@ -300,6 +300,12 @@ def index_dataset(
         conn.execute("DROP TABLE IF EXISTS metadata")
         conn.commit()
 
+    def _permanent_doc_count() -> int:
+        with psycopg.connect(db_url) as conn:
+            row = conn.execute("SELECT COUNT(DISTINCT job_id) FROM metadata").fetchone()
+            return row[0] if row else 0
+
+    before_docs = _permanent_doc_count()
     engine = build_text_indexing_engine(config, embedder=embedder)
     started = time.perf_counter()
     engine.start(corpus_dir, recursive=False)
@@ -317,9 +323,11 @@ def index_dataset(
     finally:
         engine.stop()
 
-    final = engine.status()
-    indexed = final.get("enqueued", 0)
     elapsed = time.perf_counter() - started
+    # Succeeded-document count comes from the PERMANENT metadata table (a delta,
+    # immune to housekeeping pruning the transient jobs-status rows), not from
+    # "enqueued" -- which also counts documents that failed during indexing.
+    indexed = _permanent_doc_count() - before_docs
     if progress_cb:
         progress_cb(indexed, total, indexed / elapsed if elapsed else 0.0)
 

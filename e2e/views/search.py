@@ -70,7 +70,13 @@ def render(components: dict) -> None:
 
     summary = st.session_state.get("index_summary")
     if summary:
-        if summary["failed"]:
+        if summary.get("enqueued", 0) == 0:
+            st.info(
+                "ℹ️ No new or changed files found — everything in this folder is already "
+                "indexed (OmniFile deduplicates by file content, so re-indexing an unchanged "
+                "folder is a safe no-op)."
+            )
+        elif summary["failed"]:
             st.warning(f"⚠️ Completed with {summary['failed']} failed document(s).")
         else:
             st.success("✅ Indexing completed")
