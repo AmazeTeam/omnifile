@@ -1,11 +1,11 @@
 # REVIEW FIX (#6/#3): use stdlib dataclasses; drop shadowed datetime import & attrs dependency
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from enum import Enum
 
 
-# REVIEW FIX (#18): shared job-status vocabulary matching the documented pipeline state machine
+# Represents the lifecycle states of an indexing job.
 class JobStatus(str, Enum):
     QUEUED_EXTRACT = "queued_extract"
     EXTRACTING = "extracting"
@@ -17,7 +17,7 @@ class JobStatus(str, Enum):
     FAILED = "failed"
 
 
-# REVIEW FIX (post-merge): consumers import BasicMetadata; a branch rename to FileMetadata broke them
+# Stores basic filesystem metadata discovered for a file.
 @dataclass
 class BasicMetadata:
     path: Path
@@ -28,6 +28,7 @@ class BasicMetadata:
     last_modified: datetime | None
 
 
+# Represents a single extracted text chunk ready for embedding.
 @dataclass
 class ChunkData:
     job_id: str
@@ -37,6 +38,7 @@ class ChunkData:
     end_offset: int
 
 
+# Stores AI- or extractor-derived metadata about a document.
 @dataclass
 class InferredMetadata:
     title: str | None
@@ -46,44 +48,43 @@ class InferredMetadata:
     summary: str | None
 
 
-# ── Permanent-store records ───────────────────────────────────────────────
-# What the durable stores read back, as opposed to the in-flight shapes above.
-
-
-@dataclass
-class MetadataRecord:
-    """A file's combined permanent metadata (one row per file)."""
-
-    job_id: str
-    basic: BasicMetadata
-    inferred: InferredMetadata
-    created_at: datetime
-    updated_at: datetime
-
-
-@dataclass
-class ChunkRecord:
-    """One permanently stored chunk, keyed by the FAISS vector id.
-
-    ``vector_id`` is what a search returns; the rest is what a citation needs
-    (the text itself plus where it came from inside the document).
-    """
-
-    vector_id: int
-    job_id: str
-    chunk_index: int
-    text: str
-    page_number: int | None = None
-    section_title: str | None = None
-    start_offset: int | None = None
-    end_offset: int | None = None
-
-
-# ── Embedding ─────────────────────────────────────────────────────────────
-
-
+# Holds the embedding vector generated for a text chunk.
 @dataclass
 class EmbeddingResult:
     vector: list[float]
     job_id: str
     chunk_id: str
+
+
+# Provides contextual information about an extracted image.
+@dataclass(slots=True)
+class ImageContext:
+    image_path: Path
+    parent_document: Path | None = None
+    page_number: int | None = None
+    image_index: int | None = None
+    bounding_box: tuple[int, int, int, int] | None = None
+
+
+# Defines the supported categories for analyzed images.
+class ImageType(str, Enum):
+    PHOTO = "photo"
+    SCREENSHOT = "screenshot"
+    DOCUMENT = "document"
+    CHART = "chart"
+    DIAGRAM = "diagram"
+    TABLE = "table"
+    LOGO = "logo"
+    UNKNOWN = "unknown"
+
+
+# Stores the AI analysis results produced for an image.
+@dataclass(slots=True)
+class ImageAnalysisResult:
+    context: ImageContext
+    image_type: ImageType | None = None
+    caption: str | None = None
+    ocr_text: str | None = None
+    detected_objects: list[str] = field(default_factory=list)
+    scene: str | None = None
+    metadata: dict[str, str] = field(default_factory=dict)
