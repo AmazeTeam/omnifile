@@ -3,7 +3,11 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
+from omnifile.modules.buffer.contracts.buffer import (
+    IArtifactBuffer,
+    IImageJobQueue,
+    IJobQueue,
+)
 from omnifile.modules.shared.buffers_init import ALL_TABLES
 from omnifile.modules.shared.schemas import JobStatus  # REVIEW FIX (#18)
 
@@ -12,6 +16,8 @@ from omnifile.modules.shared.schemas import JobStatus  # REVIEW FIX (#18)
 _ACTIVE_STATUSES = (
     JobStatus.QUEUED_EXTRACT.value,
     JobStatus.EXTRACTING.value,
+    JobStatus.QUEUED_ANALYZE_IMAGE.value,
+    JobStatus.ANALYZING_IMAGE.value,
     JobStatus.QUEUED_EMBED.value,
     JobStatus.EMBEDDING.value,
     JobStatus.QUEUED_STORE.value,
@@ -161,6 +167,64 @@ class JobsBuffer(IJobQueue, SQLiteBase):
         )
         return {row["status"]: row["n"] for row in rows}
 
+class ExtractedImagesQueue(IImageJobQueue, SQLiteBase):
+    """Queue for images extracted from documents. Many rows can share one
+    parent job_id; PK is the image's own id."""
+
+    def __init__(self, db_path: str):
+        SQLiteBase.__init__(self, db_path)
+
+    def save(self, record: dict) -> str:
+        now = _now()
+        self._execute(
+            """INSERT OR IGNORE INTO extracted_images
+               (image_id, job_id, image_path, page_number, image_index,
+                bbox_x0, bbox_y0, bbox_x1, bbox_y1, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (record["image_id"], record["job_id"], record["image_path"],
+             record.get("page_number"), record.get("image_index"),
+             *(record.get("bounding_box") or (None, None, None, None)),
+             record.get("status", JobStatus.QUEUED_ANALYZE_IMAGE.value), now, now),
+        )
+        return record["image_id"]
+
+    def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM extracted_images WHERE status = ? AND (retry_after IS NULL OR retry_after <= ?) ORDER BY created_at ASC LIMIT 1",
+                (from_status, _now()),
+            ).fetchone()
+            if row is None:
+                conn.commit()
+                return None
+            now = _now()
+            conn.execute(
+                "UPDATE extracted_images SET status = ?, updated_at = ? WHERE image_id = ?",
+                (to_status, now, row["image_id"]),
+            )
+            conn.commit()
+            return {**dict(row), "status": to_status, "updated_at": now}
+
+    def update_status(self, image_id: str, status: str, **kwargs) -> None:
+        fields = {"status": status, "updated_at": _now()}
+        fields.update(kwargs)
+        columns = ", ".join(f"{k} = ?" for k in fields)
+        self._execute(
+            f"UPDATE extracted_images SET {columns} WHERE image_id = ?",
+            (*fields.values(), image_id),
+        )
+
+    def get_by_job_id(self, job_id: str) -> List[dict]:
+        return self._fetchall(
+            "SELECT * FROM extracted_images WHERE job_id = ? ORDER BY image_index ASC",
+            (job_id,),
+        )
+
+    def delete_by_job_id(self, job_id: str) -> None:
+        self._execute("DELETE FROM extracted_images WHERE job_id = ?", (job_id,))
+
+
 class MetadataBuffer(IArtifactBuffer, SQLiteBase):
     """Buffer for basic and inferred file metadata."""
 
@@ -235,6 +299,47 @@ class ChunksBuffer(IArtifactBuffer, SQLiteBase):
 
     def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM chunks_buffer WHERE job_id = ?", (job_id,))
+
+class ImageAnalysisBuffer(IArtifactBuffer, SQLiteBase):
+    """Buffer for image analysis results. PK is (job_id, image_index)."""
+
+    def __init__(self, db_path: str):
+        SQLiteBase.__init__(self, db_path)
+
+    _INSERT_SQL = """INSERT OR REPLACE INTO image_analysis_buffer
+               (job_id, image_index, image_path, parent_document, page_number,
+                bbox_x0, bbox_y0, bbox_x1, bbox_y1, image_type, caption,
+                ocr_text, detected_objects, scene, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+
+    @staticmethod
+    def _row(record: dict) -> tuple:
+        bbox = record.get("bounding_box") or (None, None, None, None)
+        return (record["job_id"], record["image_index"], record["image_path"],
+                record.get("parent_document"), record.get("page_number"),
+                *bbox, record.get("image_type"), record.get("caption"),
+                record.get("ocr_text"), json.dumps(record.get("detected_objects") or []),
+                record.get("scene"), _now())
+
+    def save(self, record: dict) -> str:
+        self._execute(self._INSERT_SQL, self._row(record))
+        return record["job_id"]
+
+    def save_many(self, records: List[dict]) -> None:
+        self._executemany(self._INSERT_SQL, [self._row(r) for r in records])
+
+    def get_by_job_id(self, job_id: str) -> List[dict]:
+        rows = self._fetchall(
+            "SELECT * FROM image_analysis_buffer WHERE job_id = ? ORDER BY image_index ASC",
+            (job_id,),
+        )
+        for row in rows:
+            row["detected_objects"] = json.loads(row["detected_objects"])
+        return rows
+
+    def delete_by_job_id(self, job_id: str) -> None:
+        self._execute("DELETE FROM image_analysis_buffer WHERE job_id = ?", (job_id,))
+
 
 class VectorBuffer(IArtifactBuffer, SQLiteBase):
     """Buffer for embedding vectors. PK is (job_id, chunk_index)."""

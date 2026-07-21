@@ -44,6 +44,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Files of these extensions are images in their own right (not documents to
+# extract text from), so they skip straight to image analysis instead of
+# queued_extract. Kept in sync with File_Discoverer's image extensions.
+_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "gif", "bmp", "webp", "tiff"}
+
 
 class DiscoveryProducer:
     """
@@ -123,12 +128,19 @@ class DiscoveryProducer:
 
             # Enqueue the job FIRST: the metadata_buffer row carries a foreign key
             # to jobs(job_id), so the parent row must exist before we write the
-            # child. save() stamps the documented initial state (queued_extract).
+            # child. Standalone images skip text extraction entirely and go
+            # straight to image analysis; everything else keeps the documented
+            # initial state (queued_extract).
+            initial_status = (
+                JobStatus.QUEUED_ANALYZE_IMAGE.value
+                if meta.extension in _IMAGE_EXTENSIONS
+                else JobStatus.QUEUED_EXTRACT.value
+            )
             self._jobs.save(
                 {
                     "job_id": job_id,
                     "file_path": file_path,
-                    "status": JobStatus.QUEUED_EXTRACT.value,
+                    "status": initial_status,
                 }
             )
             self._metadata_buffer.save(self._basic_row(job_id, meta))

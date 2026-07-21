@@ -9,6 +9,8 @@ from enum import Enum
 class JobStatus(str, Enum):
     QUEUED_EXTRACT = "queued_extract"
     EXTRACTING = "extracting"
+    QUEUED_ANALYZE_IMAGE = "queued_analyze_image"
+    ANALYZING_IMAGE = "analyzing_image"
     QUEUED_EMBED = "queued_embed"
     EMBEDDING = "embedding"
     QUEUED_STORE = "queued_store"
@@ -46,6 +48,35 @@ class InferredMetadata:
     page_count: int | None
     language: str | None
     summary: str | None
+
+# What the durable stores read back, as opposed to the in-flight shapes above.
+@dataclass
+class MetadataRecord:
+    """A file's combined permanent metadata (one row per file)."""
+
+    job_id: str
+    basic: BasicMetadata
+    inferred: InferredMetadata
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass
+class ChunkRecord:
+    """One permanently stored chunk, keyed by the FAISS vector id.
+
+    ``vector_id`` is what a search returns; the rest is what a citation needs
+    (the text itself plus where it came from inside the document).
+    """
+
+    vector_id: int
+    job_id: str
+    chunk_index: int
+    text: str
+    page_number: int | None = None
+    section_title: str | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
 
 
 # Holds the embedding vector generated for a text chunk.
@@ -88,3 +119,27 @@ class ImageAnalysisResult:
     detected_objects: list[str] = field(default_factory=list)
     scene: str | None = None
     metadata: dict[str, str] = field(default_factory=dict)
+
+
+# Output of a caption analyzer.
+@dataclass(slots=True)
+class CaptionResult:
+    caption: str
+
+
+# Output of an OCR analyzer.
+@dataclass(slots=True)
+class OCRResult:
+    text: str
+
+
+# Output of an object detection analyzer.
+@dataclass(slots=True)
+class ObjectDetectionResult:
+    labels: list[str] = field(default_factory=list)
+
+
+# Output of a scene recognition analyzer.
+@dataclass(slots=True)
+class SceneResult:
+    scene: str | None = None

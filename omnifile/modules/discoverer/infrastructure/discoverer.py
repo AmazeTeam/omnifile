@@ -13,7 +13,8 @@ class File_Discoverer:
         ignore_hidden: bool = True
     ):
         self.ignore_hidden = ignore_hidden
-        white_list = {"pdf", "docx", "pptx", "txt", "csv", "md"}
+        white_list = {"pdf", "docx", "pptx", "txt", "csv", "md",
+                      "jpg", "jpeg", "png", "gif", "bmp", "webp", "tiff"}
         black_list = {
             "node_modules",".git","venv",".venv",
             "__pycache__","build","dist",".idea",".vscode"

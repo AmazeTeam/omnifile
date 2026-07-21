@@ -70,4 +70,51 @@ VECTORS_TABLE = """
     CREATE INDEX IF NOT EXISTS idx_vectors_job ON vector_buffer(job_id);
 """
 
-ALL_TABLES = [JOBS_TABLE, METADATA_TABLE, CHUNKS_TABLE, VECTORS_TABLE]
+EXTRACTED_IMAGES_TABLE = """
+    CREATE TABLE IF NOT EXISTS extracted_images (
+        image_id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        image_path TEXT NOT NULL,
+        page_number INTEGER,
+        image_index INTEGER,
+        bbox_x0 INTEGER,
+        bbox_y0 INTEGER,
+        bbox_x1 INTEGER,
+        bbox_y1 INTEGER,
+        status TEXT NOT NULL DEFAULT 'queued_analyze_image',
+        error_code TEXT,
+        error_msg TEXT,
+        retry_count INTEGER DEFAULT 0,
+        retry_after TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_extracted_images_claim ON extracted_images(status, created_at);
+    CREATE INDEX IF NOT EXISTS idx_extracted_images_job ON extracted_images(job_id);
+"""
+
+IMAGE_ANALYSIS_TABLE = """
+    CREATE TABLE IF NOT EXISTS image_analysis_buffer (
+        job_id TEXT NOT NULL,
+        image_index INTEGER NOT NULL,
+        image_path TEXT NOT NULL,
+        parent_document TEXT,
+        page_number INTEGER,
+        bbox_x0 INTEGER,
+        bbox_y0 INTEGER,
+        bbox_x1 INTEGER,
+        bbox_y1 INTEGER,
+        image_type TEXT,
+        caption TEXT,
+        ocr_text TEXT,
+        detected_objects TEXT,
+        scene TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (job_id, image_index),
+        FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_image_analysis_job ON image_analysis_buffer(job_id);
+"""
+
+ALL_TABLES = [JOBS_TABLE, METADATA_TABLE, CHUNKS_TABLE, VECTORS_TABLE, EXTRACTED_IMAGES_TABLE, IMAGE_ANALYSIS_TABLE]

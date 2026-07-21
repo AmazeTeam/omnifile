@@ -58,11 +58,23 @@ def build_text_indexing_engine(
     """
     from omnifile.modules.buffer.infrastructure.buffer import (
         ChunksBuffer,
+        ExtractedImagesQueue,
+        ImageAnalysisBuffer,
         JobsBuffer,
         MetadataBuffer,
         VectorBuffer,
     )
     from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
+    from omnifile.modules.image_analysis.application.analysis_pipeline import (
+        AnalysisPipeline,
+    )
+    from omnifile.modules.image_analysis.application.analysis_service import (
+        AnalysisService,
+    )
+    from omnifile.modules.image_analysis.application.image_worker import (
+        ImageAnalysisWorker,
+    )
+    from omnifile.modules.image_analysis.domain.image_classifier import ImageClassifier
     from omnifile.modules.text_indexing.application.discovery_producer import (
         DiscoveryProducer,
     )
@@ -76,13 +88,16 @@ def build_text_indexing_engine(
         WorkerOrchestrator,
     )
 
-    # All four buffers share one SQLite file so their cross-table foreign keys
-    # (metadata/chunks/vectors -> jobs) are enforced within a single database.
+    # All buffers share one SQLite file so their cross-table foreign keys
+    # (metadata/chunks/vectors/extracted_images/image_analysis -> jobs) are
+    # enforced within a single database.
     db_path = config.buffers_db_path
     jobs = JobsBuffer(db_path)
     metadata_buffer = MetadataBuffer(db_path)
     chunks_buffer = ChunksBuffer(db_path)
     vector_buffer = VectorBuffer(db_path)
+    extracted_images = ExtractedImagesQueue(db_path)
+    image_analysis_buffer = ImageAnalysisBuffer(db_path)
 
     # Each production adapter is imported lazily, only when it is NOT injected, so
     # callers that supply their own (e.g. tests with fakes) don't need the heavy
@@ -131,12 +146,30 @@ def build_text_indexing_engine(
     producer = DiscoveryProducer(
         File_Discoverer(), jobs, metadata_buffer, metadata_db, config
     )
+
+    # No concrete analyzers/preprocessor exist yet -- the pipeline constructs
+    # cleanly and the worker runs, but every image will currently fail with
+    # ERR_IMAGE_ANALYSIS_FAILED until infrastructure/*.py is implemented.
+    image_analysis_service = AnalysisService(
+        AnalysisPipeline(classifier=ImageClassifier())
+    )
+
     stages = [
         (
             ExtractionWorker(
                 jobs, chunks_buffer, metadata_buffer, extractor, chunker, config
             ),
             config.extract_workers,
+        ),
+        (
+            ImageAnalysisWorker(
+                jobs,
+                extracted_images,
+                image_analysis_buffer,
+                image_analysis_service,
+                config,
+            ),
+            config.image_analysis_workers,
         ),
         (
             EmbeddingWorker(jobs, chunks_buffer, vector_buffer, embedder, config),
