@@ -6,9 +6,7 @@ from langchain_core.documents import Document
 from pptx import Presentation
 from omnifile.modules.extractor.contracts.extractor import Extractor
 
-class PptExtractor(Extractor):
-    filetype = "ppt"
-
+class PPTExtractor(Extractor):
     def __init__(self):
         super().__init__()
 
@@ -37,9 +35,7 @@ class PptExtractor(Extractor):
         return documents
 
 
-class PdfExtractor(Extractor):
-    filetype = "pdf"
-
+class PDFExtractor(Extractor):
     def __init__(self):
         super().__init__()
 
@@ -59,9 +55,7 @@ class PdfExtractor(Extractor):
         return documents
     
 
-class DocxExtractor(Extractor):
-    filetype = "docx"
-
+class DOCXExtractor(Extractor):
     def __init__(self):
         super().__init__()
 
@@ -80,11 +74,6 @@ class DocxExtractor(Extractor):
 
 # REVIEW FIX (#9): plain-text extractor so discovered .txt/.md/.csv files aren't rejected at extraction
 class TextExtractor(Extractor):
-    filetype = "text"
-
-    def __init__(self):
-        super().__init__()
-
     def extract(self, path: Path) -> list[Document]:
         text = path.read_text(encoding="utf-8", errors="ignore").strip()
         if not text:

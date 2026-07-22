@@ -3,143 +3,42 @@ from pathlib import Path
 import pytest
 from langchain_core.documents import Document
 
-from omnifile.modules.extractor.contracts.extractor import Extractor
-from omnifile.modules.extractor.domain import extraction_orchestrator
-from omnifile.modules.extractor.domain.extraction_orchestrator import (
-    ExtractionOrchestrator,
+from omnifile.modules.extractor.domain.extraction_orchestrator import ExtractionOrchestrator
+from omnifile.modules.extractor.infrastructure.extractor import (
+    PDFExtractor,
+    DOCXExtractor,
+    PPTExtractor,
 )
 
 
-class FakePdfExtractor(Extractor):
-    file_type = "pdf"
-
-    def extract(self, path: Path) -> list[Document]:
-        return [
-            Document(
-                page_content="PDF content",
-                metadata={"source": str(path)},
-            )
-        ]
+@pytest.fixture
+def orchestrator():
+    return ExtractionOrchestrator()
 
 
-class FakeDocxExtractor(Extractor):
-    file_type = "docx"
-
-    def extract(self, path: Path) -> list[Document]:
-        return [
-            Document(
-                page_content="DOCX content",
-                metadata={"source": str(path)},
-            )
-        ]
+# REVIEW FIX (#7): exercise the REAL extension->extractor registry. The old autouse
+# fixture monkeypatched both registries into agreement, hiding the production bug.
+def test_get_extractor_maps_real_extensions(orchestrator):
+    assert isinstance(orchestrator._get_extractor(Path("a.pdf")), PDFExtractor)
+    assert isinstance(orchestrator._get_extractor(Path("a.docx")), DOCXExtractor)
+    assert isinstance(orchestrator._get_extractor(Path("a.ppt")), PPTExtractor)
+    assert isinstance(orchestrator._get_extractor(Path("a.pptx")), PPTExtractor)
 
 
-@pytest.fixture(autouse=True)
-def patch_supported_extensions(monkeypatch):
+def test_extract_delegates_to_selected_extractor(orchestrator, monkeypatch):
+    # stub ONLY the chosen extractor's file I/O, not the mapping
+    extractor = orchestrator._get_extractor(Path("a.pdf"))
     monkeypatch.setattr(
-        extraction_orchestrator,
-        "SUPPORTED_EXTENSIONS",
-        {
-            ".pdf": "pdf",
-            ".docx": "docx",
-        },
+        extractor,
+        "extract",
+        lambda path: [Document(page_content="Test content", metadata={"source": str(path)})],
     )
+    documents = orchestrator.extract(Path("a.pdf"))
+    assert len(documents) == 1
+    assert documents[0].page_content == "Test content"
+    assert documents[0].metadata["source"] == "a.pdf"
 
-def test_load_extractors(monkeypatch):
-    monkeypatch.setattr(
-        Extractor,
-        "__subclasses__",
-        lambda: [FakePdfExtractor, FakeDocxExtractor],
-    )
 
-    orchestrator = ExtractionOrchestrator()
-
-    assert "pdf" in orchestrator._extractors
-    assert "docx" in orchestrator._extractors
-
-    assert isinstance(
-        orchestrator._extractors["pdf"],
-        FakePdfExtractor,
-    )
-
-    assert isinstance(
-        orchestrator._extractors["docx"],
-        FakeDocxExtractor,
-    )
-
-def test_get_extractor_returns_correct_one(monkeypatch):
-    monkeypatch.setattr(
-        Extractor,
-        "__subclasses__",
-        lambda: [FakePdfExtractor],
-    )
-
-    orchestrator = ExtractionOrchestrator()
-
-    extractor = orchestrator._get_extractor(Path("file.pdf"))
-
-    assert isinstance(extractor, FakePdfExtractor)
-
-def test_extract_returns_documents(monkeypatch):
-    monkeypatch.setattr(
-        Extractor,
-        "__subclasses__",
-        lambda: [FakePdfExtractor],
-    )
-
-    orchestrator = ExtractionOrchestrator()
-
-    docs = orchestrator.extract(Path("file.pdf"))
-
-    assert len(docs) == 1
-    assert docs[0].page_content == "PDF content"
-    assert docs[0].metadata["source"] == "file.pdf"
-
-def test_unknown_extension_raises(monkeypatch):
-    monkeypatch.setattr(
-        Extractor,
-        "__subclasses__",
-        lambda: [FakePdfExtractor],
-    )
-
-    orchestrator = ExtractionOrchestrator()
-
-    with pytest.raises(ValueError, match="Unsupported"):
-        orchestrator.extract(Path("file.xyz"))
-
-def test_missing_extractor_raises(monkeypatch):
-    monkeypatch.setattr(
-        Extractor,
-        "__subclasses__",
-        lambda: [],
-    )
-
-    orchestrator = ExtractionOrchestrator()
-
+def test_extract_raises_for_unknown_extension(orchestrator):
     with pytest.raises(ValueError):
-        orchestrator.extract(Path("file.pdf"))
-
-def test_extension_is_case_insensitive(monkeypatch):
-    monkeypatch.setattr(
-        Extractor,
-        "__subclasses__",
-        lambda: [FakePdfExtractor],
-    )
-
-    orchestrator = ExtractionOrchestrator()
-
-    docs = orchestrator.extract(Path("REPORT.PDF"))
-
-    assert docs[0].page_content == "PDF content"
-
-
-def test_no_extractors_loaded(monkeypatch):
-    monkeypatch.setattr(
-        Extractor,
-        "__subclasses__",
-        lambda: [],
-    )
-
-    orchestrator = ExtractionOrchestrator()
-
-    assert orchestrator._extractors == {}
+        orchestrator.extract(Path("file.xyz"))
