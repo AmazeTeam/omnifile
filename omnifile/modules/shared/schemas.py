@@ -67,7 +67,7 @@ class MetadataRecord:
 
 @dataclass
 class ChunkRecord:
-    """One permanently stored chunk, keyed by the FAISS vector id.
+    """One permanently stored chunk, keyed by the vector id.
 
     ``vector_id`` is what a search returns; the rest is what a citation needs
     (the text itself plus where it came from inside the document).

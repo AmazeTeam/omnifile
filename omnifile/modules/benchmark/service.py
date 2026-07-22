@@ -3,10 +3,11 @@ BEIR retrieval-benchmark core, importable by both the CLI (scripts/eval_beir.py)
 and the UI (e2e/views/benchmark.py).
 
 Indexing and scoring are separate so an expensive index is built once and scored
-many times. Each dataset is fully isolated: its own PostgreSQL database
-(`omnifile_beir_<dataset>`, auto-created) and its own artifact dir under
-`data/beir/<dataset>/`. `score_dataset` is read-only; `index_dataset` refuses to
-overwrite an existing index unless `force=True`.
+many times. Each dataset is fully isolated in its own PostgreSQL database
+(`omnifile_beir_<dataset>`, auto-created) -- buffers, metadata, chunks, and
+pgvector embeddings all live there -- plus its own artifact dir under
+`data/beir/<dataset>/` for the manifest. `score_dataset` is read-only;
+`index_dataset` refuses to overwrite an existing index unless `force=True`.
 
 No printing here -- callers render progress via `progress_cb` and results from the
 returned dicts.
@@ -266,7 +267,7 @@ def index_dataset(
     store_workers: int = 1,
     progress_cb: ProgressCB | None = None,
 ) -> dict:
-    """Index a BEIR dataset into its own persistent DB + FAISS; return the manifest.
+    """Index a BEIR dataset into its own persistent PostgreSQL database; return the manifest.
 
     Reports progress via ``progress_cb(done, total, docs_per_sec)`` during the run
     (polling the engine like the UI's folder index). Raises IndexExistsError if
@@ -286,8 +287,6 @@ def index_dataset(
     filename_to_doc = materialise(corpus, doc_ids, corpus_dir)
 
     config = WorkerConfig(
-        buffers_db_path=str(ddir / "buffers.db"),
-        faiss_index_dir=str(ddir / "faiss"),
         metadata_database_url=db_url,
         extract_workers=extract_workers,
         embed_workers=embed_workers,
@@ -295,7 +294,10 @@ def index_dataset(
     )
 
     # Reset only THIS dataset's own database. (force re-index or fresh index.)
+    # chunks FKs to metadata, so drop in that order; vectors has no FK (see
+    # shared/postgres_init.py) but is dropped too for a true fresh start.
     with psycopg.connect(db_url) as conn:
+        conn.execute("DROP TABLE IF EXISTS vectors")
         conn.execute("DROP TABLE IF EXISTS chunks")
         conn.execute("DROP TABLE IF EXISTS metadata")
         conn.commit()
@@ -305,8 +307,24 @@ def index_dataset(
             row = conn.execute("SELECT COUNT(DISTINCT job_id) FROM metadata").fetchone()
             return row[0] if row else 0
 
-    before_docs = _permanent_doc_count()
+    # Build the engine first: constructing its stores (PostgresMetadataDB etc.)
+    # is what recreates the schema just dropped above, so `metadata` must exist
+    # again before it can be counted.
     engine = build_text_indexing_engine(config, embedder=embedder)
+
+    # Buffers (jobs, metadata_buffer, chunks_buffer, vector_buffer) are NOT
+    # dropped above (they have no FK to metadata/chunks/vectors), so a job row
+    # left over from a previous interrupted or superseded run of THIS dataset
+    # would otherwise still count towards progress -- inflating "done" past
+    # "total" (the exact bug this fixes: the progress bar reading e.g.
+    # 3839/3633). TRUNCATE ... CASCADE clears jobs and every buffer table FK'd
+    # to it in one statement, now that the engine build above guarantees the
+    # tables exist.
+    with psycopg.connect(db_url) as conn:
+        conn.execute("TRUNCATE TABLE jobs CASCADE")
+        conn.commit()
+
+    before_docs = _permanent_doc_count()
     started = time.perf_counter()
     engine.start(corpus_dir, recursive=False)
     try:
@@ -336,7 +354,6 @@ def index_dataset(
         "split": split,
         "embedding_model": config.embedding_model_name,
         "db_name": dataset_db_name(dataset),
-        "faiss_dir": str(ddir / "faiss"),
         "n_docs": indexed,
         "docs_per_sec": indexed / elapsed if elapsed else 0.0,
         "elapsed_seconds": elapsed,
@@ -366,7 +383,6 @@ def score_dataset(
     _, query_texts, qrels, _ = load_beir(dataset)
 
     config = WorkerConfig(
-        faiss_index_dir=manifest["faiss_dir"],
         metadata_database_url=db_url,
         embedding_model_name=manifest["embedding_model"],
     )

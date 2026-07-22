@@ -221,5 +221,5 @@ __marimo__/
 
 # Test assets
 tests/assets/
-# Generated pipeline artifacts (SQLite buffers, FAISS index)
+# Generated pipeline artifacts
 data/

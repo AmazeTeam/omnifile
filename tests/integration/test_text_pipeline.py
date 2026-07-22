@@ -6,8 +6,7 @@ No mocks, no fakes. Every collaborator is the production implementation:
     * real files on disk (.txt, .md and a genuine PDF built with PyMuPDF),
     * real discovery -> extraction -> chunking,
     * real sentence-transformers embeddings (all-MiniLM-L6-v2),
-    * a real FAISS index persisted to disk,
-    * the real PostgreSQL metadata database, and
+    * the real PostgreSQL database (buffers + metadata + chunks + pgvector), and
     * the real HousekeepingWorker cleanup.
 
 The PostgreSQL-backed tests require a running server. Set
@@ -81,12 +80,27 @@ def metadata_db() -> PostgresMetadataDB:
 
 @pytest.fixture
 def cleanup_jobs(metadata_db: PostgresMetadataDB):
-    """Track job_ids written during a test and delete their Postgres rows after."""
+    """Track job_ids written during a test and delete their Postgres rows after.
+
+    Deleting the metadata row cascades to chunks (FK ON DELETE CASCADE), so
+    this alone releases the permanent metadata+chunk record. The vectors table
+    has no FK to chunks (see shared/postgres_init.py -- IVectorStore is
+    deliberately decoupled from ChunkStore), so a test that adds vectors must
+    remove them itself. The jobs buffer row is likewise separate (no FK to
+    metadata) and now lives in the same shared database as every other test in
+    this module, so it is deleted explicitly too -- otherwise DONE rows from
+    one test would inflate the job counts the next test asserts on.
+    """
     created: list[str] = []
     yield created
+    jobs = JobsBuffer(DATABASE_URL)
     for job_id in created:
         try:
             metadata_db.delete_by_job_id(job_id)
+        except Exception:  # pragma: no cover - best effort
+            pass
+        try:
+            jobs.delete_by_job_id(job_id)
         except Exception:  # pragma: no cover - best effort
             pass
 
@@ -101,7 +115,7 @@ def _make_sample_files(folder: Path) -> None:
     (folder / "architecture.md").write_text(
         "# Architecture\n\nThe indexing pipeline runs four independent stages: "
         "discovery, content extraction, embedding generation, and persistence. "
-        "Metadata lives in PostgreSQL; vector embeddings live in a FAISS index.",
+        "Metadata, chunk text, and vector embeddings all live in PostgreSQL.",
         encoding="utf-8",
     )
     doc = pymupdf.open()
@@ -118,22 +132,18 @@ def _make_sample_files(folder: Path) -> None:
 
 
 def _build_pipeline(tmp_path: Path, embedder: LocalEmbeddingService, metadata_db):
-    from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
+    from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
 
-    db_path = str(tmp_path / "buffers.db")
-    faiss_dir = str(tmp_path / "faiss")
     config = WorkerConfig(
-        buffers_db_path=db_path,
-        faiss_index_dir=faiss_dir,
         metadata_database_url=DATABASE_URL,
         embed_batch_size=16,
     )
 
-    # Real FAISS index sized to the real model's embedding dimension.
+    # Real pgvector table sized to the real model's embedding dimension.
     dim = len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
-    vector_store = FaissStore(
+    vector_store = PgVectorStore(
         dimension=dim,
-        index_dir=faiss_dir,
+        database_url=DATABASE_URL,
         embedding_model=config.embedding_model_name,
     )
 
@@ -150,13 +160,14 @@ def _build_pipeline(tmp_path: Path, embedder: LocalEmbeddingService, metadata_db
         vector_store=vector_store,
     )
 
-    # Independent buffer handles over the SAME SQLite file, for read-back/inspection.
+    # Independent buffer handles over the SAME PostgreSQL database, for
+    # read-back/inspection.
     return {
         "engine": engine,
-        "jobs": JobsBuffer(db_path),
-        "metadata_buffer": MetadataBuffer(db_path),
-        "chunks_buffer": ChunksBuffer(db_path),
-        "vector_buffer": VectorBuffer(db_path),
+        "jobs": JobsBuffer(DATABASE_URL),
+        "metadata_buffer": MetadataBuffer(DATABASE_URL),
+        "chunks_buffer": ChunksBuffer(DATABASE_URL),
+        "vector_buffer": VectorBuffer(DATABASE_URL),
         "vector_store": vector_store,
         "chunk_store": chunk_store,
     }
@@ -193,14 +204,17 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
     for record in by_name.values():
         assert record.inferred.summary  # a real summary was stored
 
-    # ── Real vectors: one per chunk, all in the on-disk FAISS index ───────
+    # ── Real vectors: one per chunk, all in the shared pgvector table ──────
     total_chunks = sum(len(p["chunks_buffer"].get_by_job_id(j)) for j in job_ids)
     total_vectors = sum(len(p["vector_buffer"].get_by_job_id(j)) for j in job_ids)
     assert total_chunks > 0
     assert total_vectors == total_chunks
-    assert p["vector_store"].size == total_chunks
+    # The vectors table is shared PostgreSQL (not a per-test on-disk index), so
+    # check containment of THIS test's ids rather than the table's total size.
+    owned_ids = [vid for j in job_ids for vid in p["chunk_store"].get_vector_ids_by_job(j)]
+    assert len(owned_ids) == total_chunks
+    assert all(vid in p["vector_store"] for vid in owned_ids)
     assert p["vector_store"].dimension == 384  # all-MiniLM-L6-v2
-    assert (tmp_path / "faiss" / "index.faiss").exists()
 
     # ── A real semantic query returns the most relevant document first ────
     query = "How does semantic search and the retrieval engine work?"
@@ -213,8 +227,8 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
     assert float(scores[0]) > 0.3  # a genuine, meaningful similarity
 
     # Resolve the hit through the PERMANENT chunk store, not the transient
-    # buffers: the FAISS id is a one-way hash, so this table is the only route
-    # back to citable text.
+    # buffers: the vector id is a one-way hash, so this table is the only
+    # route back to citable text.
     job_id_to_file = {j["job_id"]: Path(j["file_path"]).name for j in done}
     top_chunk = p["chunk_store"].get_by_vector_ids([int(ids[0])])[0]
     assert job_id_to_file[top_chunk.job_id] == "engine.pdf"  # retrieval-engine doc wins
@@ -237,7 +251,7 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
 
     # Permanent stores survive cleanup; the transient jobs rows are pruned once
     # past retention (the permanent record now lives in PostgreSQL).
-    assert p["vector_store"].size == total_chunks
+    assert all(vid in p["vector_store"] for vid in owned_ids)
     for job_id in job_ids:
         assert metadata_db.get_by_job_id(job_id) is not None
     assert jobs.list_by_status(JobStatus.DONE.value) == []
@@ -258,6 +272,10 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
         owned = p["chunk_store"].get_vector_ids_by_job(job_id)
         assert owned == [chunk_vector_id(job_id, i) for i in range(len(owned))]
 
+    # The vectors table has no FK to chunks (IVectorStore is decoupled from
+    # ChunkStore), so this test's rows must be removed explicitly.
+    p["vector_store"].remove(np.array(owned_ids, dtype=np.int64))
+
 
 def test_reindexing_same_folder_is_idempotent(tmp_path, embedder, metadata_db, cleanup_jobs):
     docs = tmp_path / "corpus"
@@ -268,13 +286,15 @@ def test_reindexing_same_folder_is_idempotent(tmp_path, embedder, metadata_db, c
     engine = p["engine"]
 
     assert engine.run_blocking(docs, recursive=True)["enqueued"] == 3
-    cleanup_jobs.extend(
-        j["job_id"] for j in p["jobs"].list_by_status(JobStatus.DONE.value)
-    )
+    job_ids = [j["job_id"] for j in p["jobs"].list_by_status(JobStatus.DONE.value)]
+    cleanup_jobs.extend(job_ids)
     # A second run over the same folder enqueues nothing new (dedup by path).
     assert engine.run_blocking(docs, recursive=True)["enqueued"] == 0
     # And nothing regressed: the three jobs are still DONE, none re-activated.
     assert len(p["jobs"].list_by_status(JobStatus.DONE.value)) == 3
+
+    owned_ids = [vid for j in job_ids for vid in p["chunk_store"].get_vector_ids_by_job(j)]
+    p["vector_store"].remove(np.array(owned_ids, dtype=np.int64))
 
 
 def test_extraction_failure_is_recorded_and_retried(tmp_path, embedder, metadata_db):
@@ -285,21 +305,29 @@ def test_extraction_failure_is_recorded_and_retried(tmp_path, embedder, metadata
 
     p = _build_pipeline(tmp_path, embedder, metadata_db)
     engine, jobs = p["engine"], p["jobs"]
+    job_id = None
 
-    assert engine.run_blocking(docs, recursive=True)["enqueued"] == 1
+    try:
+        assert engine.run_blocking(docs, recursive=True)["enqueued"] == 1
 
-    failed = jobs.list_by_status(JobStatus.FAILED.value)
-    assert len(failed) == 1
-    assert failed[0]["error_code"] is not None
+        failed = jobs.list_by_status(JobStatus.FAILED.value)
+        assert len(failed) == 1
+        assert failed[0]["error_code"] is not None
+        job_id = failed[0]["job_id"]
 
-    # Housekeeping re-queues the retryable failure back to its stage with backoff.
-    housekeeper = HousekeepingWorker(
-        jobs, p["metadata_buffer"], p["chunks_buffer"], p["vector_buffer"],
-        SchedulerConfig(),
-    )
-    housekeeper.sweep()
+        # Housekeeping re-queues the retryable failure back to its stage with backoff.
+        housekeeper = HousekeepingWorker(
+            jobs, p["metadata_buffer"], p["chunks_buffer"], p["vector_buffer"],
+            SchedulerConfig(),
+        )
+        housekeeper.sweep()
 
-    requeued = jobs.list_by_status(JobStatus.QUEUED_EXTRACT.value)
-    assert len(requeued) == 1
-    assert int(requeued[0]["retry_count"]) == 1
-    assert requeued[0]["retry_after"] is not None
+        requeued = jobs.list_by_status(JobStatus.QUEUED_EXTRACT.value)
+        assert len(requeued) == 1
+        assert int(requeued[0]["retry_count"]) == 1
+        assert requeued[0]["retry_after"] is not None
+    finally:
+        # The jobs buffer is shared PostgreSQL now (not a per-test isolated
+        # file), so this job's row must not leak into the next test.
+        if job_id is not None:
+            jobs.delete_by_job_id(job_id)

@@ -1,6 +1,7 @@
 """
 Initiation scripts for the buffer tables.
-One source of truth for table creation.
+One source of truth for table creation. These live in the same PostgreSQL
+database as the permanent stores (see postgres_init.py).
 """
 
 JOBS_TABLE = """
@@ -15,7 +16,7 @@ JOBS_TABLE = """
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     );
-    -- Composite index so claim_next (WHERE status = ? ORDER BY created_at) is an
+    -- Composite index so claim_next (WHERE status = %s ORDER BY created_at) is an
     -- index range-scan instead of a sort; its leading 'status' column also serves
     -- the status-only lookups (status_counts, has_active_jobs, list_by_status).
     CREATE INDEX IF NOT EXISTS idx_jobs_claim ON jobs(status, created_at);
@@ -23,11 +24,11 @@ JOBS_TABLE = """
 
 METADATA_TABLE = """
     CREATE TABLE IF NOT EXISTS metadata_buffer (
-        job_id TEXT PRIMARY KEY,
+        job_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE,
         path TEXT,
         name TEXT,
         extension TEXT,
-        size_bytes INTEGER,
+        size_bytes BIGINT,
         created_at_file TEXT,
         last_modified TEXT,
         title TEXT,
@@ -36,14 +37,13 @@ METADATA_TABLE = """
         language TEXT,
         summary TEXT,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+        updated_at TEXT NOT NULL
     );
 """
 
 CHUNKS_TABLE = """
     CREATE TABLE IF NOT EXISTS chunks_buffer (
-        job_id TEXT NOT NULL,
+        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
         chunk_index INTEGER NOT NULL,
         text TEXT NOT NULL,
         start_offset INTEGER,
@@ -52,22 +52,20 @@ CHUNKS_TABLE = """
         section_title TEXT,
         paragraph_index INTEGER,
         created_at TEXT NOT NULL,
-        PRIMARY KEY (job_id, chunk_index),
-        FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+        PRIMARY KEY (job_id, chunk_index)
     );
-    CREATE INDEX IF NOT EXISTS idx_chunks_job ON chunks_buffer(job_id);
+    CREATE INDEX IF NOT EXISTS idx_chunks_buffer_job ON chunks_buffer(job_id);
 """
 
 VECTORS_TABLE = """
     CREATE TABLE IF NOT EXISTS vector_buffer (
-        job_id TEXT NOT NULL,
+        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
         chunk_index INTEGER NOT NULL,
         vector TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        PRIMARY KEY (job_id, chunk_index),
-        FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+        PRIMARY KEY (job_id, chunk_index)
     );
-    CREATE INDEX IF NOT EXISTS idx_vectors_job ON vector_buffer(job_id);
+    CREATE INDEX IF NOT EXISTS idx_vector_buffer_job ON vector_buffer(job_id);
 """
 
 # Scaffolding for the (not-yet-wired) image analysis stage -- see
@@ -76,7 +74,7 @@ VECTORS_TABLE = """
 EXTRACTED_IMAGES_TABLE = """
     CREATE TABLE IF NOT EXISTS extracted_images (
         image_id TEXT PRIMARY KEY,
-        job_id TEXT NOT NULL,
+        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
         image_path TEXT NOT NULL,
         page_number INTEGER,
         image_index INTEGER,
@@ -90,8 +88,7 @@ EXTRACTED_IMAGES_TABLE = """
         retry_count INTEGER DEFAULT 0,
         retry_after TEXT,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+        updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_extracted_images_claim ON extracted_images(status, created_at);
     CREATE INDEX IF NOT EXISTS idx_extracted_images_job ON extracted_images(job_id);
@@ -99,7 +96,7 @@ EXTRACTED_IMAGES_TABLE = """
 
 IMAGE_ANALYSIS_TABLE = """
     CREATE TABLE IF NOT EXISTS image_analysis_buffer (
-        job_id TEXT NOT NULL,
+        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
         image_index INTEGER NOT NULL,
         image_path TEXT NOT NULL,
         parent_document TEXT,
@@ -114,10 +111,9 @@ IMAGE_ANALYSIS_TABLE = """
         detected_objects TEXT,
         scene TEXT,
         created_at TEXT NOT NULL,
-        PRIMARY KEY (job_id, image_index),
-        FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+        PRIMARY KEY (job_id, image_index)
     );
-    CREATE INDEX IF NOT EXISTS idx_image_analysis_job ON image_analysis_buffer(job_id);
+    CREATE INDEX IF NOT EXISTS idx_image_analysis_buffer_job ON image_analysis_buffer(job_id);
 """
 
 ALL_TABLES = [

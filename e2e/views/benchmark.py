@@ -1,6 +1,6 @@
 """Benchmark view — BEIR index/score/results. Evaluation-only; never the LLM.
 
-Reuses the same PostgreSQL/FAISS pipeline but against isolated per-dataset stores
+Reuses the same PostgreSQL/pgvector pipeline but against isolated per-dataset stores
 (`omnifile_beir_<x>` + data/beir/<x>/). Shares the product embedder (same model).
 """
 from __future__ import annotations

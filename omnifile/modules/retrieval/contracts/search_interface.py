@@ -14,7 +14,7 @@ class IRetriever(ABC):
         """Return up to top_k candidates ordered best-first."""
 
     # Deliberately NOT abstract: a retriever that reads live from its store
-    # (dense/FAISS) is always current and correctly does nothing here. Only a
+    # (dense) is always current and correctly does nothing here. Only a
     # retriever holding a materialised copy of the corpus (BM25) overrides it.
     def refresh(self) -> None:
         """Rebuild any cached corpus. No-op unless the retriever caches."""
