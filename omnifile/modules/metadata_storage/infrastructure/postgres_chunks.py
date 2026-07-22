@@ -95,6 +95,11 @@ class PostgresChunkStore(ChunkStore):
             ).fetchall()
         return [_row_to_chunk(row) for row in rows]
 
+    def get_all(self) -> list[ChunkRecord]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM chunks ORDER BY job_id, chunk_index").fetchall()
+        return [_row_to_chunk(row) for row in rows]
+
     def get_vector_ids_by_job(self, job_id: str) -> list[int]:
         with self._connect() as conn:
             rows = conn.execute(

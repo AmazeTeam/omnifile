@@ -142,7 +142,7 @@ ERROR_POLICIES: "dict[str, ErrorPolicy]" = {
         severity=ErrorSeverity.WARN,
         description="Generic extraction failure.",
     ),
-    # ── Image Analysis ───────────────────────────────────────────────────
+    # ── Image Analysis (scaffolding; stage not yet wired) ──────────────────
     ERR_IMAGE_ANALYSIS_UNSUPPORTED: ErrorPolicy(
         stage=ErrorStage.IMAGE_ANALYSIS,
         is_retryable=False,

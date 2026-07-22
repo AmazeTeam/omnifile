@@ -167,9 +167,15 @@ class JobsBuffer(IJobQueue, SQLiteBase):
         )
         return {row["status"]: row["n"] for row in rows}
 
+
 class ExtractedImagesQueue(IImageJobQueue, SQLiteBase):
     """Queue for images extracted from documents. Many rows can share one
-    parent job_id; PK is the image's own id."""
+    parent job_id; PK is the image's own id.
+
+    Scaffolding: nothing currently writes to this table -- the extraction
+    stage does not yet emit embedded-image rows. See
+    modules/image_analysis/application/image_worker.py.
+    """
 
     def __init__(self, db_path: str):
         SQLiteBase.__init__(self, db_path)
@@ -301,7 +307,11 @@ class ChunksBuffer(IArtifactBuffer, SQLiteBase):
         self._execute("DELETE FROM chunks_buffer WHERE job_id = ?", (job_id,))
 
 class ImageAnalysisBuffer(IArtifactBuffer, SQLiteBase):
-    """Buffer for image analysis results. PK is (job_id, image_index)."""
+    """Buffer for image analysis results. PK is (job_id, image_index).
+
+    Scaffolding: nothing currently writes to this table -- see
+    modules/image_analysis/application/image_worker.py.
+    """
 
     def __init__(self, db_path: str):
         SQLiteBase.__init__(self, db_path)
@@ -339,7 +349,6 @@ class ImageAnalysisBuffer(IArtifactBuffer, SQLiteBase):
 
     def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM image_analysis_buffer WHERE job_id = ?", (job_id,))
-
 
 class VectorBuffer(IArtifactBuffer, SQLiteBase):
     """Buffer for embedding vectors. PK is (job_id, chunk_index)."""

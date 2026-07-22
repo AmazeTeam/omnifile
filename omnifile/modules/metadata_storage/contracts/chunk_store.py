@@ -22,6 +22,15 @@ class ChunkStore(ABC):
         pass
 
     @abstractmethod
+    def get_all(self) -> list[ChunkRecord]:
+        """Every stored chunk. Used to build the sparse (BM25) corpus.
+
+        Loads the whole corpus into memory -- fine at current scale, but this is
+        the first thing to revisit when the index grows large.
+        """
+        pass
+
+    @abstractmethod
     def get_vector_ids_by_job(self, job_id: str) -> list[int]:
         """Exact vector ids a job owns -- what cleanup needs to purge it from FAISS."""
         pass

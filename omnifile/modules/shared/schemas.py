@@ -9,6 +9,8 @@ from enum import Enum
 class JobStatus(str, Enum):
     QUEUED_EXTRACT = "queued_extract"
     EXTRACTING = "extracting"
+    # Scaffolding for the (not-yet-wired) image analysis stage -- nothing sets
+    # a job to these statuses yet. See modules/image_analysis/.
     QUEUED_ANALYZE_IMAGE = "queued_analyze_image"
     ANALYZING_IMAGE = "analyzing_image"
     QUEUED_EMBED = "queued_embed"
@@ -87,9 +89,148 @@ class EmbeddingResult:
     chunk_id: str
 
 
-# Provides contextual information about an extracted image.
+# ── Retrieval ─────────────────────────────────────────────────────────────
+
+
+class SearchStrategy(str, Enum):
+    DENSE = "dense"
+    SPARSE = "sparse"
+    HYBRID = "hybrid"
+
+
+@dataclass(frozen=True)
+class Query:
+    text: str
+    top_k: int = 10
+    strategy: SearchStrategy = SearchStrategy.HYBRID
+
+    def __post_init__(self) -> None:
+        if not self.text or not self.text.strip():
+            raise ValueError("Query text must not be empty.")
+        if self.top_k <= 0:
+            raise ValueError("top_k must be greater than zero.")
+
+
+@dataclass
+class RetrievalCandidate:
+    """One retriever's hit, before fusion. ``rank`` is 1-based."""
+
+    vector_id: int
+    score: float
+    rank: int
+    source: str
+
+
+@dataclass
+class SearchResult:
+    """A fused, text-resolved hit returned by the search service."""
+
+    vector_id: int
+    job_id: str
+    chunk_index: int
+    text: str
+    score: float
+    rank: int
+    sources: list[str] = field(default_factory=list)
+    start_offset: int | None = None
+    end_offset: int | None = None
+    page_number: int | None = None
+    section_title: str | None = None
+
+
+# ── Generation ────────────────────────────────────────────────────────────
+# The LLM answering layer. Content is modelled as a list of typed blocks so
+# adding a modality later (images, tables) is additive: a new ContentBlock
+# subclass plus adapter serialisation, with the port and orchestration
+# unchanged. Only TextContent is implemented in stage 1.
+
+
+class Role(str, Enum):
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+
+
+@dataclass
+class ContentBlock:
+    """Base for a single piece of message content. Modality-neutral on purpose
+    -- it declares nothing image- or table-specific, so a future ImageContent
+    slots in without reshaping this base."""
+
+
+@dataclass
+class TextContent(ContentBlock):
+    text: str
+
+
+@dataclass
+class Message:
+    """One turn sent to the LLM. ``content`` is a list of blocks, not a bare
+    string, so multimodal turns need no interface change later."""
+
+    role: Role
+    content: list[ContentBlock]
+
+
+@dataclass(frozen=True)
+class LLMCapabilities:
+    """What the configured model/adapter can do. The ContextBuilder reads
+    ``max_context`` to budget, and the assembler will read ``supports_images``
+    once image chunks exist -- so a text-only model configured today degrades
+    gracefully instead of failing on a retrieved image."""
+
+    max_context: int
+    supports_streaming: bool = True
+    supports_images: bool = False
+    supports_tools: bool = False
+
+
+@dataclass
+class Delta:
+    """One streamed increment of the answer text."""
+
+    text: str
+
+
+@dataclass
+class Citation:
+    """A source the answer referenced, resolved back to its document location.
+
+    ``marker`` is the in-text handle (e.g. "1" for a "[1]" reference) the model
+    was asked to cite with; the rest locates it for display.
+    """
+
+    marker: str
+    vector_id: int
+    job_id: str
+    path: str | None = None
+    page_number: int | None = None
+    section_title: str | None = None
+
+
+@dataclass
+class Answer:
+    """The generated answer plus the sources it cited and run metadata."""
+
+    text: str
+    citations: list[Citation] = field(default_factory=list)
+    finish_reason: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+
+
+# ── Image analysis (scaffolding) ────────────────────────────────────────
+# Contracts + dataclasses for the not-yet-wired image analysis stage: no
+# concrete analyzer exists yet (see modules/image_analysis/infrastructure/),
+# and discovery does not route image files here. Kept additive and inert
+# until real analyzers land.
+
+
 @dataclass(slots=True)
 class ImageContext:
+    """Where an image came from: a standalone file, or embedded in a document
+    at a given page/position."""
+
     image_path: Path
     parent_document: Path | None = None
     page_number: int | None = None
@@ -109,9 +250,10 @@ class ImageType(str, Enum):
     UNKNOWN = "unknown"
 
 
-# Stores the AI analysis results produced for an image.
 @dataclass(slots=True)
 class ImageAnalysisResult:
+    """The combined output of the analysis pipeline for one image."""
+
     context: ImageContext
     image_type: ImageType | None = None
     caption: str | None = None

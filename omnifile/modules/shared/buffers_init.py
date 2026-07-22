@@ -70,6 +70,9 @@ VECTORS_TABLE = """
     CREATE INDEX IF NOT EXISTS idx_vectors_job ON vector_buffer(job_id);
 """
 
+# Scaffolding for the (not-yet-wired) image analysis stage -- see
+# modules/image_analysis/application/image_worker.py. Additive: nothing in the
+# text pipeline reads these tables yet.
 EXTRACTED_IMAGES_TABLE = """
     CREATE TABLE IF NOT EXISTS extracted_images (
         image_id TEXT PRIMARY KEY,
@@ -117,4 +120,7 @@ IMAGE_ANALYSIS_TABLE = """
     CREATE INDEX IF NOT EXISTS idx_image_analysis_job ON image_analysis_buffer(job_id);
 """
 
-ALL_TABLES = [JOBS_TABLE, METADATA_TABLE, CHUNKS_TABLE, VECTORS_TABLE, EXTRACTED_IMAGES_TABLE, IMAGE_ANALYSIS_TABLE]
+ALL_TABLES = [
+    JOBS_TABLE, METADATA_TABLE, CHUNKS_TABLE, VECTORS_TABLE,
+    EXTRACTED_IMAGES_TABLE, IMAGE_ANALYSIS_TABLE,
+]

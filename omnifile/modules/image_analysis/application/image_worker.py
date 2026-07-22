@@ -30,6 +30,12 @@ Called by:
     - text_indexing.application.worker_orchestrator.WorkerOrchestrator runs
       run_once() in a dedicated thread loop, exactly like the text stage
       workers.
+
+NOT YET WIRED into build_text_indexing_engine: no concrete analyzers exist
+(infrastructure/*.py are empty stubs) and File_Discoverer/DiscoveryProducer do
+not route image files here yet. This worker is ready to use once real
+analyzers land -- see docs/retrieval.md's sibling doc for the text pipeline
+for the wiring pattern to follow.
 """
 from __future__ import annotations
 

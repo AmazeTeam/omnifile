@@ -1,1 +1,121 @@
-# vector_search.py, hybrid_search.py 
+"""Hybrid search service: the public entry point for retrieval."""
+from __future__ import annotations
+
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING
+
+from omnifile.modules.retrieval.contracts.search_interface import (
+    IRetriever,
+    ISearchService,
+)
+from omnifile.modules.retrieval.domain.fusion import reciprocal_rank_fusion
+from omnifile.modules.shared.schemas import (
+    Query,
+    RetrievalCandidate,
+    SearchResult,
+    SearchStrategy,
+)
+
+if TYPE_CHECKING:
+    from omnifile.config.retrieval import RetrievalConfig
+    from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
+
+logger = logging.getLogger(__name__)
+
+
+class HybridSearchService(ISearchService):
+    """Runs dense and/or sparse retrieval, fuses with RRF, then resolves text."""
+
+    def __init__(
+        self,
+        dense: IRetriever,
+        sparse: IRetriever,
+        chunk_store: "ChunkStore",
+        config: "RetrievalConfig",
+    ) -> None:
+        self._dense = dense
+        self._sparse = sparse
+        self._chunk_store = chunk_store
+        self._config = config
+
+    def refresh(self) -> None:
+        """Rebuild retriever caches. Call after an ingestion run.
+
+        Dense reads FAISS live so its refresh is a no-op; BM25 holds a
+        materialised corpus and genuinely rebuilds.
+        """
+        self._dense.refresh()
+        self._sparse.refresh()
+
+    def search(self, query: Query) -> list[SearchResult]:
+        top_k = min(query.top_k, self._config.max_top_k)
+        candidate_k = top_k * self._config.candidate_multiplier
+
+        fused = self._retrieve_and_fuse(query, candidate_k)
+        return self._resolve(fused[:top_k])
+
+    def _retrieve_and_fuse(self, query: Query, candidate_k: int) -> list[RetrievalCandidate]:
+        # Compared by value, not identity: SearchStrategy is a str Enum, so a
+        # caller may legitimately pass the plain string "dense" / "sparse".
+        if query.strategy == SearchStrategy.DENSE:
+            return self._run(self._dense, query.text, candidate_k)
+        if query.strategy == SearchStrategy.SPARSE:
+            return self._run(self._sparse, query.text, candidate_k)
+
+        # Dense and sparse are independent; run them concurrently so hybrid costs
+        # max(dense, sparse) rather than their sum.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            dense_future = pool.submit(self._run, self._dense, query.text, candidate_k)
+            sparse_future = pool.submit(self._run, self._sparse, query.text, candidate_k)
+            dense_hits, sparse_hits = dense_future.result(), sparse_future.result()
+
+        return reciprocal_rank_fusion(
+            [dense_hits, sparse_hits],
+            weights=[self._config.dense_weight, self._config.sparse_weight],
+            k=self._config.rrf_k,
+        )
+
+    def _run(self, retriever: IRetriever, text: str, top_k: int) -> list[RetrievalCandidate]:
+        """One retriever failing degrades the result set; it never fails the query."""
+        try:
+            return retriever.retrieve(text, top_k)
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Retriever %s failed; continuing without it.", type(retriever).__name__
+            )
+            return []
+
+    def _resolve(self, candidates: list[RetrievalCandidate]) -> list[SearchResult]:
+        """Batch-fetch chunk text for the final page only."""
+        if not candidates:
+            return []
+
+        chunks = self._chunk_store.get_by_vector_ids([c.vector_id for c in candidates])
+        by_vector_id = {c.vector_id: c for c in chunks}
+
+        results: list[SearchResult] = []
+        for candidate in candidates:
+            chunk = by_vector_id.get(candidate.vector_id)
+            if chunk is None:
+                # A vector with no chunk row is an orphan (e.g. a superseded
+                # version whose FAISS entry outlived its row). Skip rather than
+                # fail: an unciteable hit is worse than one fewer result.
+                logger.warning("Vector %s has no chunk row; skipping.", candidate.vector_id)
+                continue
+            results.append(
+                SearchResult(
+                    vector_id=chunk.vector_id,
+                    job_id=chunk.job_id,
+                    chunk_index=chunk.chunk_index,
+                    text=chunk.text,
+                    score=candidate.score,
+                    rank=len(results) + 1,
+                    sources=candidate.source.split("+"),
+                    start_offset=chunk.start_offset,
+                    end_offset=chunk.end_offset,
+                    page_number=chunk.page_number,
+                    section_title=chunk.section_title,
+                )
+            )
+        return results
