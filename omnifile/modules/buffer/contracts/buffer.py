@@ -34,6 +34,41 @@ class IJobQueue(ABC):
         pass
 
 
+class IImageJobQueue(ABC):
+    """Queue for extracted (embedded) images: many rows can share one parent
+    job_id, and each row still supports atomic status-based claiming."""
+
+    @abstractmethod
+    def save(self, record: dict) -> str:
+        """Insert an extracted-image record. Returns the image ID."""
+        pass
+
+    def save_many(self, records: List[dict]) -> None:
+        """Insert many records. Override for a batched, single-transaction write."""
+        for record in records:
+            self.save(record)
+
+    @abstractmethod
+    def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
+        """Atomically grab oldest matching record and flip status. Returns record or None."""
+        pass
+
+    @abstractmethod
+    def update_status(self, image_id: str, status: str, **kwargs) -> None:
+        """Update status and optional extra fields (error_code, error_msg, etc.)."""
+        pass
+
+    @abstractmethod
+    def get_by_job_id(self, job_id: str) -> List[dict]:
+        """Get all extracted images belonging to one parent document job."""
+        pass
+
+    @abstractmethod
+    def delete_by_job_id(self, job_id: str) -> None:
+        """Clean up all extracted-image records for a completed job."""
+        pass
+
+
 class IArtifactBuffer(ABC):
     """Buffer contract for pipeline artifacts (metadata, chunks, vectors):
     write / read / cleanup only -- no status-based claiming."""
@@ -42,6 +77,15 @@ class IArtifactBuffer(ABC):
     def save(self, record: dict) -> str:
         """Insert a record. Returns the job ID."""
         pass
+
+    # Deliberately NOT abstract: buffers holding one row per job (metadata) are
+    # correct with this default, while the many-rows-per-job buffers (chunks,
+    # vectors) override it to write the whole batch in a single transaction --
+    # one lock acquisition and one commit instead of one per row.
+    def save_many(self, records: List[dict]) -> None:
+        """Insert many records. Override for a batched, single-transaction write."""
+        for record in records:
+            self.save(record)
 
     @abstractmethod
     def get_by_job_id(self, job_id: str) -> List[dict]:

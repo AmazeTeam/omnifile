@@ -1,0 +1,155 @@
+"""
+Text indexing engine (public entry point of the module).
+
+Purpose:
+    The concrete ITextIndexingEngine. Owns one indexing run end to end: it runs
+    discovery on its own thread while the WorkerOrchestrator drains the stage
+    workers concurrently, so newly discovered files are processed while discovery
+    keeps walking deeper folders.
+
+Where it fits:
+    This is what apps depend on (through the ITextIndexingEngine port). Apps call
+    start/stop/wait/status; they never wire the pipeline stages themselves -- the
+    factory (application/factory.py) builds and injects the collaborators.
+
+Concurrency model:
+    - start(): launch the orchestrator's worker threads + a discovery thread; return.
+    - a run has drained when discovery has finished AND no job is still active
+      (has_active_jobs() is False); wait() blocks on exactly that condition.
+    - stop(): signal discovery to halt, join it, then stop the worker threads.
+
+Called by:
+    - apps/worker/main.py (CLI, via run_blocking()).
+    - later: the API layer (start + status polling + stop).
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import TYPE_CHECKING
+
+from omnifile.modules.text_indexing.contracts.engine import ITextIndexingEngine
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from omnifile.config.worker import WorkerConfig
+    from omnifile.modules.buffer.contracts.buffer import IJobQueue
+    from omnifile.modules.text_indexing.application.discovery_producer import (
+        DiscoveryProducer,
+    )
+    from omnifile.modules.text_indexing.application.worker_orchestrator import (
+        WorkerOrchestrator,
+    )
+
+logger = logging.getLogger(__name__)
+
+
+class TextIndexingEngine(ITextIndexingEngine):
+    """
+    Responsibility:
+        Coordinate a concurrent indexing run: discovery thread + worker threads,
+        with a drain condition that ties the two together.
+
+    Collaborators:
+        DiscoveryProducer (seeds jobs on a thread); WorkerOrchestrator (stage
+        worker threads); JobsBuffer (drain/status queries); WorkerConfig.
+
+    Expected lifecycle:
+        One engine per worker-runtime process. Built by the factory. ``start`` may
+        be called again after the previous run has been ``stop``-ped.
+    """
+
+    def __init__(
+        self,
+        producer: "DiscoveryProducer",
+        orchestrator: "WorkerOrchestrator",
+        jobs: "IJobQueue",
+        config: "WorkerConfig",
+    ) -> None:
+        self._producer = producer
+        self._orchestrator = orchestrator
+        self._jobs = jobs
+        self._config = config
+
+        self._discovery_thread: threading.Thread | None = None
+        self._discovery_done = threading.Event()
+        self._discovery_stop = threading.Event()
+        self._enqueued = 0  # jobs discovery seeded in the current/last run
+
+    def start(self, path: "Path", recursive: bool = True) -> None:
+        """Launch worker threads + a discovery thread for ``path``. Non-blocking."""
+        if self._discovery_thread is not None and self._discovery_thread.is_alive():
+            raise RuntimeError("TextIndexingEngine is already running; stop() first.")
+
+        self._discovery_done.clear()
+        self._discovery_stop.clear()
+        self._enqueued = 0
+
+        # Workers start first so they are ready to claim jobs the moment discovery
+        # enqueues them (concurrent processing, not a discovery pre-pass).
+        self._orchestrator.start()
+
+        self._discovery_thread = threading.Thread(
+            target=self._run_discovery,
+            args=(path, recursive),
+            name="DiscoveryProducer",
+            daemon=True,
+        )
+        self._discovery_thread.start()
+        logger.info("TextIndexingEngine started for %s (recursive=%s).", path, recursive)
+
+    def _run_discovery(self, path: "Path", recursive: bool) -> None:
+        """Discovery-thread body: stream jobs into the queue, then flag completion."""
+        try:
+            self._enqueued = self._producer.seed(
+                path, recursive, stop_event=self._discovery_stop
+            )
+        except Exception:  # noqa: BLE001 - never leave wait() blocked on a crash
+            logger.exception("Discovery failed for %s", path)
+        finally:
+            self._discovery_done.set()
+
+    def _drained(self) -> bool:
+        """A run is drained once discovery has finished and no job is still active."""
+        return self._discovery_done.is_set() and not self._jobs.has_active_jobs()
+
+    def wait(self, poll_interval: float = 0.1) -> None:
+        """Block until the current run has drained (discovery done + no active jobs)."""
+        while not self._drained():
+            time.sleep(poll_interval)
+
+    def stop(self) -> None:
+        """Graceful shutdown: halt discovery, then stop and join the worker threads."""
+        self._discovery_stop.set()
+        if self._discovery_thread is not None:
+            self._discovery_thread.join(timeout=30.0)
+            self._discovery_thread = None
+        self._orchestrator.stop()
+        logger.info("TextIndexingEngine stopped.")
+
+    def status(self) -> dict:
+        """Return a {job_status: count} snapshot plus whether discovery is finished."""
+        counts = self._jobs.status_counts()
+        return {
+            "counts": counts,
+            "enqueued": self._enqueued,
+            "discovery_done": self._discovery_done.is_set(),
+            "active": self._jobs.has_active_jobs(),
+        }
+
+    def run_blocking(self, path: "Path", recursive: bool = True) -> dict:
+        """
+        Convenience for one-shot callers (CLI / tests): start, wait until drained,
+        then stop the threads, returning the final status snapshot.
+
+        The service-style start/stop/wait/status API above is the primitive; this
+        just composes it for the common "index this folder and tell me when done"
+        case so the caller does not manage threads itself.
+        """
+        self.start(path, recursive)
+        self.wait()
+        final = self.status()
+        self.stop()
+        return final

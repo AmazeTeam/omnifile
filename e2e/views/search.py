@@ -1,0 +1,171 @@
+"""Search view — index a folder into the PRODUCT store and query it (hybrid)."""
+from __future__ import annotations
+
+import time
+import traceback
+from pathlib import Path
+
+import streamlit as st
+
+from omnifile.modules.shared.schemas import Query, SearchStrategy
+
+from e2e.lib import components as C
+from e2e.lib import runstate
+from e2e.lib.indexing import run_folder_index
+from e2e.lib.logbuf import log
+from e2e.lib.osutil import document_path, open_path
+from e2e.lib.styling import metric_card, mode_pill
+
+
+def render(components: dict) -> None:
+    st.markdown("## 📥 Index a folder")
+
+    with st.expander("Indexing options", expanded=False):
+        c1, c2, c3 = st.columns(3)
+        extract_w = c1.number_input("Extract workers", 1, 16, 2)
+        embed_w = c2.number_input("Embed workers", 1, 16, 4)
+        store_w = c3.number_input("Store workers", 1, 16, 1)
+
+    col_path, col_btn = st.columns([4, 1])
+    folder_input = col_path.text_input(
+        "Folder Path",
+        value=st.session_state.get("folder", ""),
+        placeholder=r"D:\Desktop\omnifile\demo_docs",
+        help="Absolute path to a folder of documents on this machine.",
+    )
+    col_btn.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
+    start = col_btn.button("🚀 Index", type="primary", use_container_width=True,
+                           disabled=runstate.is_indexing())
+
+    if runstate.is_indexing():
+        st.info(f"An index is currently running: {runstate.current()}. Please wait.")
+
+    if start:
+        st.session_state.folder = folder_input
+        folder = Path(folder_input.strip().strip('"'))
+        if not folder_input.strip():
+            st.warning("Enter a folder path first.")
+        elif not folder.exists() or not folder.is_dir():
+            st.error(f"Folder not found: {folder}")
+        else:
+            st.caption("⚠️ Keep this tab open — closing it interrupts the run.")
+            try:
+                with runstate.indexing(f"folder {folder.name}"):
+                    with st.spinner("Running the indexing pipeline…"):
+                        summary = run_folder_index(
+                            components, folder,
+                            extract_workers=int(extract_w),
+                            embed_workers=int(embed_w),
+                            store_workers=int(store_w),
+                        )
+                st.session_state.index_summary = summary
+                C.reset_search_service()  # rebuild BM25 corpus with the new chunks
+                st.session_state.results = None
+            except RuntimeError as exc:  # index-in-progress guard
+                st.warning(str(exc))
+            except Exception as exc:  # noqa: BLE001
+                st.error("❌ Indexing failed.")
+                st.code("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+                log(f"Indexing FAILED: {exc}")
+
+    summary = st.session_state.get("index_summary")
+    if summary:
+        if summary.get("enqueued", 0) == 0:
+            st.info(
+                "ℹ️ No new or changed files found — everything in this folder is already "
+                "indexed (OmniFile deduplicates by file content, so re-indexing an unchanged "
+                "folder is a safe no-op)."
+            )
+        elif summary["failed"]:
+            st.warning(f"⚠️ Completed with {summary['failed']} failed document(s).")
+        else:
+            st.success("✅ Indexing completed")
+        cards = [
+            ("Documents", summary["documents"]),
+            ("Chunks +", summary["chunks_delta"]),
+            ("Vectors", summary["vectors_total"]),
+            ("Elapsed", f"{summary['elapsed']:.2f}s"),
+        ]
+        for col, (label, value) in zip(st.columns(4), cards):
+            col.markdown(metric_card(label, value), unsafe_allow_html=True)
+
+    st.divider()
+
+    # ── Search ────────────────────────────────────────────────────────────
+    st.markdown("## 🔍 Search")
+    stats = C.index_stats(components)
+
+    col_q, col_opt = st.columns([3, 1])
+    query_text = col_q.text_input("Search query", placeholder="What is machine learning?")
+    strategy = col_opt.selectbox("Strategy", ["hybrid", "dense", "sparse"],
+                                 index=["hybrid", "dense", "sparse"].index(
+                                     st.session_state.get("default_strategy", "hybrid")))
+    top_k = st.slider("Results (top_k)", 1, 25, st.session_state.get("default_top_k", 5))
+    do_search = st.button("🔎 Search", type="primary")
+
+    if do_search:
+        if not query_text.strip():
+            st.warning("Enter a search query first.")
+        elif stats["chunks"] == 0:
+            st.info("No indexed documents yet — index a folder above first.")
+        else:
+            try:
+                service = C.get_search_service(components)
+                started = time.perf_counter()
+                results = service.search(
+                    Query(text=query_text, top_k=top_k, strategy=SearchStrategy(strategy))
+                )
+                st.session_state.search_time = time.perf_counter() - started
+                st.session_state.results = results
+                log(f"Search ({strategy}) {query_text!r} -> {len(results)} in "
+                    f"{st.session_state.search_time:.3f}s")
+            except Exception as exc:  # noqa: BLE001
+                st.error("❌ Search failed.")
+                st.code("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+
+    if st.session_state.get("notice"):
+        kind, message = st.session_state.notice
+        getattr(st, kind)(message)
+        st.session_state.notice = None
+
+    results = st.session_state.get("results")
+    if results is not None:
+        if not results:
+            st.info("No relevant results found.")
+        else:
+            st.markdown(f"**{len(results)} result(s)** · {st.session_state.get('search_time', 0):.3f}s")
+            for position, result in enumerate(results):
+                path = document_path(components, result.job_id)
+                name = path.name if path else f"job {result.job_id[:8]}"
+                with st.expander(f"#{result.rank} · {name} · score {result.score:.4f}",
+                                 expanded=(position == 0)):
+                    st.markdown(
+                        f'<div class="of-card">{mode_pill(result.sources)}'
+                        f'<span style="color:#6b7a90;font-size:.82rem">chunk #{result.chunk_index} '
+                        f'· score {result.score:.6f}</span></div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.write(result.text)
+                    bits = []
+                    if result.page_number is not None:
+                        bits.append(f"page {result.page_number}")
+                    if result.section_title:
+                        bits.append(f"section “{result.section_title}”")
+                    if bits:
+                        st.caption("Provenance: " + " · ".join(bits))
+                    st.markdown(f'<div class="of-path">📄 {path or "path unavailable"}</div>',
+                                unsafe_allow_html=True)
+                    if path and st.button("📂 Open file", key=f"open-{position}"):
+                        ok, message = open_path(path)
+                        st.session_state.notice = ("success" if ok else "warning", message)
+                        st.rerun()
+
+    # ── Index management ──────────────────────────────────────────────────
+    with st.expander("🧹 Index management (danger zone)"):
+        st.caption("Wipe the PRODUCT store (folder index) and start fresh.")
+        if st.button("Clear main index", disabled=runstate.is_indexing()):
+            C.clear_main_index(components)
+            st.session_state.index_summary = None
+            st.session_state.results = None
+            st.success("Main index cleared.")
+            st.rerun()

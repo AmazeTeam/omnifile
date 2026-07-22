@@ -5,9 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from omnifile.modules.config.schemas import BasicMetadata, InferredMetadata
+from omnifile.modules.shared.schemas import BasicMetadata, InferredMetadata
 from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
 
+# No credentials in source. Set METADATA_DATABASE_URL to your own PostgreSQL
+# instance to run these tests, e.g.
+#   postgresql://USER:PASSWORD@localhost:5432/omnifile_test
+# When it is unset the module is skipped so a plain `pytest` still passes.
 pytestmark = pytest.mark.skipif(
     not os.environ.get("METADATA_DATABASE_URL"),
     reason="METADATA_DATABASE_URL is not set; requires a running PostgreSQL instance",

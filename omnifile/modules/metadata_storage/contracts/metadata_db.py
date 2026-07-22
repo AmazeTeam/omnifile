@@ -1,8 +1,11 @@
 from abc import ABC, abstractmethod
 from typing import Optional
 
-from omnifile.modules.config.schemas import BasicMetadata, InferredMetadata
-from omnifile.modules.metadata_storage.domain.entities import MetadataRecord
+from omnifile.modules.shared.schemas import (
+    BasicMetadata,
+    InferredMetadata,
+    MetadataRecord,
+)
 
 
 class MetadataDB(ABC):
@@ -16,6 +19,11 @@ class MetadataDB(ABC):
     @abstractmethod
     def upsert_inferred(self, job_id: str, metadata: InferredMetadata) -> None:
         """Insert or update content-derived metadata for a job."""
+        pass
+
+    @abstractmethod
+    def exists(self, job_id: str) -> bool:
+        """True if metadata for this job_id is already persisted."""
         pass
 
     @abstractmethod

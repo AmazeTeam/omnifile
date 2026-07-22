@@ -2,9 +2,7 @@ from omnifile.modules.embedding.contracts.embedding_service import (
     MultimodalEmbeddingService
 )
 
-from omnifile.modules.embedding.domain.embedding_result import (
-    EmbeddingResult
-)
+from omnifile.modules.shared.schemas import EmbeddingResult
 
 from transformers import CLIPProcessor, CLIPModel
 from PIL import Image

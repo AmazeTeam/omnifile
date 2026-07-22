@@ -1,8 +1,8 @@
 from datetime import datetime
 from pathlib import Path
 
-from omnifile.modules.config.schemas import BasicMetadata, InferredMetadata
-from omnifile.modules.metadata_storage.domain.entities import MetadataRecord
+from omnifile.modules.shared.schemas import BasicMetadata, InferredMetadata
+from omnifile.modules.shared.schemas import MetadataRecord
 
 
 def basic_to_columns(metadata: BasicMetadata) -> dict:

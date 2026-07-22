@@ -1,7 +1,7 @@
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from omnifile.modules.chunker.contracts.chunker import IChunker
-from omnifile.modules.config.schemas import ChunkData
+from omnifile.modules.shared.schemas import ChunkData
 
 
 class RecursiveChunker(IChunker):

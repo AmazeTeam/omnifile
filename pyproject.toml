@@ -7,7 +7,7 @@ name = "omnifile"
 version = "0.1.0"
 description = "AI-powered document processing and retrieval engine."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 
 dependencies = [
     # LangChain
@@ -30,6 +30,14 @@ dependencies = [
     "faiss-cpu",   # REVIEW FIX (#3)
     "numpy",       # REVIEW FIX (#3)
 
+    # retrieval (sparse/BM25). rank_bm25 is the library LangChain's now-sunset
+    # community BM25Retriever wraps; used directly to avoid that dependency.
+    "rank_bm25",
+
+    # generation (LLM answering). The openai SDK talks to any OpenAI-compatible
+    # chat endpoint -- Groq and Ollama both are -- so one client serves both.
+    "openai",
+
     # embedding
     "sentence-transformers",
     "torch",
@@ -38,6 +46,9 @@ dependencies = [
 
     # Metadata storage
     "psycopg[binary]",
+
+    # Config / secrets loading (.env)
+    "python-dotenv",
 
     # embedding
     "sentence-transformers",
@@ -50,6 +61,15 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
+]
+# Streamlit backs the throwaway demo UI (e2e/app.py) only -- kept out of the
+# runtime dependencies so a production install does not pull it in.
+demo = [
+    "streamlit",
+]
+# Retrieval benchmarking against BEIR (scripts/eval_beir.py). Eval-only.
+eval = [
+    "datasets",
 ]
 
 [tool.setuptools.packages.find]
@@ -64,7 +84,7 @@ line-length = 100
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]

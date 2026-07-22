@@ -1,0 +1,398 @@
+"""
+BEIR retrieval-benchmark core, importable by both the CLI (scripts/eval_beir.py)
+and the UI (e2e/views/benchmark.py).
+
+Indexing and scoring are separate so an expensive index is built once and scored
+many times. Each dataset is fully isolated: its own PostgreSQL database
+(`omnifile_beir_<dataset>`, auto-created) and its own artifact dir under
+`data/beir/<dataset>/`. `score_dataset` is read-only; `index_dataset` refuses to
+overwrite an existing index unless `force=True`.
+
+No printing here -- callers render progress via `progress_cb` and results from the
+returned dicts.
+"""
+from __future__ import annotations
+
+import json
+import math
+import random
+import re
+import shutil
+import statistics
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+from urllib.parse import urlsplit, urlunsplit
+
+import psycopg
+from psycopg import sql
+
+from omnifile.config.retrieval import RetrievalConfig
+from omnifile.config.worker import WorkerConfig
+from omnifile.modules.retrieval.application.factory import build_search_service
+from omnifile.modules.shared.schemas import Query, SearchStrategy
+from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
+
+_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
+_DB_UNSAFE = re.compile(r"[^a-z0-9_]")
+
+SECONDS_PER_DOC = 0.30  # rough, for the time estimate only
+LONG_RUN_WARNING_MINUTES = 30
+ARTIFACT_ROOT = Path("data/beir")
+
+# progress_cb(done: int, total: int, docs_per_sec: float)
+ProgressCB = Callable[[int, int, float], None]
+
+
+class IndexExistsError(RuntimeError):
+    """index_dataset called on an already-indexed dataset without force=True."""
+
+
+class NotIndexedError(RuntimeError):
+    """score_dataset called on a dataset that has not been indexed."""
+
+
+@dataclass(frozen=True)
+class DatasetInfo:
+    docs: int
+    note: str
+
+
+DATASETS: dict[str, DatasetInfo] = {
+    "nfcorpus": DatasetInfo(3_633, "medical, jargon-heavy -- the sharpest test of BM25"),
+    "scifact": DatasetInfo(5_183, "scientific claim verification; short claims"),
+    "arguana": DatasetInfo(8_674, "argument retrieval; unusually long queries"),
+}
+
+
+# ── ids, paths, database naming ───────────────────────────────────────────
+
+
+def dataset_db_name(dataset: str) -> str:
+    return "omnifile_beir_" + _DB_UNSAFE.sub("_", dataset.lower())
+
+
+def _swap_db(url: str, dbname: str) -> str:
+    return urlunsplit(urlsplit(url)._replace(path=f"/{dbname}"))
+
+
+def ensure_dataset_db(base_url: str, dataset: str) -> str:
+    """Return the dataset's own database URL, creating the database if missing."""
+    name = dataset_db_name(dataset)
+    dataset_url = _swap_db(base_url, name)
+    maintenance_url = _swap_db(base_url, "postgres")
+    with psycopg.connect(maintenance_url, autocommit=True) as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM pg_database WHERE datname = %s", (name,)
+        ).fetchone()
+        if not exists:
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    return dataset_url
+
+
+def dataset_dir(dataset: str) -> Path:
+    return ARTIFACT_ROOT / dataset
+
+
+def manifest_path(dataset: str) -> Path:
+    return dataset_dir(dataset) / "manifest.json"
+
+
+def read_manifest(dataset: str) -> dict | None:
+    path = manifest_path(dataset)
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def is_indexed(dataset: str) -> bool:
+    return manifest_path(dataset).exists()
+
+
+def estimated_minutes(dataset: str, embed_workers: int = 1) -> float:
+    info = DATASETS.get(dataset)
+    docs = info.docs if info else 0
+    return docs * SECONDS_PER_DOC / max(1, embed_workers) / 60
+
+
+def list_datasets() -> list[dict]:
+    """Known datasets with their indexed state (reads the manifest if present)."""
+    rows = []
+    for name, info in DATASETS.items():
+        manifest = read_manifest(name)
+        rows.append(
+            {
+                "name": name,
+                "docs": info.docs,
+                "note": info.note,
+                "indexed": manifest is not None,
+                "indexed_at": manifest.get("indexed_at") if manifest else None,
+                "n_docs": manifest.get("n_docs") if manifest else None,
+                "embedding_model": manifest.get("embedding_model") if manifest else None,
+            }
+        )
+    return rows
+
+
+# ── loading & subsetting ──────────────────────────────────────────────────
+
+
+def load_beir(dataset: str):
+    """Return (corpus, queries, qrels, split) with all ids coerced to str.
+
+    BEIR is inconsistent about id types (scifact loads query-id/corpus-id as ints
+    while the corpus keeps _id as a string); coercing every id to str makes the
+    join dataset-agnostic -- otherwise it silently matches nothing and every
+    metric comes out 0.
+    """
+    from datasets import load_dataset
+
+    corpus_rows = load_dataset(f"BeIR/{dataset}", "corpus")["corpus"]
+    query_rows = load_dataset(f"BeIR/{dataset}", "queries")["queries"]
+    qrel_splits = load_dataset(f"BeIR/{dataset}-qrels")
+    split = "test" if "test" in qrel_splits else list(qrel_splits.keys())[0]
+
+    corpus = {
+        str(row["_id"]): (row.get("title") or "", row.get("text") or "")
+        for row in corpus_rows
+    }
+    queries = {str(row["_id"]): row["text"] for row in query_rows}
+
+    qrels: dict[str, dict[str, int]] = {}
+    for row in qrel_splits[split]:
+        if int(row["score"]) > 0:
+            qrels.setdefault(str(row["query-id"]), {})[str(row["corpus-id"])] = int(
+                row["score"]
+            )
+    return corpus, queries, qrels, split
+
+
+def select_docs(corpus, queries, qrels, n_docs: int, seed: int = 0) -> set[str]:
+    """Which documents to index. Full corpus by default; a subset always keeps
+    every relevant doc and pads with random distractors."""
+    if not n_docs:
+        return set(corpus.keys())
+    rng = random.Random(seed)
+    judged = [q for q in qrels if q in queries]
+    relevant = {d for q in judged for d in qrels[q]} & corpus.keys()
+    selected = set(relevant)
+    distractors = [d for d in corpus if d not in selected]
+    rng.shuffle(distractors)
+    selected.update(distractors[: max(0, n_docs - len(selected))])
+    return selected
+
+
+def materialise(corpus, doc_ids: set[str], target: Path) -> dict[str, str]:
+    """Write each document as a .txt file named after its id; return filename->doc."""
+    target.mkdir(parents=True, exist_ok=True)
+    filename_to_doc: dict[str, str] = {}
+    for index, doc_id in enumerate(sorted(doc_ids)):
+        safe = _UNSAFE.sub("_", doc_id)
+        name = f"{safe}.txt"
+        if name in filename_to_doc:
+            name = f"{safe}__{index}.txt"
+        title, text = corpus[doc_id]
+        body = f"{title}\n\n{text}".strip() if title else text
+        (target / name).write_text(body, encoding="utf-8")
+        filename_to_doc[name] = doc_id
+    return filename_to_doc
+
+
+# ── scoring ───────────────────────────────────────────────────────────────
+
+
+def _percentile(values: list[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = max(0, min(len(ordered) - 1, round(pct / 100 * len(ordered) + 0.5) - 1))
+    return ordered[index]
+
+
+def evaluate(service, job_to_doc, queries, qrels, judged, strategy, top_k, scorable):
+    ndcgs, recalls, rrs, latencies_ms = [], [], [], []
+    for qid in judged:
+        relevant = {d: s for d, s in qrels[qid].items() if d in scorable}
+        if not relevant:
+            continue
+        started = time.perf_counter()
+        results = service.search(Query(text=queries[qid], top_k=top_k, strategy=strategy))
+        latencies_ms.append((time.perf_counter() - started) * 1000)
+
+        ranked_docs: list[str] = []
+        for result in results:
+            doc_id = job_to_doc.get(result.job_id)
+            if doc_id and doc_id not in ranked_docs:
+                ranked_docs.append(doc_id)
+
+        dcg = sum(
+            relevant.get(doc_id, 0) / math.log2(rank + 1)
+            for rank, doc_id in enumerate(ranked_docs[:top_k], start=1)
+        )
+        ideal = sorted(relevant.values(), reverse=True)[:top_k]
+        idcg = sum(s / math.log2(r + 1) for r, s in enumerate(ideal, start=1))
+        ndcgs.append(dcg / idcg if idcg else 0.0)
+
+        found = set(ranked_docs[:top_k]) & relevant.keys()
+        recalls.append(len(found) / len(relevant))
+        first = next((i for i, d in enumerate(ranked_docs[:top_k], 1) if d in relevant), None)
+        rrs.append(1 / first if first else 0.0)
+
+    return {
+        "ndcg": statistics.fmean(ndcgs) if ndcgs else 0.0,
+        "recall": statistics.fmean(recalls) if recalls else 0.0,
+        "mrr": statistics.fmean(rrs) if rrs else 0.0,
+        "p50": statistics.median(latencies_ms) if latencies_ms else 0.0,
+        "p95": _percentile(latencies_ms, 95),
+        "n": len(ndcgs),
+    }
+
+
+# ── index / score ─────────────────────────────────────────────────────────
+
+
+def index_dataset(
+    dataset: str,
+    *,
+    base_url: str,
+    embedder,
+    docs: int = 0,
+    force: bool = False,
+    extract_workers: int = 1,
+    embed_workers: int = 1,
+    store_workers: int = 1,
+    progress_cb: ProgressCB | None = None,
+) -> dict:
+    """Index a BEIR dataset into its own persistent DB + FAISS; return the manifest.
+
+    Reports progress via ``progress_cb(done, total, docs_per_sec)`` during the run
+    (polling the engine like the UI's folder index). Raises IndexExistsError if
+    already indexed and ``force`` is False.
+    """
+    if is_indexed(dataset) and not force:
+        raise IndexExistsError(f"{dataset} is already indexed; pass force=True to re-index.")
+
+    db_url = ensure_dataset_db(base_url, dataset)
+    corpus, queries, qrels, split = load_beir(dataset)
+    doc_ids = select_docs(corpus, queries, qrels, docs)
+    total = len(doc_ids)
+
+    ddir = dataset_dir(dataset)
+    ddir.mkdir(parents=True, exist_ok=True)
+    corpus_dir = Path(tempfile.mkdtemp(prefix=f"beir_{dataset}_corpus_"))
+    filename_to_doc = materialise(corpus, doc_ids, corpus_dir)
+
+    config = WorkerConfig(
+        buffers_db_path=str(ddir / "buffers.db"),
+        faiss_index_dir=str(ddir / "faiss"),
+        metadata_database_url=db_url,
+        extract_workers=extract_workers,
+        embed_workers=embed_workers,
+        store_workers=store_workers,
+    )
+
+    # Reset only THIS dataset's own database. (force re-index or fresh index.)
+    with psycopg.connect(db_url) as conn:
+        conn.execute("DROP TABLE IF EXISTS chunks")
+        conn.execute("DROP TABLE IF EXISTS metadata")
+        conn.commit()
+
+    def _permanent_doc_count() -> int:
+        with psycopg.connect(db_url) as conn:
+            row = conn.execute("SELECT COUNT(DISTINCT job_id) FROM metadata").fetchone()
+            return row[0] if row else 0
+
+    before_docs = _permanent_doc_count()
+    engine = build_text_indexing_engine(config, embedder=embedder)
+    started = time.perf_counter()
+    engine.start(corpus_dir, recursive=False)
+    try:
+        while True:
+            status = engine.status()
+            counts = status.get("counts", {})
+            done = counts.get("done", 0) + counts.get("failed", 0)
+            elapsed = time.perf_counter() - started
+            if progress_cb:
+                progress_cb(done, total, done / elapsed if elapsed else 0.0)
+            if status.get("discovery_done") and not status.get("active"):
+                break
+            time.sleep(0.3)
+    finally:
+        engine.stop()
+
+    elapsed = time.perf_counter() - started
+    # Succeeded-document count comes from the PERMANENT metadata table (a delta,
+    # immune to housekeeping pruning the transient jobs-status rows), not from
+    # "enqueued" -- which also counts documents that failed during indexing.
+    indexed = _permanent_doc_count() - before_docs
+    if progress_cb:
+        progress_cb(indexed, total, indexed / elapsed if elapsed else 0.0)
+
+    manifest = {
+        "dataset": dataset,
+        "split": split,
+        "embedding_model": config.embedding_model_name,
+        "db_name": dataset_db_name(dataset),
+        "faiss_dir": str(ddir / "faiss"),
+        "n_docs": indexed,
+        "docs_per_sec": indexed / elapsed if elapsed else 0.0,
+        "elapsed_seconds": elapsed,
+        "indexed_at": datetime.now(timezone.utc).isoformat(),
+        "filename_to_doc": filename_to_doc,
+    }
+    manifest_path(dataset).write_text(json.dumps(manifest), encoding="utf-8")
+    shutil.rmtree(corpus_dir, ignore_errors=True)  # the .txt files aren't needed after indexing
+    return manifest
+
+
+def score_dataset(
+    dataset: str,
+    *,
+    base_url: str,
+    embedder,
+    queries: int = 50,
+    top_k: int = 10,
+) -> dict:
+    """Score a previously-built index (read-only). Raises NotIndexedError if absent."""
+    manifest = read_manifest(dataset)
+    if manifest is None:
+        raise NotIndexedError(f"{dataset} is not indexed yet -- index it first.")
+    filename_to_doc = manifest["filename_to_doc"]
+
+    db_url = _swap_db(base_url, manifest["db_name"])
+    _, query_texts, qrels, _ = load_beir(dataset)
+
+    config = WorkerConfig(
+        faiss_index_dir=manifest["faiss_dir"],
+        metadata_database_url=db_url,
+        embedding_model_name=manifest["embedding_model"],
+    )
+    service = build_search_service(config, RetrievalConfig(), embedder=embedder)
+
+    with psycopg.connect(db_url) as conn:
+        job_to_doc = {
+            job_id: filename_to_doc.get(Path(path).name)
+            for job_id, path in conn.execute("SELECT job_id, path FROM metadata").fetchall()
+        }
+    indexed_docs = {d for d in job_to_doc.values() if d}
+
+    judged = sorted(q for q in qrels if q in query_texts)
+    if queries and queries < len(judged):
+        judged = sorted(random.Random(0).sample(judged, queries))
+
+    reports = {}
+    for strategy in (SearchStrategy.DENSE, SearchStrategy.SPARSE, SearchStrategy.HYBRID):
+        reports[strategy.value] = evaluate(
+            service, job_to_doc, query_texts, qrels, judged, strategy, top_k, indexed_docs
+        )
+
+    return {
+        "dataset": dataset,
+        "reports": reports,
+        "queries": len(judged),
+        "docs": len(indexed_docs),
+        "top_k": top_k,
+    }

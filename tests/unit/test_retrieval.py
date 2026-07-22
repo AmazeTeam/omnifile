@@ -1,0 +1,281 @@
+"""Retrieval tests: real rank_bm25, a real on-disk FaissStore, no mocks.
+
+The only substitute is an in-memory ChunkStore (a real implementation of the
+port, not a mock) so these tests run without a PostgreSQL server.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from omnifile.config.retrieval import RetrievalConfig
+from omnifile.modules.embedding.contracts.embedding_service import EmbeddingService
+from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
+from omnifile.modules.retrieval.application.dense_retriever import DenseRetriever
+from omnifile.modules.retrieval.application.search_services import HybridSearchService
+from omnifile.modules.retrieval.application.sparse_retriever import BM25Retriever, tokenize
+from omnifile.modules.retrieval.contracts.search_interface import IRetriever
+from omnifile.modules.shared.schemas import (
+    ChunkRecord,
+    EmbeddingResult,
+    Query,
+    RetrievalCandidate,
+    SearchStrategy,
+)
+from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
+
+DIM = 8
+
+
+class InMemoryChunkStore(ChunkStore):
+    """Real in-memory implementation of the ChunkStore port."""
+
+    def __init__(self) -> None:
+        self.chunks: dict[int, ChunkRecord] = {}
+        self.calls = 0
+
+    def save_many(self, records: list[ChunkRecord]) -> None:
+        for chunk in records:
+            self.chunks[chunk.vector_id] = chunk
+
+    def get_by_vector_ids(self, vector_ids: list[int]) -> list[ChunkRecord]:
+        self.calls += 1
+        return [self.chunks[v] for v in vector_ids if v in self.chunks]
+
+    def get_all(self) -> list[ChunkRecord]:
+        return list(self.chunks.values())
+
+    def get_vector_ids_by_job(self, job_id: str) -> list[int]:
+        return sorted(v for v, c in self.chunks.items() if c.job_id == job_id)
+
+    def delete_by_job_id(self, job_id: str) -> None:
+        for vector_id in [v for v, c in self.chunks.items() if c.job_id == job_id]:
+            del self.chunks[vector_id]
+
+
+class KeywordEmbedder(EmbeddingService):
+    """Deterministic bag-of-keywords embedder; no model download required."""
+
+    VOCAB = ["retrieval", "search", "invoice", "cat", "dog", "postgres", "faiss", "index"]
+
+    def embed(self, chunks: list[dict], job_id: str) -> list[EmbeddingResult]:
+        results = []
+        for chunk in chunks:
+            tokens = set(tokenize(chunk["text"]))
+            vector = [1.0 if word in tokens else 0.0 for word in self.VOCAB]
+            if not any(vector):
+                vector[0] = 0.01
+            results.append(
+                EmbeddingResult(vector=vector, job_id=job_id, chunk_id=chunk["chunk_id"])
+            )
+        return results
+
+
+CORPUS = [
+    (1, "job-a", 0, "The retrieval engine performs semantic search over documents."),
+    (2, "job-a", 1, "Vectors live in faiss and metadata lives in postgres."),
+    (3, "job-b", 0, "Invoice INV-2024-00917 was issued to the finance department."),
+    (4, "job-b", 1, "The cat sat on the mat while the dog slept nearby."),
+]
+
+
+@pytest.fixture
+def chunk_store() -> InMemoryChunkStore:
+    store = InMemoryChunkStore()
+    store.save_many(
+        [
+            ChunkRecord(vector_id=v, job_id=j, chunk_index=i, text=t,
+                        start_offset=0, end_offset=len(t))
+            for v, j, i, t in CORPUS
+        ]
+    )
+    return store
+
+
+@pytest.fixture
+def vector_store(tmp_path, chunk_store) -> FaissStore:
+    store = FaissStore(dimension=DIM, index_dir=str(tmp_path / "faiss"),
+                       embedding_model="keyword-test")
+    embedder = KeywordEmbedder()
+    chunks = chunk_store.get_all()
+    vectors = embedder.embed(
+        [{"chunk_id": c.vector_id, "text": c.text} for c in chunks], "seed"
+    )
+    store.add(
+        np.array([c.vector_id for c in chunks], dtype=np.int64),
+        np.array([v.vector for v in vectors], dtype=np.float32),
+    )
+    return store
+
+
+# ── BM25 (sparse) ─────────────────────────────────────────────────────────
+
+
+def test_bm25_matches_rare_token_exactly(chunk_store):
+    hits = BM25Retriever(chunk_store).retrieve("INV-2024-00917", top_k=5)
+    assert hits[0].vector_id == 3
+
+
+def test_bm25_ranks_and_sources_are_well_formed(chunk_store):
+    hits = BM25Retriever(chunk_store).retrieve("retrieval search", top_k=5)
+    assert [h.rank for h in hits] == list(range(1, len(hits) + 1))
+    assert {h.source for h in hits} == {"sparse"}
+
+
+def test_bm25_respects_top_k(chunk_store):
+    assert len(BM25Retriever(chunk_store).retrieve("the", top_k=2)) <= 2
+
+
+def test_bm25_empty_corpus_returns_empty():
+    assert BM25Retriever(InMemoryChunkStore()).retrieve("anything", top_k=5) == []
+
+
+def test_bm25_unmatched_query_returns_empty(chunk_store):
+    assert BM25Retriever(chunk_store).retrieve("zzzzznotpresent", top_k=5) == []
+
+
+def test_bm25_refresh_picks_up_new_chunks(chunk_store):
+    retriever = BM25Retriever(chunk_store)
+    assert retriever.retrieve("kubernetes", top_k=5) == []
+
+    chunk_store.save_many(
+        [ChunkRecord(vector_id=99, job_id="job-c", chunk_index=0,
+                     text="Kubernetes orchestrates containers.")]
+    )
+    retriever.refresh()
+    assert retriever.retrieve("kubernetes", top_k=5)[0].vector_id == 99
+
+
+def test_tokenizer_is_case_insensitive():
+    assert tokenize("Retrieval ENGINE") == ["retrieval", "engine"]
+
+
+# ── Dense + vector_id resolution ──────────────────────────────────────────
+
+
+def test_dense_retrieval_returns_semantically_closest_chunk(vector_store):
+    hits = DenseRetriever(KeywordEmbedder(), vector_store).retrieve(
+        "retrieval search", top_k=4
+    )
+    assert hits[0].vector_id == 1
+    assert [h.rank for h in hits] == list(range(1, len(hits) + 1))
+
+
+def test_dense_vector_ids_resolve_back_to_chunks(vector_store, chunk_store):
+    hits = DenseRetriever(KeywordEmbedder(), vector_store).retrieve("faiss postgres", top_k=2)
+
+    resolved = chunk_store.get_by_vector_ids([h.vector_id for h in hits])
+    assert resolved
+    assert all(isinstance(c.text, str) and c.text for c in resolved)
+    assert resolved[0].vector_id == hits[0].vector_id
+
+
+def test_dense_on_empty_index_returns_empty(tmp_path):
+    empty = FaissStore(dimension=DIM, index_dir=str(tmp_path / "empty"))
+    assert DenseRetriever(KeywordEmbedder(), empty).retrieve("anything", top_k=3) == []
+
+
+# ── Hybrid search service ─────────────────────────────────────────────────
+
+
+@pytest.fixture
+def service(vector_store, chunk_store) -> HybridSearchService:
+    return HybridSearchService(
+        dense=DenseRetriever(KeywordEmbedder(), vector_store),
+        sparse=BM25Retriever(chunk_store),
+        chunk_store=chunk_store,
+        config=RetrievalConfig(),
+    )
+
+
+def test_hybrid_returns_resolved_text(service):
+    results = service.search(Query(text="retrieval search", top_k=3))
+    assert results
+    assert results[0].text
+    assert results[0].job_id
+    assert [r.rank for r in results] == list(range(1, len(results) + 1))
+
+
+def test_hybrid_finds_rare_token_that_dense_alone_ranks_poorly(service, vector_store):
+    """The invoice number is out-of-vocabulary for the embedder; BM25 rescues it."""
+    dense_only = DenseRetriever(KeywordEmbedder(), vector_store).retrieve("INV-2024-00917", top_k=4)
+    assert not dense_only or dense_only[0].vector_id != 3
+
+    results = service.search(Query(text="INV-2024-00917", top_k=3))
+    assert results[0].vector_id == 3
+    assert "sparse" in results[0].sources
+
+
+def test_hybrid_marks_results_found_by_both_retrievers(service):
+    results = service.search(Query(text="retrieval search", top_k=4))
+    assert any(len(r.sources) == 2 for r in results)
+
+
+def test_strategy_dense_and_sparse_are_honoured(service):
+    assert service.search(Query(text="faiss", top_k=3, strategy=SearchStrategy.DENSE))
+    sparse = service.search(Query(text="invoice", top_k=3, strategy=SearchStrategy.SPARSE))
+    assert sparse[0].vector_id == 3
+
+
+def test_strategy_accepts_a_plain_string(service):
+    """SearchStrategy is a str Enum, so an API layer may pass the raw string.
+
+    ``sources`` is the observable: a query that fell through to hybrid would
+    report contributions from both retrievers.
+    """
+    dense_only = service.search(Query(text="retrieval search", top_k=4, strategy="dense"))
+    assert dense_only
+    assert all(r.sources == ["dense"] for r in dense_only)
+
+    sparse_only = service.search(Query(text="invoice", top_k=3, strategy="sparse"))
+    assert sparse_only[0].vector_id == 3
+    assert all(r.sources == ["sparse"] for r in sparse_only)
+
+    hybrid = service.search(Query(text="retrieval search", top_k=4))
+    assert any(len(r.sources) == 2 for r in hybrid)
+
+
+def test_top_k_is_clamped_to_max(service):
+    service._config = RetrievalConfig(max_top_k=2)
+    assert len(service.search(Query(text="the", top_k=50))) <= 2
+
+
+def test_resolution_is_a_single_batched_call(service, chunk_store):
+    before = chunk_store.calls
+    service.search(Query(text="retrieval search postgres", top_k=4))
+    assert chunk_store.calls - before == 1
+
+
+def test_empty_query_is_rejected():
+    with pytest.raises(ValueError):
+        Query(text="   ")
+
+
+def test_failing_retriever_degrades_instead_of_raising(service):
+    class Broken(IRetriever):
+        def retrieve(self, query: str, top_k: int) -> list[RetrievalCandidate]:
+            raise RuntimeError("index unavailable")
+
+    service._dense = Broken()
+    results = service.search(Query(text="invoice", top_k=3))
+    assert results[0].vector_id == 3
+
+
+def test_unresolvable_vector_id_is_skipped(service, chunk_store):
+    del chunk_store.chunks[3]
+    results = service.search(Query(text="invoice", top_k=3))
+    assert all(r.vector_id != 3 for r in results)
+
+
+def test_refresh_rebuilds_sparse_and_is_safe_for_dense(service, chunk_store):
+    """ISearchService.refresh() is what callers run after an ingestion pass."""
+    assert not service.search(Query(text="kubernetes", top_k=3, strategy="sparse"))
+
+    chunk_store.save_many(
+        [ChunkRecord(vector_id=99, job_id="job-c", chunk_index=0,
+                     text="Kubernetes orchestrates containers.")]
+    )
+    service.refresh()  # dense refresh is a no-op; sparse genuinely rebuilds
+
+    results = service.search(Query(text="kubernetes", top_k=3, strategy="sparse"))
+    assert results[0].vector_id == 99

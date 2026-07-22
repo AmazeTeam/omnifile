@@ -5,7 +5,7 @@ import pytest
 from omnifile.modules.chunker.contracts.chunker import IChunker
 from omnifile.modules.chunker.infrastructure import chunker as chunker_module
 from omnifile.modules.chunker.infrastructure.chunker import RecursiveChunker
-from omnifile.modules.config.schemas import ChunkData
+from omnifile.modules.shared.schemas import ChunkData
 
 
 class FakeSplitter:
