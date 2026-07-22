@@ -9,6 +9,10 @@ from enum import Enum
 class JobStatus(str, Enum):
     QUEUED_EXTRACT = "queued_extract"
     EXTRACTING = "extracting"
+    # Scaffolding for the (not-yet-wired) image analysis stage -- nothing sets
+    # a job to these statuses yet. See modules/image_analysis/.
+    QUEUED_ANALYZE_IMAGE = "queued_analyze_image"
+    ANALYZING_IMAGE = "analyzing_image"
     QUEUED_EMBED = "queued_embed"
     EMBEDDING = "embedding"
     QUEUED_STORE = "queued_store"
@@ -217,3 +221,66 @@ class Answer:
     finish_reason: str | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+
+
+# ── Image analysis (scaffolding) ────────────────────────────────────────
+# Contracts + dataclasses for the not-yet-wired image analysis stage: no
+# concrete analyzer exists yet (see modules/image_analysis/infrastructure/),
+# and discovery does not route image files here. Kept additive and inert
+# until real analyzers land.
+
+
+@dataclass(slots=True)
+class ImageContext:
+    """Where an image came from: a standalone file, or embedded in a document
+    at a given page/position."""
+
+    image_path: Path
+    parent_document: Path | None = None
+    page_number: int | None = None
+    image_index: int | None = None
+    bounding_box: tuple[int, int, int, int] | None = None
+
+
+class ImageType(str, Enum):
+    PHOTO = "photo"
+    SCREENSHOT = "screenshot"
+    DOCUMENT = "document"
+    CHART = "chart"
+    DIAGRAM = "diagram"
+    TABLE = "table"
+    LOGO = "logo"
+    UNKNOWN = "unknown"
+
+
+@dataclass(slots=True)
+class ImageAnalysisResult:
+    """The combined output of the analysis pipeline for one image."""
+
+    context: ImageContext
+    image_type: ImageType | None = None
+    caption: str | None = None
+    ocr_text: str | None = None
+    detected_objects: list[str] = field(default_factory=list)
+    scene: str | None = None
+    metadata: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class CaptionResult:
+    caption: str
+
+
+@dataclass(slots=True)
+class OCRResult:
+    text: str
+
+
+@dataclass(slots=True)
+class ObjectDetectionResult:
+    labels: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class SceneResult:
+    scene: str | None = None
