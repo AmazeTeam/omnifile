@@ -1,1 +1,0 @@
-Machine learning is a branch of artificial intelligence that builds systems which learn from data. Supervised learning trains a model on labelled examples, while unsupervised learning finds structure in unlabelled data. Neural networks are the foundation of modern deep learning.
