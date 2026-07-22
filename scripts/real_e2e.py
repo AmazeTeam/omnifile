@@ -4,8 +4,7 @@ REAL end-to-end run of the OmniFile text pipeline. No mocks.
   * Real files on disk (.txt, .md, and a genuine PDF built with PyMuPDF)
   * Real discovery -> extraction -> chunking
   * Real sentence-transformers embeddings (all-MiniLM-L6-v2)
-  * Real FAISS index persisted to disk
-  * Real PostgreSQL metadata database (omnifile_test)
+  * Real PostgreSQL (buffers + metadata + chunks + pgvector embeddings, one database)
   * Real HousekeepingWorker cleanup
 
 Prints the actual state of every store at each stage.
@@ -30,7 +29,7 @@ from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
     PostgresChunkStore,
 )
 from omnifile.modules.embedding.infrastructure.local_embedding import LocalEmbeddingService
-from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
+from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
 from omnifile.modules.buffer.infrastructure.buffer import (ChunksBuffer,JobsBuffer, MetadataBuffer,VectorBuffer,)
 from omnifile.modules.shared.schemas import JobStatus
 
@@ -69,7 +68,7 @@ def make_sample_files(folder: Path) -> None:
         "hands work to the next through a jobs buffer, so the system is "
         "resumable and idempotent.\n\n"
         "## Storage\n\n"
-        "Metadata lives in PostgreSQL; vector embeddings live in a FAISS index.",
+        "Metadata, chunk text, and vector embeddings all live in PostgreSQL.",
         encoding="utf-8",
     )
     # A genuine multi-page PDF.
@@ -96,8 +95,6 @@ def make_sample_files(folder: Path) -> None:
 
 def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="omnifile_e2e_"))
-    db_path = str(tmp / "buffers.db")
-    faiss_dir = str(tmp / "faiss")
 
     if len(sys.argv) > 1:
         docs = Path(sys.argv[1])
@@ -113,31 +110,33 @@ def main() -> None:
     for f in sorted(docs.iterdir()):
         print(f"  {f.name:20s} {f.stat().st_size:>7d} bytes")
 
-    # Reset the permanent tables so this demo starts from a clean view.
-    # DROP IF EXISTS is a no-op when a table is absent; the Postgres adapters then
-    # recreate them with the real schema on connect (during engine build below).
-    # Order matters: chunks carries a foreign key to metadata, so the child table
-    # has to go first.
-    with psycopg.connect(DB_URL) as conn:
-        conn.execute("DROP TABLE IF EXISTS chunks")
-        conn.execute("DROP TABLE IF EXISTS metadata")
-        conn.commit()
-
     config = WorkerConfig(
-        buffers_db_path=db_path,
-        faiss_index_dir=faiss_dir,
         metadata_database_url=DB_URL,
         embed_batch_size=16,
     )
+
+    # Reset the buffer + permanent tables so this demo starts from a clean view.
+    # A throwaway JobsBuffer ensures every table exists first (the Postgres
+    # adapters create their schema on connect); DROP IF EXISTS is then a no-op
+    # for a first run. Order matters: vectors -> chunks -> metadata, since each
+    # is the FK parent of the previous.
+    from omnifile.modules.buffer.infrastructure.buffer import JobsBuffer as _JobsBuffer
+    _JobsBuffer(DB_URL)
+    with psycopg.connect(DB_URL) as conn:
+        conn.execute("DROP TABLE IF EXISTS vectors")
+        conn.execute("DROP TABLE IF EXISTS chunks")
+        conn.execute("DROP TABLE IF EXISTS metadata")
+        conn.execute("TRUNCATE TABLE jobs CASCADE")
+        conn.commit()
 
     rule("BUILDING REAL PIPELINE (loads all-MiniLM-L6-v2 -- may download once)")
     # Build the embedder + vector store here so this script can query them after
     # the run; inject them into the module's factory, which wires everything else.
     embedder = LocalEmbeddingService(config.embedding_model_name)
     dim = len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
-    vector_store = FaissStore(
+    vector_store = PgVectorStore(
         dimension=dim,
-        index_dir=faiss_dir,
+        database_url=DB_URL,
         embedding_model=config.embedding_model_name,
     )
     # Held here too so the script can resolve citations after the run.
@@ -152,14 +151,14 @@ def main() -> None:
     enqueued = final["enqueued"]
     print(f"  Jobs enqueued by discovery: {enqueued}")
 
-    # ── Inspect the jobs buffer (real SQLite) ─────────────────────────────
-    jobs = JobsBuffer(db_path)
-    metadata_buffer = MetadataBuffer(db_path)
-    chunks_buffer = ChunksBuffer(db_path)
-    vector_buffer = VectorBuffer(db_path)
+    # ── Inspect the jobs buffer (real PostgreSQL) ─────────────────────────
+    jobs = JobsBuffer(DB_URL)
+    metadata_buffer = MetadataBuffer(DB_URL)
+    chunks_buffer = ChunksBuffer(DB_URL)
+    vector_buffer = VectorBuffer(DB_URL)
 
     done = jobs.list_by_status(JobStatus.DONE.value)
-    rule("JOBS BUFFER (SQLite) — final job states")
+    rule("JOBS BUFFER (PostgreSQL) — final job states")
     for job in done:
         n_chunks = len(chunks_buffer.get_by_job_id(job["job_id"]))
         n_vecs = len(vector_buffer.get_by_job_id(job["job_id"]))
@@ -181,15 +180,13 @@ def main() -> None:
         print(f"  - {name} (.{ext}) size={size} pages={pages}")
         print(f"      summary: {summary!r}")
 
-    # ── Inspect FAISS (real vector index on disk) ─────────────────────────
-    rule("FAISS index (on disk)")
-    print(f"  index dir : {faiss_dir}")
+    # ── Inspect pgvector (real embeddings table) ───────────────────────────
+    rule("pgvector `vectors` table")
     print(f"  vectors   : {vector_store.size}")
     print(f"  dimension : {vector_store.dimension}")
-    print(f"  files     : {[p.name for p in Path(faiss_dir).iterdir()]}")
 
     # Citations resolve through the PERMANENT chunk store, not the buffers: the
-    # FAISS id is a one-way hash, so this table is the only route back to text
+    # vector id is a one-way hash, so this table is the only route back to text
     # (and it keeps working after housekeeping releases the buffers below).
     job_id_to_file = {j["job_id"]: Path(j["file_path"]).name for j in done}
 
@@ -229,10 +226,10 @@ def main() -> None:
     with psycopg.connect(DB_URL) as conn:
         pg_cnt = conn.execute("SELECT count(*) FROM metadata").fetchone()[0]
     print(f"  PostgreSQL rows retained    : {pg_cnt}")
-    print(f"  FAISS vectors retained      : {vector_store.size}")
+    print(f"  pgvector vectors retained   : {vector_store.size}")
     print(f"  jobs still marked done      : {len(jobs.list_by_status(JobStatus.DONE.value))}")
 
-    rule("DONE — real files, real embeddings, real FAISS, real PostgreSQL")
+    rule("DONE — real files, real embeddings, real pgvector, real PostgreSQL")
     print(f"  (workspace: {tmp})")
 
 

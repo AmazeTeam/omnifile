@@ -13,7 +13,7 @@ from e2e.lib import components as C
 from e2e.lib import runstate
 from e2e.lib.indexing import run_folder_index
 from e2e.lib.logbuf import log
-from e2e.lib.osutil import document_path, open_path
+from e2e.lib.osutil import browse_folder, document_path, open_path
 from e2e.lib.styling import metric_card, mode_pill
 
 
@@ -26,13 +26,19 @@ def render(components: dict) -> None:
         embed_w = c2.number_input("Embed workers", 1, 16, 4)
         store_w = c3.number_input("Store workers", 1, 16, 1)
 
-    col_path, col_btn = st.columns([4, 1])
+    col_path, col_browse, col_btn = st.columns([4, 1, 1])
     folder_input = col_path.text_input(
         "Folder Path",
         value=st.session_state.get("folder", ""),
         placeholder=r"D:\Desktop\omnifile\demo_docs",
         help="Absolute path to a folder of documents on this machine.",
     )
+    col_browse.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
+    if col_browse.button("📂 Browse…", use_container_width=True, disabled=runstate.is_indexing()):
+        selected = browse_folder(st.session_state.get("folder") or None)
+        if selected:
+            st.session_state.folder = selected
+            st.rerun()
     col_btn.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
     start = col_btn.button("🚀 Index", type="primary", use_container_width=True,
                            disabled=runstate.is_indexing())

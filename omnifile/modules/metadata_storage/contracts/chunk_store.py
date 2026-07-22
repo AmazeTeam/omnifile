@@ -4,7 +4,7 @@ from omnifile.modules.shared.schemas import ChunkRecord
 
 
 class ChunkStore(ABC):
-    """Permanent chunk store keyed by the FAISS vector id.
+    """Permanent chunk store keyed by the vector id.
 
     Kept separate from ``MetadataDB``: metadata is one row per file, chunks are
     many rows per file, so they are different grains of data (Interface
@@ -32,7 +32,7 @@ class ChunkStore(ABC):
 
     @abstractmethod
     def get_vector_ids_by_job(self, job_id: str) -> list[int]:
-        """Exact vector ids a job owns -- what cleanup needs to purge it from FAISS."""
+        """Exact vector ids a job owns -- what cleanup needs to purge it from the vector store."""
         pass
 
     @abstractmethod

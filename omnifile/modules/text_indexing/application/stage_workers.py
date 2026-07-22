@@ -56,7 +56,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Mask to keep FAISS vector ids inside the positive int64 range (63 bits).
+# Mask to keep vector ids inside the positive int64 range (63 bits) -- pgvector's
+# vector_id column is a BIGINT.
 _ID_MASK = (1 << 63) - 1
 
 
@@ -147,8 +148,8 @@ class ExtractionWorker:
                 return True
 
             # One transaction for the whole document rather than one per chunk:
-            # each commit takes the SQLite global write lock, so batching here is
-            # what keeps a 50-chunk file from blocking other workers 50 times.
+            # each commit is a network round trip, so batching here is what keeps
+            # a 50-chunk file from taking 50 of them instead of one.
             self._chunks_buffer.save_many(
                 [
                     {
@@ -338,7 +339,7 @@ class StorageWorker:
 
         try:
             # Order matters: the metadata row is the FK parent of the chunk rows,
-            # and the chunks table is what makes the FAISS vectors resolvable back
+            # and the chunks table is what makes the pgvector embeddings resolvable back
             # to citable text, so both land before the vectors do.
             self._persist_metadata(job_id)
             self._persist_chunks(job_id)
@@ -382,7 +383,7 @@ class StorageWorker:
     def _persist_chunks(self, job_id: str) -> None:
         """Copy the job's chunks into the permanent, citable chunk store.
 
-        Each row is keyed by the same ``chunk_vector_id`` used for the FAISS
+        Each row is keyed by the same ``chunk_vector_id`` used for the pgvector
         vector, so a search hit can be resolved back to its text. Without this the
         id is a one-way hash and the chunk text would vanish with the buffers.
         """
@@ -419,7 +420,7 @@ class StorageWorker:
         embeddings = np.array([row["vector"] for row in rows], dtype=np.float32)
 
         # Idempotent upsert: drop any pre-existing vectors for these ids (e.g. a
-        # re-index) before adding, so FaissStore never raises DuplicateVectorError.
+        # re-index) before adding, so PgVectorStore never raises DuplicateVectorError.
         try:
             self._vector_store.remove(ids)
         except Exception:  # noqa: BLE001 - nothing to remove on a fresh index

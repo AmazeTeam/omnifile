@@ -1,8 +1,9 @@
 """Cross-session 'an index is running' guard.
 
 Module-level (shared across all Streamlit sessions in the process) so two browser
-tabs cannot start indexers at once -- FAISS is single-writer and concurrent writes
-to the same index corrupt it.
+tabs cannot start indexers at once -- two concurrent runs over the same store race
+on discovery/dedup and on the per-run buffer reset (see benchmark/service.py's
+index_dataset), corrupting each other's progress counts and job state.
 """
 from __future__ import annotations
 

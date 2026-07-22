@@ -1,8 +1,12 @@
 """
 Initiation scripts for the permanent PostgreSQL tables.
 One source of truth for table creation (mirrors buffers_init.py, which does the
-same job for the transient SQLite buffers).
+same job for the transient buffer tables -- both now live in the same database).
 """
+
+# pgvector must be enabled once per database before any `vector` column can be
+# created. Idempotent, so every store's _ensure_schema() can execute it safely.
+VECTOR_EXTENSION = "CREATE EXTENSION IF NOT EXISTS vector;"
 
 METADATA_TABLE = """
     CREATE TABLE IF NOT EXISTS metadata (
@@ -23,7 +27,7 @@ METADATA_TABLE = """
     );
 """
 
-# Permanent, citable chunk store. Keyed by the FAISS vector id so a search hit
+# Permanent, citable chunk store. Keyed by the vector id so a search hit
 # resolves straight back to its text and location -- the vector id is a one-way
 # hash of (job_id, chunk_index), so this table is the ONLY way back. It is also
 # the authoritative record of which vector ids a job owns, which is what makes
@@ -43,3 +47,22 @@ CHUNKS_TABLE = """
     );
     CREATE INDEX IF NOT EXISTS idx_chunks_job ON chunks(job_id);
 """
+
+
+def vectors_table(dimension: int) -> str:
+    """DDL for the permanent embedding store.
+
+    Deliberately NOT FK'd to chunks(vector_id): IVectorStore is a standalone
+    port with no dependency on ChunkStore, and StorageWorker only links the
+    two through the shared, deterministically-derived vector_id -- not a DB
+    constraint. Enforcing a FK here would break that decoupling (and this
+    table's own unit tests, which exercise it without a chunks row). The
+    column width is fixed at creation time (pgvector requires a static
+    dimension for indexing), matching the embedding model's output size.
+    """
+    return f"""
+        CREATE TABLE IF NOT EXISTS vectors (
+            vector_id BIGINT PRIMARY KEY,
+            embedding vector({dimension}) NOT NULL
+        );
+    """

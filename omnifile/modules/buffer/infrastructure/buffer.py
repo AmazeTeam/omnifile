@@ -1,7 +1,10 @@
 import json
-import sqlite3
+import os
 from datetime import datetime, timezone
 from typing import List, Optional
+
+import psycopg
+from psycopg.rows import dict_row
 
 from omnifile.modules.buffer.contracts.buffer import (
     IArtifactBuffer,
@@ -24,60 +27,44 @@ _ACTIVE_STATUSES = (
     JobStatus.STORING.value,
 )
 
-# How long a blocked SQLite writer waits for the lock before raising
-# "database is locked". Needed now that multiple worker threads write the shared
-# buffers file concurrently (real, not round-robin, concurrency).
-_BUSY_TIMEOUT_MS = 30_000
-
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-class SQLiteBase:
-    def __init__(self, db_path: str):
-        self.db_path = db_path
+class PostgresBase:
+    """Shared connection/query plumbing for the buffer tables.
+
+    The buffer tables live in the same PostgreSQL database as the permanent
+    stores (see shared/buffers_init.py + shared/postgres_init.py); each buffer
+    class opens its own short-lived connection per call, so concurrent
+    stage-worker threads never share a connection.
+    """
+
+    def __init__(self, database_url: str | None = None):
+        self.database_url = database_url or os.environ["METADATA_DATABASE_URL"]
         self._init_db()
 
-    def _conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=_BUSY_TIMEOUT_MS / 1000)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        # Block (up to the timeout) instead of failing immediately when another
-        # thread holds the write lock; concurrent stage workers all write here.
-        conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
-        # Skip the fsync on every commit. Unlike journal_mode (persisted in the
-        # file header), synchronous is per-connection and resets to FULL each
-        # time, so it has to be set here. With WAL, NORMAL still cannot corrupt
-        # the database and stays durable across application crashes; only an OS
-        # crash / power loss can drop the most recent commits. That is the right
-        # trade for transient work state -- the permanent record lives in
-        # PostgreSQL + FAISS, and housekeeping re-drives interrupted jobs.
-        conn.execute("PRAGMA synchronous = NORMAL")
-        return conn
+    def _conn(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, row_factory=dict_row)
 
     def _init_db(self):
         with self._conn() as conn:
-            # WAL lets readers proceed while one writer holds the lock, which is
-            # what the concurrent stage-worker threads need. It is a persistent,
-            # database-level setting, so applying it once on init is enough.
-            conn.execute("PRAGMA journal_mode = WAL")
             for sql in ALL_TABLES:
-                conn.executescript(sql)
+                conn.execute(sql)
             conn.commit()
 
-    def _execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+    def _execute(self, sql: str, params: tuple = ()) -> None:
         with self._conn() as conn:
-            cursor = conn.execute(sql, params)
+            conn.execute(sql, params)
             conn.commit()
-            return cursor
 
     def _executemany(self, sql: str, seq_of_params: List[tuple]) -> None:
-        """Write many rows in ONE transaction (one lock acquisition, one commit)."""
+        """Write many rows in ONE transaction (one commit)."""
         if not seq_of_params:
             return
-        with self._conn() as conn:
-            conn.executemany(sql, seq_of_params)
+        with self._conn() as conn, conn.cursor() as cur:
+            cur.executemany(sql, seq_of_params)
             conn.commit()
 
     def _fetchone(self, sql: str, params: tuple = ()) -> Optional[dict]:
@@ -90,48 +77,71 @@ class SQLiteBase:
             return [dict(row) for row in conn.execute(sql, params).fetchall()]
 
 
-class JobsBuffer(IJobQueue, SQLiteBase):
+class JobsBuffer(IJobQueue, PostgresBase):
     """The single queue for all indexing jobs."""
 
-    def __init__(self, db_path: str):
-        SQLiteBase.__init__(self, db_path)
+    def __init__(self, database_url: str | None = None):
+        PostgresBase.__init__(self, database_url)
 
     def save(self, record: dict) -> str:
         now = _now()
-        self._execute(
-            """INSERT OR IGNORE INTO jobs (job_id, file_path, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)""",
-            # REVIEW FIX (#18): default to documented initial state (queued_extract)
-            (record["job_id"], record["file_path"], record.get("status", JobStatus.QUEUED_EXTRACT.value), now, now))
+        with self._conn() as conn:
+            # A conflict on file_path (not job_id) means a stale job from a
+            # previous content version of this same file is still on record --
+            # discovery_producer.seed()'s dedup gives a changed file a NEW
+            # job_id, so file_path's UNIQUE constraint would otherwise make
+            # this INSERT a silent no-op (ON CONFLICT DO NOTHING covers any
+            # conflict), leaving the child buffer tables to insert against a
+            # job_id that was never written -- a ForeignKeyViolation. Clearing
+            # the old row first (cascading its now-superseded buffer rows) lets
+            # the new content version enqueue cleanly.
+            conn.execute(
+                "DELETE FROM jobs WHERE file_path = %s AND job_id != %s",
+                (record["file_path"], record["job_id"]),
+            )
+            conn.execute(
+                """INSERT INTO jobs (job_id, file_path, status, created_at, updated_at)
+                   VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                # REVIEW FIX (#18): default to documented initial state (queued_extract)
+                (record["job_id"], record["file_path"], record.get("status", JobStatus.QUEUED_EXTRACT.value), now, now),
+            )
+            conn.commit()
         return record["job_id"]
 
     def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
         with self._conn() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            # REVIEW FIX (#18): skip jobs whose retry_after is still in the future
-            row = conn.execute("SELECT * FROM jobs WHERE status = ? AND (retry_after IS NULL OR retry_after <= ?) ORDER BY created_at ASC LIMIT 1",(from_status, _now())).fetchone()
+            # REVIEW FIX (#18): skip jobs whose retry_after is still in the future.
+            # FOR UPDATE SKIP LOCKED holds the row lock until commit below, so
+            # two workers can never claim the same job, and a worker already
+            # holding a row's lock never blocks another worker's claim.
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE status = %s AND (retry_after IS NULL OR retry_after <= %s) "
+                "ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
+                (from_status, _now()),
+            ).fetchone()
             if row is None:
                 conn.commit()
                 return None
             now = _now()
-            conn.execute("UPDATE jobs SET status = ?, updated_at = ? WHERE job_id = ?",(to_status, now, row["job_id"]))
+            conn.execute("UPDATE jobs SET status = %s, updated_at = %s WHERE job_id = %s", (to_status, now, row["job_id"]))
             conn.commit()
             return {**dict(row), "status": to_status, "updated_at": now}
 
     def update_status(self, job_id: str, status: str, **kwargs) -> None:
         fields = {"status": status, "updated_at": _now()}
         fields.update(kwargs)
-        columns = ", ".join(f"{k} = ?" for k in fields)
-        self._execute(f"UPDATE jobs SET {columns} WHERE job_id = ?",(*fields.values(), job_id))
+        columns = ", ".join(f"{k} = %s" for k in fields)
+        self._execute(f"UPDATE jobs SET {columns} WHERE job_id = %s",(*fields.values(), job_id))
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
-        row = self._fetchone("SELECT * FROM jobs WHERE job_id = ?", (job_id,))
+        row = self._fetchone("SELECT * FROM jobs WHERE job_id = %s", (job_id,))
         return [row] if row else []
 
     def delete_by_job_id(self, job_id: str) -> None:
-        self._execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
+        self._execute("DELETE FROM jobs WHERE job_id = %s", (job_id,))
 
     def exists(self, file_path: str) -> bool:
-        row = self._fetchone("SELECT 1 FROM jobs WHERE file_path = ? LIMIT 1", (file_path,))
+        row = self._fetchone("SELECT 1 FROM jobs WHERE file_path = %s LIMIT 1", (file_path,))
         return row is not None
 
     def list_by_status(self, status: str) -> List[dict]:
@@ -142,7 +152,7 @@ class JobsBuffer(IJobQueue, SQLiteBase):
         so this read-only helper lives outside the IJobQueue claim contract.
         """
         return self._fetchall(
-            "SELECT * FROM jobs WHERE status = ? ORDER BY updated_at ASC", (status,)
+            "SELECT * FROM jobs WHERE status = %s ORDER BY updated_at ASC", (status,)
         )
 
     def has_active_jobs(self) -> bool:
@@ -153,10 +163,9 @@ class JobsBuffer(IJobQueue, SQLiteBase):
         terminal state (done/failed). DONE and FAILED are intentionally excluded
         so a run does not block forever on files that legitimately failed.
         """
-        placeholders = ", ".join("?" for _ in _ACTIVE_STATUSES)
         row = self._fetchone(
-            f"SELECT 1 FROM jobs WHERE status IN ({placeholders}) LIMIT 1",
-            _ACTIVE_STATUSES,
+            "SELECT 1 FROM jobs WHERE status = ANY(%s) LIMIT 1",
+            (list(_ACTIVE_STATUSES),),
         )
         return row is not None
 
@@ -168,7 +177,7 @@ class JobsBuffer(IJobQueue, SQLiteBase):
         return {row["status"]: row["n"] for row in rows}
 
 
-class ExtractedImagesQueue(IImageJobQueue, SQLiteBase):
+class ExtractedImagesQueue(IImageJobQueue, PostgresBase):
     """Queue for images extracted from documents. Many rows can share one
     parent job_id; PK is the image's own id.
 
@@ -177,16 +186,17 @@ class ExtractedImagesQueue(IImageJobQueue, SQLiteBase):
     modules/image_analysis/application/image_worker.py.
     """
 
-    def __init__(self, db_path: str):
-        SQLiteBase.__init__(self, db_path)
+    def __init__(self, database_url: str | None = None):
+        PostgresBase.__init__(self, database_url)
 
     def save(self, record: dict) -> str:
         now = _now()
         self._execute(
-            """INSERT OR IGNORE INTO extracted_images
+            """INSERT INTO extracted_images
                (image_id, job_id, image_path, page_number, image_index,
                 bbox_x0, bbox_y0, bbox_x1, bbox_y1, status, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT DO NOTHING""",
             (record["image_id"], record["job_id"], record["image_path"],
              record.get("page_number"), record.get("image_index"),
              *(record.get("bounding_box") or (None, None, None, None)),
@@ -196,9 +206,9 @@ class ExtractedImagesQueue(IImageJobQueue, SQLiteBase):
 
     def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:
         with self._conn() as conn:
-            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT * FROM extracted_images WHERE status = ? AND (retry_after IS NULL OR retry_after <= ?) ORDER BY created_at ASC LIMIT 1",
+                "SELECT * FROM extracted_images WHERE status = %s AND (retry_after IS NULL OR retry_after <= %s) "
+                "ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
                 (from_status, _now()),
             ).fetchone()
             if row is None:
@@ -206,7 +216,7 @@ class ExtractedImagesQueue(IImageJobQueue, SQLiteBase):
                 return None
             now = _now()
             conn.execute(
-                "UPDATE extracted_images SET status = ?, updated_at = ? WHERE image_id = ?",
+                "UPDATE extracted_images SET status = %s, updated_at = %s WHERE image_id = %s",
                 (to_status, now, row["image_id"]),
             )
             conn.commit()
@@ -215,35 +225,42 @@ class ExtractedImagesQueue(IImageJobQueue, SQLiteBase):
     def update_status(self, image_id: str, status: str, **kwargs) -> None:
         fields = {"status": status, "updated_at": _now()}
         fields.update(kwargs)
-        columns = ", ".join(f"{k} = ?" for k in fields)
+        columns = ", ".join(f"{k} = %s" for k in fields)
         self._execute(
-            f"UPDATE extracted_images SET {columns} WHERE image_id = ?",
+            f"UPDATE extracted_images SET {columns} WHERE image_id = %s",
             (*fields.values(), image_id),
         )
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
         return self._fetchall(
-            "SELECT * FROM extracted_images WHERE job_id = ? ORDER BY image_index ASC",
+            "SELECT * FROM extracted_images WHERE job_id = %s ORDER BY image_index ASC",
             (job_id,),
         )
 
     def delete_by_job_id(self, job_id: str) -> None:
-        self._execute("DELETE FROM extracted_images WHERE job_id = ?", (job_id,))
+        self._execute("DELETE FROM extracted_images WHERE job_id = %s", (job_id,))
 
 
-class MetadataBuffer(IArtifactBuffer, SQLiteBase):
+class MetadataBuffer(IArtifactBuffer, PostgresBase):
     """Buffer for basic and inferred file metadata."""
 
-    def __init__(self, db_path: str):
-        SQLiteBase.__init__(self, db_path)
+    def __init__(self, database_url: str | None = None):
+        PostgresBase.__init__(self, database_url)
 
     def save(self, record: dict) -> str:
         now = _now()
         self._execute(
-            """INSERT OR REPLACE INTO metadata_buffer 
+            """INSERT INTO metadata_buffer
                (job_id, path, name, extension, size_bytes, created_at_file, last_modified,
                 title, author, page_count, language, summary, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (job_id) DO UPDATE SET
+                   path = EXCLUDED.path, name = EXCLUDED.name, extension = EXCLUDED.extension,
+                   size_bytes = EXCLUDED.size_bytes, created_at_file = EXCLUDED.created_at_file,
+                   last_modified = EXCLUDED.last_modified, title = EXCLUDED.title,
+                   author = EXCLUDED.author, page_count = EXCLUDED.page_count,
+                   language = EXCLUDED.language, summary = EXCLUDED.summary,
+                   updated_at = EXCLUDED.updated_at""",
             (record["job_id"], record.get("path"), record.get("name"),
              record.get("extension"), record.get("size_bytes"),
              record.get("created_at_file"), record.get("last_modified"),
@@ -258,29 +275,34 @@ class MetadataBuffer(IArtifactBuffer, SQLiteBase):
         if not fields:
             return
         fields["updated_at"] = _now()
-        columns = ", ".join(f"{k} = ?" for k in fields)
+        columns = ", ".join(f"{k} = %s" for k in fields)
         self._execute(
-            f"UPDATE metadata_buffer SET {columns} WHERE job_id = ?",
+            f"UPDATE metadata_buffer SET {columns} WHERE job_id = %s",
             (*fields.values(), job_id)
         )
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
-        row = self._fetchone("SELECT * FROM metadata_buffer WHERE job_id = ?", (job_id,))
+        row = self._fetchone("SELECT * FROM metadata_buffer WHERE job_id = %s", (job_id,))
         return [row] if row else []
 
     def delete_by_job_id(self, job_id: str) -> None:
-        self._execute("DELETE FROM metadata_buffer WHERE job_id = ?", (job_id,))
+        self._execute("DELETE FROM metadata_buffer WHERE job_id = %s", (job_id,))
 
-class ChunksBuffer(IArtifactBuffer, SQLiteBase):
+class ChunksBuffer(IArtifactBuffer, PostgresBase):
     """Buffer for extracted text chunks. PK is (job_id, chunk_index)."""
 
-    def __init__(self, db_path: str):
-        SQLiteBase.__init__(self, db_path)
+    def __init__(self, database_url: str | None = None):
+        PostgresBase.__init__(self, database_url)
 
-    _INSERT_SQL = """INSERT OR REPLACE INTO chunks_buffer
+    _INSERT_SQL = """INSERT INTO chunks_buffer
                (job_id, chunk_index, text, start_offset, end_offset,
                 page_number, section_title, paragraph_index, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (job_id, chunk_index) DO UPDATE SET
+                   text = EXCLUDED.text, start_offset = EXCLUDED.start_offset,
+                   end_offset = EXCLUDED.end_offset, page_number = EXCLUDED.page_number,
+                   section_title = EXCLUDED.section_title, paragraph_index = EXCLUDED.paragraph_index,
+                   created_at = EXCLUDED.created_at"""
 
     @staticmethod
     def _row(record: dict) -> tuple:
@@ -299,28 +321,35 @@ class ChunksBuffer(IArtifactBuffer, SQLiteBase):
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
         return self._fetchall(
-            "SELECT * FROM chunks_buffer WHERE job_id = ? ORDER BY chunk_index ASC",
+            "SELECT * FROM chunks_buffer WHERE job_id = %s ORDER BY chunk_index ASC",
             (job_id,)
         )
 
     def delete_by_job_id(self, job_id: str) -> None:
-        self._execute("DELETE FROM chunks_buffer WHERE job_id = ?", (job_id,))
+        self._execute("DELETE FROM chunks_buffer WHERE job_id = %s", (job_id,))
 
-class ImageAnalysisBuffer(IArtifactBuffer, SQLiteBase):
+class ImageAnalysisBuffer(IArtifactBuffer, PostgresBase):
     """Buffer for image analysis results. PK is (job_id, image_index).
 
     Scaffolding: nothing currently writes to this table -- see
     modules/image_analysis/application/image_worker.py.
     """
 
-    def __init__(self, db_path: str):
-        SQLiteBase.__init__(self, db_path)
+    def __init__(self, database_url: str | None = None):
+        PostgresBase.__init__(self, database_url)
 
-    _INSERT_SQL = """INSERT OR REPLACE INTO image_analysis_buffer
+    _INSERT_SQL = """INSERT INTO image_analysis_buffer
                (job_id, image_index, image_path, parent_document, page_number,
                 bbox_x0, bbox_y0, bbox_x1, bbox_y1, image_type, caption,
                 ocr_text, detected_objects, scene, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (job_id, image_index) DO UPDATE SET
+                   image_path = EXCLUDED.image_path, parent_document = EXCLUDED.parent_document,
+                   page_number = EXCLUDED.page_number, bbox_x0 = EXCLUDED.bbox_x0,
+                   bbox_y0 = EXCLUDED.bbox_y0, bbox_x1 = EXCLUDED.bbox_x1, bbox_y1 = EXCLUDED.bbox_y1,
+                   image_type = EXCLUDED.image_type, caption = EXCLUDED.caption,
+                   ocr_text = EXCLUDED.ocr_text, detected_objects = EXCLUDED.detected_objects,
+                   scene = EXCLUDED.scene, created_at = EXCLUDED.created_at"""
 
     @staticmethod
     def _row(record: dict) -> tuple:
@@ -340,7 +369,7 @@ class ImageAnalysisBuffer(IArtifactBuffer, SQLiteBase):
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
         rows = self._fetchall(
-            "SELECT * FROM image_analysis_buffer WHERE job_id = ? ORDER BY image_index ASC",
+            "SELECT * FROM image_analysis_buffer WHERE job_id = %s ORDER BY image_index ASC",
             (job_id,),
         )
         for row in rows:
@@ -348,17 +377,18 @@ class ImageAnalysisBuffer(IArtifactBuffer, SQLiteBase):
         return rows
 
     def delete_by_job_id(self, job_id: str) -> None:
-        self._execute("DELETE FROM image_analysis_buffer WHERE job_id = ?", (job_id,))
+        self._execute("DELETE FROM image_analysis_buffer WHERE job_id = %s", (job_id,))
 
-class VectorBuffer(IArtifactBuffer, SQLiteBase):
+class VectorBuffer(IArtifactBuffer, PostgresBase):
     """Buffer for embedding vectors. PK is (job_id, chunk_index)."""
 
-    def __init__(self, db_path: str):
-        SQLiteBase.__init__(self, db_path)
+    def __init__(self, database_url: str | None = None):
+        PostgresBase.__init__(self, database_url)
 
     _INSERT_SQL = (
-        "INSERT OR REPLACE INTO vector_buffer (job_id, chunk_index, vector, created_at) "
-        "VALUES (?, ?, ?, ?)"
+        "INSERT INTO vector_buffer (job_id, chunk_index, vector, created_at) "
+        "VALUES (%s, %s, %s, %s) "
+        "ON CONFLICT (job_id, chunk_index) DO UPDATE SET vector = EXCLUDED.vector, created_at = EXCLUDED.created_at"
     )
 
     @staticmethod
@@ -376,7 +406,7 @@ class VectorBuffer(IArtifactBuffer, SQLiteBase):
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
         rows = self._fetchall(
-            "SELECT * FROM vector_buffer WHERE job_id = ? ORDER BY chunk_index ASC",
+            "SELECT * FROM vector_buffer WHERE job_id = %s ORDER BY chunk_index ASC",
             (job_id,)
         )
         for row in rows:
@@ -384,5 +414,4 @@ class VectorBuffer(IArtifactBuffer, SQLiteBase):
         return rows
 
     def delete_by_job_id(self, job_id: str) -> None:
-        self._execute("DELETE FROM vector_buffer WHERE job_id = ?", (job_id,))
-
+        self._execute("DELETE FROM vector_buffer WHERE job_id = %s", (job_id,))

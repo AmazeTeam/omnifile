@@ -1,10 +1,10 @@
 # OmniFile
 
 OmniFile turns a folder of unstructured files into answerable knowledge. It runs a concurrent
-pipeline (**discovery → extraction → chunking → embedding → storage**), stores metadata + chunk text
-in PostgreSQL and vectors in a FAISS index, then lets you **search** it (dense + BM25, fused with
-Reciprocal Rank Fusion) and **ask an LLM questions** that are answered — with citations — from your
-own documents.
+pipeline (**discovery → extraction → chunking → embedding → storage**), storing metadata, chunk
+text, and vector embeddings all in PostgreSQL (via the pgvector extension), then lets you
+**search** it (dense + BM25, fused with Reciprocal Rank Fusion) and **ask an LLM questions** that
+are answered — with citations — from your own documents.
 
 Everything is runnable from a browser UI; the command-line tools remain for scripting and CI.
 
@@ -59,7 +59,7 @@ Pick only the extras you need — they combine:
 | `pip install -e ".[eval]"` | `datasets` | the BEIR benchmark |
 
 > Always run `python` / `pytest` through the virtualenv. A `ModuleNotFoundError` for
-> `sentence_transformers`, `faiss`, etc. almost always means a different interpreter — check with
+> `sentence_transformers`, `pgvector`, etc. almost always means a different interpreter — check with
 > `python -c "import sys; print(sys.executable)"`.
 
 ---
@@ -113,7 +113,7 @@ A four-page testing tool — a thin client over the real pipeline:
 | Command | What it does | Needs PostgreSQL |
 |---|---|---|
 | `python -m omnifile.apps.worker.main <folder>` | Index a folder (add `--no-recursive` for top level only) | Yes |
-| `python -m omnifile.apps.scheduler.main [buffers_db]` | Housekeeping: clean finished jobs, recover stuck ones | No (SQLite buffers) |
+| `python -m omnifile.apps.scheduler.main [database_url]` | Housekeeping: clean finished jobs, recover stuck ones | Yes |
 | `python scripts/real_e2e.py [folder]` | No-mocks demo: index → inspect every store → live search → cleanup | Yes |
 
 ---

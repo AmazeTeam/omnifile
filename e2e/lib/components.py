@@ -41,7 +41,7 @@ def init_settings() -> None:
 
 @st.cache_resource(show_spinner="Loading embedding model and stores…")
 def get_product_components() -> dict:
-    """Build the shared adapters once. Indexing and search share ONE FaissStore
+    """Build the shared adapters once. Indexing and search share ONE PgVectorStore
     so vectors written by the pipeline are visible to search without a reload."""
     from omnifile.modules.embedding.infrastructure.local_embedding import (
         LocalEmbeddingService,
@@ -52,16 +52,16 @@ def get_product_components() -> dict:
     from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
         PostgresChunkStore,
     )
-    from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
+    from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
 
     config = WorkerConfig()
     embedder = LocalEmbeddingService(config.embedding_model_name)
     metadata_db = PostgresMetadataDB(config.metadata_database_url)
     chunk_store = PostgresChunkStore(config.metadata_database_url)
     dimension = len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
-    vector_store = FaissStore(
+    vector_store = PgVectorStore(
         dimension=dimension,
-        index_dir=config.faiss_index_dir,
+        database_url=config.metadata_database_url,
         embedding_model=config.embedding_model_name,
     )
     return {
@@ -151,27 +151,29 @@ def index_stats(components: dict) -> dict:
 
 
 def clear_main_index(components: dict) -> None:
-    """Drop the PRODUCT store's tables and reset FAISS (fresh-start for testing)."""
+    """Drop the PRODUCT store's tables and reset pgvector (fresh-start for testing)."""
     import psycopg
 
     from omnifile.modules.buffer.infrastructure.buffer import JobsBuffer
 
     with psycopg.connect(components["config"].metadata_database_url) as conn:
+        # chunks FKs to metadata, so drop in that order. vectors has no FK (see
+        # shared/postgres_init.py) but is dropped too for a true fresh start.
+        conn.execute("DROP TABLE IF EXISTS vectors")
         conn.execute("DROP TABLE IF EXISTS chunks")
         conn.execute("DROP TABLE IF EXISTS metadata")
         conn.commit()
-    components["vector_store"].clear()
-    components["vector_store"].save()
     # Recreate empty tables so the next read/write doesn't error.
     components["metadata_db"]._ensure_schema()
     components["chunk_store"]._ensure_schema()
+    components["vector_store"]._ensure_schema()
 
-    # Also wipe the transient SQLite job queue. Otherwise old job rows survive
-    # the wipe above, and discovery's dedup check (`jobs.get_by_job_id(job_id)`)
+    # Also wipe the transient job queue. Otherwise old job rows survive the
+    # wipe above, and discovery's dedup check (`jobs.get_by_job_id(job_id)`)
     # keeps skipping every file it has already seen -- even though the
     # permanent data those rows pointed to is gone -- so only files whose old
     # job row happens to have been pruned actually get re-indexed.
-    jobs = JobsBuffer(components["config"].buffers_db_path)  # ensures schema exists
+    jobs = JobsBuffer(components["config"].metadata_database_url)  # ensures schema exists
     with jobs._conn() as conn:
         conn.execute("DELETE FROM chunks_buffer")
         conn.execute("DELETE FROM vector_buffer")

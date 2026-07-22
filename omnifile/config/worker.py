@@ -43,14 +43,11 @@ class WorkerConfig:
     """
 
     # Keep values out of source; load them from configuration at startup.
-    # Storage locations for the concrete components wired in the text_indexing
-    # factory (modules/text_indexing/application/factory.py).
-    #   buffers_db_path       -> SQLite file backing JobsBuffer + the artifact buffers
-    #   faiss_index_dir       -> directory FaissStore reads/writes its index in
-    #   metadata_database_url -> connection string for PostgresMetadataDB
-    buffers_db_path: str = "data/buffers.db"
-    faiss_index_dir: str = "data/faiss"
-    # No credentials in source: the PostgreSQL connection string is read from the
+    # Single PostgreSQL database backing every store the text_indexing factory
+    # wires (modules/text_indexing/application/factory.py): the job queue and
+    # artifact buffers, the permanent metadata/chunks tables, and the pgvector
+    # embeddings table.
+    # No credentials in source: the connection string is read from the
     # METADATA_DATABASE_URL environment variable at startup, e.g.
     #   postgresql://USER:PASSWORD@localhost:5432/omnifile_test
     # It stays None if the variable is unset (callers can inject one explicitly).

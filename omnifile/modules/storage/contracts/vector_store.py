@@ -1,5 +1,5 @@
 import numpy as np
-# REVIEW FIX (#14): keep the port implementation-agnostic (no faiss import; FAISS lives only in FaissStore)
+# REVIEW FIX (#14): keep the port implementation-agnostic (no pgvector import; it lives only in PgVectorStore)
 from abc import ABC, abstractmethod
 from pathlib import Path
 
