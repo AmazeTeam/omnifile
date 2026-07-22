@@ -1,4 +1,4 @@
-"""Dense retrieval over the existing FaissStore."""
+"""Dense retrieval over the existing PgVectorStore."""
 from __future__ import annotations
 
 import logging
@@ -23,7 +23,7 @@ _QUERY_JOB_ID = "__query__"
 
 
 class DenseRetriever(IRetriever):
-    """Embeds the query and searches FAISS for cosine-nearest chunks."""
+    """Embeds the query and searches the vector store for cosine-nearest chunks."""
 
     def __init__(self, embedder: "EmbeddingService", vector_store: "IVectorStore") -> None:
         self._embedder = embedder
@@ -38,7 +38,7 @@ class DenseRetriever(IRetriever):
         try:
             ids, scores = self._vector_store.search(vector, top_k=top_k)
         except EmptyIndexError:
-            logger.debug("Dense retrieval skipped: FAISS index is empty.")
+            logger.debug("Dense retrieval skipped: vector store is empty.")
             return []
 
         return [

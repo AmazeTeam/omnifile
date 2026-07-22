@@ -1,9 +1,13 @@
-"""Retrieval tests: real rank_bm25, a real on-disk FaissStore, no mocks.
+"""Retrieval tests: real rank_bm25, a real PgVectorStore, no mocks.
 
+Requires a running PostgreSQL + pgvector instance: set METADATA_DATABASE_URL
+(same convention as tests/unit/test_metadata_storage.py). Skipped otherwise.
 The only substitute is an in-memory ChunkStore (a real implementation of the
-port, not a mock) so these tests run without a PostgreSQL server.
+port, not a mock).
 """
 from __future__ import annotations
+
+import os
 
 import numpy as np
 import pytest
@@ -22,9 +26,17 @@ from omnifile.modules.shared.schemas import (
     RetrievalCandidate,
     SearchStrategy,
 )
-from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
+from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
 
-DIM = 8
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("METADATA_DATABASE_URL"),
+    reason="METADATA_DATABASE_URL is not set; requires a running PostgreSQL instance",
+)
+
+# Matches the real embedding model's dimension (all-MiniLM-L6-v2) so this
+# module can share the `vectors` table with every other pgvector-backed test
+# without racing another file over the column's fixed width.
+DIM = 384
 
 
 class InMemoryChunkStore(ChunkStore):
@@ -54,7 +66,12 @@ class InMemoryChunkStore(ChunkStore):
 
 
 class KeywordEmbedder(EmbeddingService):
-    """Deterministic bag-of-keywords embedder; no model download required."""
+    """Deterministic bag-of-keywords embedder; no model download required.
+
+    The indicator vector is only VOCAB-long; it is zero-padded out to DIM so
+    it can be stored in the shared pgvector `vectors` table alongside every
+    other test module's embeddings.
+    """
 
     VOCAB = ["retrieval", "search", "invoice", "cat", "dog", "postgres", "faiss", "index"]
 
@@ -65,6 +82,7 @@ class KeywordEmbedder(EmbeddingService):
             vector = [1.0 if word in tokens else 0.0 for word in self.VOCAB]
             if not any(vector):
                 vector[0] = 0.01
+            vector = vector + [0.0] * (DIM - len(vector))
             results.append(
                 EmbeddingResult(vector=vector, job_id=job_id, chunk_id=chunk["chunk_id"])
             )
@@ -93,19 +111,17 @@ def chunk_store() -> InMemoryChunkStore:
 
 
 @pytest.fixture
-def vector_store(tmp_path, chunk_store) -> FaissStore:
-    store = FaissStore(dimension=DIM, index_dir=str(tmp_path / "faiss"),
-                       embedding_model="keyword-test")
+def vector_store(chunk_store) -> PgVectorStore:
+    store = PgVectorStore(dimension=DIM, embedding_model="keyword-test")
     embedder = KeywordEmbedder()
     chunks = chunk_store.get_all()
     vectors = embedder.embed(
         [{"chunk_id": c.vector_id, "text": c.text} for c in chunks], "seed"
     )
-    store.add(
-        np.array([c.vector_id for c in chunks], dtype=np.int64),
-        np.array([v.vector for v in vectors], dtype=np.float32),
-    )
-    return store
+    ids = np.array([c.vector_id for c in chunks], dtype=np.int64)
+    store.add(ids, np.array([v.vector for v in vectors], dtype=np.float32))
+    yield store
+    store.remove(ids)  # the table is shared PostgreSQL, not a per-test index
 
 
 # ── BM25 (sparse) ─────────────────────────────────────────────────────────
@@ -170,8 +186,8 @@ def test_dense_vector_ids_resolve_back_to_chunks(vector_store, chunk_store):
     assert resolved[0].vector_id == hits[0].vector_id
 
 
-def test_dense_on_empty_index_returns_empty(tmp_path):
-    empty = FaissStore(dimension=DIM, index_dir=str(tmp_path / "empty"))
+def test_dense_on_empty_index_returns_empty():
+    empty = PgVectorStore(dimension=DIM, embedding_model="keyword-test")
     assert DenseRetriever(KeywordEmbedder(), empty).retrieve("anything", top_k=3) == []
 
 

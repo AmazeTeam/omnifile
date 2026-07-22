@@ -42,8 +42,8 @@ class HybridSearchService(ISearchService):
     def refresh(self) -> None:
         """Rebuild retriever caches. Call after an ingestion run.
 
-        Dense reads FAISS live so its refresh is a no-op; BM25 holds a
-        materialised corpus and genuinely rebuilds.
+        Dense reads the vector store live so its refresh is a no-op; BM25 holds
+        a materialised corpus and genuinely rebuilds.
         """
         self._dense.refresh()
         self._sparse.refresh()
@@ -99,8 +99,8 @@ class HybridSearchService(ISearchService):
             chunk = by_vector_id.get(candidate.vector_id)
             if chunk is None:
                 # A vector with no chunk row is an orphan (e.g. a superseded
-                # version whose FAISS entry outlived its row). Skip rather than
-                # fail: an unciteable hit is worse than one fewer result.
+                # version whose vector entry outlived its row). Skip rather
+                # than fail: an unciteable hit is worse than one fewer result.
                 logger.warning("Vector %s has no chunk row; skipping.", candidate.vector_id)
                 continue
             results.append(

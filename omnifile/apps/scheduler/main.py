@@ -22,7 +22,7 @@ def main() -> None:
     Scheduler entry point: load SchedulerConfig, build a HousekeepingWorker via the
     text_indexing module, and call ``sweep()`` on a fixed interval.
 
-    Usage: ``python -m omnifile.apps.scheduler.main [buffers_db_path]``
+    Usage: ``python -m omnifile.apps.scheduler.main [database_url]``
     """
     import sys
 
@@ -36,15 +36,15 @@ def main() -> None:
     # Pull secrets from the repo-root .env before reading configuration.
     load_local_env()
 
-    # Default to the same buffers file the worker runtime uses.
-    db_path = sys.argv[1] if len(sys.argv) > 1 else WorkerConfig().buffers_db_path
+    # Default to the same database the worker runtime uses.
+    db_url = sys.argv[1] if len(sys.argv) > 1 else WorkerConfig().metadata_database_url
     config = SchedulerConfig()
-    housekeeper = build_housekeeper(config, db_path)
+    housekeeper = build_housekeeper(config, db_url)
 
     logging.getLogger(__name__).info(
-        "Scheduler started (sweep every %ss, buffers=%s)",
+        "Scheduler started (sweep every %ss, db=%s)",
         config.sweep_interval_seconds,
-        db_path,
+        db_url,
     )
     while True:
         housekeeper.sweep()

@@ -1,6 +1,6 @@
 """Benchmark view — BEIR index/score/results. Evaluation-only; never the LLM.
 
-Reuses the same PostgreSQL/FAISS pipeline but against isolated per-dataset stores
+Reuses the same PostgreSQL/pgvector pipeline but against isolated per-dataset stores
 (`omnifile_beir_<x>` + data/beir/<x>/). Shares the product embedder (same model).
 """
 from __future__ import annotations
@@ -145,6 +145,11 @@ def render(components: dict) -> None:
                 st.dataframe(pd.DataFrame(means, index=["mean nDCG@10"]).T.style.format("{:.4f}"),
                              use_container_width=True)
 
-            st.download_button("⬇️ Download results (JSON)",
-                               data=json.dumps(results, indent=2),
-                               file_name="beir_results.json", mime="application/json")
+            col_dl, col_save = st.columns(2)
+            col_dl.download_button("⬇️ Download results (JSON)",
+                                   data=json.dumps(results, indent=2),
+                                   file_name="beir_results.json", mime="application/json",
+                                   use_container_width=True)
+            if col_save.button("💾 Save results", use_container_width=True):
+                path = service.save_results(results)
+                st.success(f"Saved to {path}")

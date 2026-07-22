@@ -28,8 +28,6 @@ def run_folder_index(
 
     base = components["config"]
     config = WorkerConfig(
-        buffers_db_path=base.buffers_db_path,
-        faiss_index_dir=base.faiss_index_dir,
         metadata_database_url=base.metadata_database_url,
         embedding_model_name=base.embedding_model_name,
         extract_workers=extract_workers,

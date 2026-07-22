@@ -2,9 +2,10 @@
 Composition root for the text indexing engine.
 
 Purpose:
-    The ONE place that knows the concrete adapters (FAISS, PostgreSQL, the local
-    embedding model) and wires them, together with the buffers, stage workers,
-    discovery producer, and orchestrator, into a ready-to-run TextIndexingEngine.
+    The ONE place that knows the concrete adapters (pgvector, PostgreSQL, the
+    local embedding model) and wires them, together with the buffers, stage
+    workers, discovery producer, and orchestrator, into a ready-to-run
+    TextIndexingEngine.
 
     This is what point (1) of the refactor is about: apps must NOT connect the
     pipeline components themselves. They pass a WorkerConfig and get back an engine
@@ -51,7 +52,7 @@ def build_text_indexing_engine(
     """
     Build a fully wired TextIndexingEngine from ``config``.
 
-    Constructs the shared SQLite buffers, the stage components (defaulting to the
+    Constructs the shared buffers, the stage components (defaulting to the
     production adapters, overridable for tests), and the stage workers + discovery
     producer + orchestrator. Per-stage worker counts come from ``config``, so the
     orchestrator runs that many real threads per stage.
@@ -88,20 +89,20 @@ def build_text_indexing_engine(
         WorkerOrchestrator,
     )
 
-    # All buffers share one SQLite file so their cross-table foreign keys
-    # (metadata/chunks/vectors/extracted_images/image_analysis -> jobs) are
-    # enforced within a single database.
-    db_path = config.buffers_db_path
-    jobs = JobsBuffer(db_path)
-    metadata_buffer = MetadataBuffer(db_path)
-    chunks_buffer = ChunksBuffer(db_path)
-    vector_buffer = VectorBuffer(db_path)
-    extracted_images = ExtractedImagesQueue(db_path)
-    image_analysis_buffer = ImageAnalysisBuffer(db_path)
+    # All buffers share the same PostgreSQL database as the permanent stores so
+    # their cross-table foreign keys (metadata/chunks/vectors/extracted_images/
+    # image_analysis -> jobs) are enforced within a single database.
+    db_url = config.metadata_database_url
+    jobs = JobsBuffer(db_url)
+    metadata_buffer = MetadataBuffer(db_url)
+    chunks_buffer = ChunksBuffer(db_url)
+    vector_buffer = VectorBuffer(db_url)
+    extracted_images = ExtractedImagesQueue(db_url)
+    image_analysis_buffer = ImageAnalysisBuffer(db_url)
 
     # Each production adapter is imported lazily, only when it is NOT injected, so
     # callers that supply their own (e.g. tests with fakes) don't need the heavy
-    # deps (sentence-transformers / psycopg / faiss) installed at all.
+    # deps (sentence-transformers / psycopg / pgvector) installed at all.
     if extractor is None:
         from omnifile.modules.extractor.domain.extraction_orchestrator import (
             ExtractionOrchestrator,
@@ -131,15 +132,16 @@ def build_text_indexing_engine(
 
         chunk_store = PostgresChunkStore(config.metadata_database_url)
     if vector_store is None:
-        from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
+        from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
 
-        # Probe the embedding dimension once so the FAISS index is created correctly.
+        # Probe the embedding dimension once so the vectors table is created
+        # with the right pgvector column width.
         dimension = len(
             embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector
         )
-        vector_store = FaissStore(
+        vector_store = PgVectorStore(
             dimension=dimension,
-            index_dir=config.faiss_index_dir,
+            database_url=config.metadata_database_url,
             embedding_model=config.embedding_model_name,
         )
 
@@ -194,9 +196,9 @@ def build_text_indexing_engine(
 
 
 def build_housekeeper(
-    config: "SchedulerConfig", db_path: str
+    config: "SchedulerConfig", database_url: str
 ) -> "HousekeepingWorker":
-    """Construct a HousekeepingWorker over the shared buffers at ``db_path``."""
+    """Construct a HousekeepingWorker over the shared buffers at ``database_url``."""
     from omnifile.modules.buffer.infrastructure.buffer import (
         ChunksBuffer,
         JobsBuffer,
@@ -205,10 +207,10 @@ def build_housekeeper(
     )
     from omnifile.modules.text_indexing.application.housekeeping import HousekeepingWorker
 
-    jobs = JobsBuffer(db_path)
-    metadata_buffer = MetadataBuffer(db_path)
-    chunks_buffer = ChunksBuffer(db_path)
-    vector_buffer = VectorBuffer(db_path)
+    jobs = JobsBuffer(database_url)
+    metadata_buffer = MetadataBuffer(database_url)
+    chunks_buffer = ChunksBuffer(database_url)
+    vector_buffer = VectorBuffer(database_url)
     return HousekeepingWorker(
         jobs, metadata_buffer, chunks_buffer, vector_buffer, config
     )

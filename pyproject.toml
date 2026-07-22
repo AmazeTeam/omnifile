@@ -26,8 +26,8 @@ dependencies = [
     "fastapi",
     "uvicorn",
 
-    # vector store
-    "faiss-cpu",   # REVIEW FIX (#3)
+    # vector store (embeddings live in PostgreSQL via the pgvector extension)
+    "pgvector",
     "numpy",       # REVIEW FIX (#3)
 
     # retrieval (sparse/BM25). rank_bm25 is the library LangChain's now-sunset

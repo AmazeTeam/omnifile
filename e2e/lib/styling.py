@@ -65,7 +65,7 @@ STAGES = [
     ("Extraction", "Reading file content"),
     ("Chunking", "Splitting text (runs inside Extraction)"),
     ("Embedding", "Generating vectors"),
-    ("Storage", "Writing PostgreSQL + FAISS"),
+    ("Storage", "Writing to PostgreSQL"),
 ]
 ICONS = {"done": "✅", "running": "⏳", "pending": "⚪", "failed": "❌"}
 

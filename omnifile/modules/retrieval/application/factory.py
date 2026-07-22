@@ -20,7 +20,7 @@ def build_search_service(
     chunk_store: "Optional[ChunkStore]" = None,
     vector_store: "Optional[IVectorStore]" = None,
 ) -> "HybridSearchService":
-    """Wire a HybridSearchService over the existing FAISS and PostgreSQL stores."""
+    """Wire a HybridSearchService over the existing pgvector and PostgreSQL stores."""
     from omnifile.config.retrieval import RetrievalConfig
     from omnifile.modules.retrieval.application.dense_retriever import DenseRetriever
     from omnifile.modules.retrieval.application.search_services import HybridSearchService
@@ -41,14 +41,14 @@ def build_search_service(
 
         chunk_store = PostgresChunkStore(worker_config.metadata_database_url)
     if vector_store is None:
-        from omnifile.modules.storage.infrastructure.vectore_store_repo import FaissStore
+        from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
 
         dimension = len(
             embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector
         )
-        vector_store = FaissStore(
+        vector_store = PgVectorStore(
             dimension=dimension,
-            index_dir=worker_config.faiss_index_dir,
+            database_url=worker_config.metadata_database_url,
             embedding_model=worker_config.embedding_model_name,
         )
 
