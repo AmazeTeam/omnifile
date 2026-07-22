@@ -34,6 +34,7 @@ class ErrorStage(str, Enum):
 
     DISCOVERY = "discovery"
     EXTRACTION = "extraction"
+    IMAGE_ANALYSIS = "image_analysis"
     EMBEDDING = "embedding"
     STORAGE = "storage"
 
@@ -67,6 +68,9 @@ ERR_EXTRACT_CORRUPT = "ERR_EXTRACT_CORRUPT"
 ERR_EXTRACT_LOCKED_FILE = "ERR_EXTRACT_LOCKED_FILE"
 ERR_EXTRACT_EMPTY = "ERR_EXTRACT_EMPTY"
 ERR_EXTRACT_FAILED = "ERR_EXTRACT_FAILED"
+
+ERR_IMAGE_ANALYSIS_UNSUPPORTED = "ERR_IMAGE_ANALYSIS_UNSUPPORTED"
+ERR_IMAGE_ANALYSIS_FAILED = "ERR_IMAGE_ANALYSIS_FAILED"
 
 ERR_EMBED_OOM = "ERR_EMBED_OOM"
 ERR_EMBED_FAILED = "ERR_EMBED_FAILED"
@@ -137,6 +141,23 @@ ERROR_POLICIES: "dict[str, ErrorPolicy]" = {
         retry_after_seconds=60,
         severity=ErrorSeverity.WARN,
         description="Generic extraction failure.",
+    ),
+    # ── Image Analysis (scaffolding; stage not yet wired) ──────────────────
+    ERR_IMAGE_ANALYSIS_UNSUPPORTED: ErrorPolicy(
+        stage=ErrorStage.IMAGE_ANALYSIS,
+        is_retryable=False,
+        max_retries=0,
+        retry_after_seconds=0,
+        severity=ErrorSeverity.WARN,
+        description="Image format/content not supported by any analyzer.",
+    ),
+    ERR_IMAGE_ANALYSIS_FAILED: ErrorPolicy(
+        stage=ErrorStage.IMAGE_ANALYSIS,
+        is_retryable=True,
+        max_retries=3,
+        retry_after_seconds=60,
+        severity=ErrorSeverity.WARN,
+        description="Generic image analysis failure.",
     ),
     # ── Embedding ─────────────────────────────────────────────────────────
     # Out-of-memory is often recoverable once other work drains; back off longer.
