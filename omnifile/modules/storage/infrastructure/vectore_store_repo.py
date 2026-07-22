@@ -210,12 +210,21 @@ class PgVectorStore(IVectorStore):
                     "Remove existing vectors before re-adding."
                 )
 
-            with conn.cursor() as cur:
-                cur.executemany(
-                    "INSERT INTO vectors (vector_id, embedding) VALUES (%s, %s)",
-                    list(zip(id_list, embeddings)),
-                )
-            conn.commit()
+            try:
+                with conn.cursor() as cur:
+                    cur.executemany(
+                        "INSERT INTO vectors (vector_id, embedding) VALUES (%s, %s)",
+                        list(zip(id_list, embeddings)),
+                    )
+                conn.commit()
+            except psycopg.errors.UniqueViolation as exc:
+                # The SELECT above is not atomic with this INSERT, so a
+                # concurrent add() of an overlapping id can still slip past
+                # the check; surface the same documented exception either way.
+                conn.rollback()
+                raise DuplicateVectorError(
+                    f"Duplicate vector ID detected during insert: {exc}"
+                ) from exc
 
         logger.info("Added %d embeddings. Total vectors=%d", len(ids), self.size)
 

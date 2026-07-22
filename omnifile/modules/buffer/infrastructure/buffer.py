@@ -85,11 +85,27 @@ class JobsBuffer(IJobQueue, PostgresBase):
 
     def save(self, record: dict) -> str:
         now = _now()
-        self._execute(
-            """INSERT INTO jobs (job_id, file_path, status, created_at, updated_at)
-               VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-            # REVIEW FIX (#18): default to documented initial state (queued_extract)
-            (record["job_id"], record["file_path"], record.get("status", JobStatus.QUEUED_EXTRACT.value), now, now))
+        with self._conn() as conn:
+            # A conflict on file_path (not job_id) means a stale job from a
+            # previous content version of this same file is still on record --
+            # discovery_producer.seed()'s dedup gives a changed file a NEW
+            # job_id, so file_path's UNIQUE constraint would otherwise make
+            # this INSERT a silent no-op (ON CONFLICT DO NOTHING covers any
+            # conflict), leaving the child buffer tables to insert against a
+            # job_id that was never written -- a ForeignKeyViolation. Clearing
+            # the old row first (cascading its now-superseded buffer rows) lets
+            # the new content version enqueue cleanly.
+            conn.execute(
+                "DELETE FROM jobs WHERE file_path = %s AND job_id != %s",
+                (record["file_path"], record["job_id"]),
+            )
+            conn.execute(
+                """INSERT INTO jobs (job_id, file_path, status, created_at, updated_at)
+                   VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                # REVIEW FIX (#18): default to documented initial state (queued_extract)
+                (record["job_id"], record["file_path"], record.get("status", JobStatus.QUEUED_EXTRACT.value), now, now),
+            )
+            conn.commit()
         return record["job_id"]
 
     def claim_next(self, from_status: str, to_status: str) -> Optional[dict]:

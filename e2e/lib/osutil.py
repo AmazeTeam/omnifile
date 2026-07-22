@@ -25,6 +25,33 @@ def open_path(target: Path) -> tuple[bool, str]:
         return False, f"Could not open {target}: {exc}"
 
 
+def browse_folder(initial_dir: str | None = None) -> str | None:
+    """Open a native OS folder-picker dialog and return the chosen path, or
+    None if cancelled/unavailable. Never raises.
+
+    Uses tkinter, which pops up a real dialog on the machine running this
+    process -- only meaningful when the Streamlit server and the browser are
+    on the same machine, which the app already assumes (folder paths are
+    typed as absolute local paths; see search.py's help text). Falls back to
+    None (rather than raising) when Tk can't initialise at all, e.g. a
+    headless server with no display.
+    """
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            root.attributes("-topmost", True)
+            selected = filedialog.askdirectory(initialdir=initial_dir or None, master=root)
+        finally:
+            root.destroy()
+        return selected or None
+    except Exception:  # noqa: BLE001 - no Tk/display available
+        return None
+
+
 def document_path(components: dict, job_id: str) -> Path | None:
     """Absolute source path for a result, from the metadata store."""
     try:

@@ -43,6 +43,7 @@ _DB_UNSAFE = re.compile(r"[^a-z0-9_]")
 SECONDS_PER_DOC = 0.30  # rough, for the time estimate only
 LONG_RUN_WARNING_MINUTES = 30
 ARTIFACT_ROOT = Path("data/beir")
+RESULTS_ROOT = Path("data/benchmark_results")
 
 # progress_cb(done: int, total: int, docs_per_sec: float)
 ProgressCB = Callable[[int, int, float], None]
@@ -412,3 +413,22 @@ def score_dataset(
         "docs": len(indexed_docs),
         "top_k": top_k,
     }
+
+
+# ── results persistence ────────────────────────────────────────────────────
+
+
+def save_results(results: dict) -> Path:
+    """Persist a Score-tab results dict ({dataset_name: score_dataset(...)}) to
+    disk under RESULTS_ROOT; returns the file path written.
+
+    Separate from the UI's browser download button: this leaves a permanent,
+    timestamped local record so past runs can be compared later without
+    depending on whatever the browser did with a downloaded file.
+    """
+    RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
+    names = "-".join(_UNSAFE.sub("_", name) for name in sorted(results))
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = RESULTS_ROOT / f"{timestamp}_{names}.json"
+    path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    return path
