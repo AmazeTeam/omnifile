@@ -1,41 +1,39 @@
 """
-Image-analysis stage worker.
+Image-analysis stage worker (VLM).
 
 Purpose:
-    Consumer loop that advances an image through image analysis. Images reach
-    this worker from two independent sources:
-      - standalone image files, discovered and queued directly in the Jobs
-        Buffer (queued_analyze_image), the same way document jobs are;
-      - images extracted from inside a document, queued in the
-        ExtractedImagesQueue by the extraction stage (not yet wired -- see
-        docs/indexing/pipeline/6.image_analysis.md).
-    Both sources produce results into the same Image Analysis Buffer, keyed
-    by (job_id, image_index), and follow the same claim/fail pattern as the
-    text-pipeline stage workers.
+    Consumer loop that turns one image into searchable text. It claims an image
+    from one of two sources, runs the VLM once, and -- when the image carries
+    meaningful content -- writes the result (caption + transcription) as chunk
+    rows so it flows through the normal embed/store path like any other text.
 
-Where it fits in the pipeline:
-    standalone: queued_analyze_image -> analyzing_image -> queued_embed
-    embedded:   queued_analyze_image -> analyzing_image -> done
-                (embedded images do not yet drive their parent job's status --
-                that fan-in is deferred; see the design doc)
+Two sources, one worker:
+    - Standalone image files: their own job in the Jobs Buffer
+      (queued_analyze_image). The image *is* the file; its chunks belong to its
+      own job_id (image_index = 0). After analysis it advances to queued_embed
+      (or, if non-indexable, still to queued_embed with no chunks -- the
+      EmbeddingWorker forwards a chunk-less job to storage so its metadata is
+      recorded).
+    - Images extracted from documents: rows in the ExtractedImagesQueue, keyed
+      by the PARENT document's job_id. Their chunks are written under that
+      parent (image_index = the image's index), and the parent is held in
+      ANALYZING_IMAGES until every one of its images is terminal -- the fan-in
+      barrier that keeps a document's text + image chunks stored atomically.
 
-Depends on (existing components -- do not reimplement):
-    - buffer.contracts.buffer.IJobQueue          (JobsBuffer): standalone images
-    - buffer.contracts.buffer.IImageJobQueue      (ExtractedImagesQueue): embedded images
-    - buffer.contracts.buffer.IArtifactBuffer     (ImageAnalysisBuffer)
-    - modules/shared/schemas.py (JobStatus, ImageContext)
-    - image_analysis.application.analysis_service.AnalysisService
+Retry policy:
+    Transient VLM failures are retried inline by the vision client
+    (ImageAnalysisConfig.max_retries). Beyond that:
+    - a standalone image job is marked FAILED and the normal job-level
+      housekeeping retry (error_policies) applies;
+    - an embedded image row is marked FAILED terminally and does NOT get a
+      housekeeping requeue -- re-running it after its parent had already been
+      released would break the atomic-store guarantee. Its parent proceeds
+      without that one image. (Housekeeping still recovers a *stuck*, still
+      non-terminal row, which by definition leaves the parent parked.)
 
 Called by:
     - text_indexing.application.worker_orchestrator.WorkerOrchestrator runs
-      run_once() in a dedicated thread loop, exactly like the text stage
-      workers.
-
-NOT YET WIRED into build_text_indexing_engine: no concrete analyzers exist
-(infrastructure/*.py are empty stubs) and File_Discoverer/DiscoveryProducer do
-not route image files here yet. This worker is ready to use once real
-analyzers land -- see docs/retrieval.md's sibling doc for the text pipeline
-for the wiring pattern to follow.
+      run_once() in a dedicated thread loop, exactly like the text stage workers.
 """
 from __future__ import annotations
 
@@ -44,7 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from omnifile.modules.shared import error_policies as codes
-from omnifile.modules.shared.schemas import ImageContext, JobStatus
+from omnifile.modules.shared.schemas import ImageAnalysis, JobStatus
 
 if TYPE_CHECKING:
     from omnifile.config.worker import WorkerConfig
@@ -53,21 +51,27 @@ if TYPE_CHECKING:
         IImageJobQueue,
         IJobQueue,
     )
-    from omnifile.modules.image_analysis.application.analysis_service import AnalysisService
+    from omnifile.modules.chunker.contracts.chunker import IChunker
+    from omnifile.modules.image_analysis.contracts.vision_client import IVisionClient
 
 logger = logging.getLogger(__name__)
 
+# image_index used for a standalone image (the image is its own file, so it is
+# "image 0" of itself); embedded images carry their real index within the doc.
+_STANDALONE_IMAGE_INDEX = 0
 
-class ImageAnalysisWorker:
+
+class ImageWorker:
     """
     Responsibility:
-        Advance one image (standalone job or extracted image) through
-        analysis and record its ImageAnalysisResult.
+        Advance one image (standalone job or extracted-image row) through VLM
+        analysis, writing its caption + transcription as chunk rows.
 
     Collaborators:
-        JobsBuffer (IJobQueue, standalone images); ExtractedImagesQueue
-        (IImageJobQueue, embedded images); ImageAnalysisBuffer
-        (IArtifactBuffer); AnalysisService.
+        JobsBuffer (IJobQueue, standalone jobs); ExtractedImagesQueue
+        (IImageJobQueue, embedded images + barrier release); ChunksBuffer
+        (IArtifactBuffer); IVisionClient (the VLM); IChunker; MetadataBuffer
+        (standalone enrichment).
 
     Expected lifecycle:
         Long-lived; created by the factory and polled in a thread loop by the
@@ -78,24 +82,24 @@ class ImageAnalysisWorker:
         self,
         jobs: "IJobQueue",
         extracted_images: "IImageJobQueue",
-        image_analysis_buffer: "IArtifactBuffer",
-        analysis_service: "AnalysisService",
+        chunks_buffer: "IArtifactBuffer",
+        metadata_buffer: "IArtifactBuffer",
+        vision_client: "IVisionClient",
+        chunker: "IChunker",
         config: "WorkerConfig",
     ) -> None:
         self._jobs = jobs
         self._extracted_images = extracted_images
-        self._image_analysis_buffer = image_analysis_buffer
-        self._analysis_service = analysis_service
+        self._chunks_buffer = chunks_buffer
+        self._metadata_buffer = metadata_buffer
+        self._vision = vision_client
+        self._chunker = chunker
         self._config = config
 
     def run_once(self) -> bool:
-        """
-        Process exactly one queued image, if one is available: standalone jobs
-        are checked first, then extracted images.
-
-        Returns True if an image was claimed and handled (success or recorded
-        failure); False if both sources were empty.
-        """
+        """Process one image if available: standalone jobs first, then extracted
+        images. Returns True if one was claimed and handled (success or recorded
+        failure); False if both sources were empty."""
         job = self._jobs.claim_next(
             JobStatus.QUEUED_ANALYZE_IMAGE.value, JobStatus.ANALYZING_IMAGE.value
         )
@@ -106,26 +110,18 @@ class ImageAnalysisWorker:
             JobStatus.QUEUED_ANALYZE_IMAGE.value, JobStatus.ANALYZING_IMAGE.value
         )
         if image_row is not None:
-            return self._process_extracted(image_row)
+            return self._process_embedded(image_row)
 
         return False
 
+    # ── standalone image files ────────────────────────────────────────────
     def _process_standalone(self, job: dict) -> bool:
         job_id = job["job_id"]
-        context = ImageContext(image_path=Path(job["file_path"]))
-
+        path = Path(job["file_path"])
         try:
-            result = self._analysis_service.analyze(context)
-            self._image_analysis_buffer.save(
-                {"job_id": job_id, "image_index": 0, **_project(result)}
-            )
-            self._jobs.update_status(
-                job_id, JobStatus.QUEUED_EMBED.value, error_code=None, error_msg=None
-            )
-            logger.info("Analyzed standalone image %s", context.image_path.name)
-            return True
-        except Exception as exc:  # noqa: BLE001 - record & continue the pipeline
-            logger.exception("Image analysis failed for %s", context.image_path)
+            analysis = self._vision.analyze(path)
+        except Exception as exc:  # noqa: BLE001 - record & let housekeeping retry
+            logger.exception("Image analysis failed for %s", path)
             self._jobs.update_status(
                 job_id,
                 JobStatus.FAILED.value,
@@ -134,65 +130,105 @@ class ImageAnalysisWorker:
             )
             return True
 
-    def _process_extracted(self, image_row: dict) -> bool:
-        image_id = image_row["image_id"]
-        job_id = image_row["job_id"]
-
-        # Traceability back to the source document: look the parent job's
-        # own file_path up in the Jobs Buffer, since the extracted_images row
-        # only carries the parent job_id, not its path.
-        parent_rows = self._jobs.get_by_job_id(job_id)
-        parent_path = Path(parent_rows[0]["file_path"]) if parent_rows else None
-
-        bbox = None
-        if image_row.get("bbox_x0") is not None:
-            bbox = (
-                image_row["bbox_x0"], image_row["bbox_y0"],
-                image_row["bbox_x1"], image_row["bbox_y1"],
-            )
-        context = ImageContext(
-            image_path=Path(image_row["image_path"]),
-            parent_document=parent_path,
-            page_number=image_row.get("page_number"),
-            image_index=image_row.get("image_index"),
-            bounding_box=bbox,
+        n = self._write_chunks_if_indexable(
+            job_id, _STANDALONE_IMAGE_INDEX, page_number=None, analysis=analysis
         )
+        # Enrich the file's own metadata with what the VLM saw.
+        if analysis.caption:
+            self._metadata_buffer.update_fields(
+                job_id, title=path.stem, summary=analysis.caption[:500]
+            )
+        # Always advance to embedding: indexable -> embed its chunks;
+        # non-indexable -> no chunks, EmbeddingWorker forwards it to storage so
+        # the file's metadata is still recorded.
+        self._jobs.update_status(
+            job_id, JobStatus.QUEUED_EMBED.value, error_code=None, error_msg=None
+        )
+        logger.info(
+            "Analyzed standalone image %s (indexable=%s, %d chunk(s))",
+            path.name, analysis.indexable, n,
+        )
+        return True
+
+    # ── images extracted from documents ───────────────────────────────────
+    def _process_embedded(self, image_row: dict) -> bool:
+        image_id = image_row["image_id"]
+        parent_job_id = image_row["job_id"]
+        image_index = image_row.get("image_index") or 0
+        page_number = image_row.get("page_number")
+        path = Path(image_row["image_path"])
 
         try:
-            result = self._analysis_service.analyze(context)
-            self._image_analysis_buffer.save(
-                {
-                    "job_id": job_id,
-                    "image_index": image_row.get("image_index") or 0,
-                    **_project(result),
-                }
-            )
-            self._extracted_images.update_status(
-                image_id, JobStatus.DONE.value, error_code=None, error_msg=None
-            )
-            logger.info("Analyzed extracted image %s (job %s)", image_id, job_id)
-            return True
+            analysis = self._vision.analyze(path)
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Image analysis failed for extracted image %s", image_id)
+            logger.exception("Image analysis failed for embedded image %s", image_id)
+            # Terminal failure: do NOT leave it for a housekeeping requeue (see
+            # module docstring). Mark done→failed, then let the parent proceed.
             self._extracted_images.update_status(
                 image_id,
                 JobStatus.FAILED.value,
                 error_code=codes.ERR_IMAGE_ANALYSIS_FAILED,
                 error_msg=str(exc)[:1000],
             )
+            self._release_parent(parent_job_id)
             return True
 
+        n = self._write_chunks_if_indexable(
+            parent_job_id, image_index, page_number, analysis
+        )
+        self._extracted_images.update_status(
+            image_id, JobStatus.DONE.value, error_code=None, error_msg=None
+        )
+        self._release_parent(parent_job_id)
+        logger.info(
+            "Analyzed image %d of job %s (indexable=%s, %d chunk(s))",
+            image_index, parent_job_id, analysis.indexable, n,
+        )
+        return True
 
-def _project(result) -> dict:
-    """Flatten an ImageAnalysisResult onto the image_analysis_buffer columns."""
-    return {
-        "image_path": str(result.context.image_path),
-        "parent_document": str(result.context.parent_document) if result.context.parent_document else None,
-        "page_number": result.context.page_number,
-        "bounding_box": result.context.bounding_box,
-        "image_type": result.image_type.value if result.image_type else None,
-        "caption": result.caption,
-        "ocr_text": result.ocr_text,
-        "detected_objects": result.detected_objects,
-        "scene": result.scene,
-    }
+    def _release_parent(self, parent_job_id: str) -> None:
+        """Fan-in: release the parent document from the barrier once all its
+        images are terminal. Idempotent and race-safe (see
+        JobsBuffer.release_parent_if_ready)."""
+        if self._jobs.release_parent_if_ready(parent_job_id):
+            logger.info("All images done for job %s; released to embedding.", parent_job_id)
+
+    # ── shared ────────────────────────────────────────────────────────────
+    def _write_chunks_if_indexable(
+        self,
+        job_id: str,
+        image_index: int,
+        page_number: int | None,
+        analysis: ImageAnalysis,
+    ) -> int:
+        """Chunk the VLM's caption + transcription and write the chunks under
+        (job_id, image_index). Returns the number of chunks written (0 when the
+        image is non-indexable or produced no usable text)."""
+        if not analysis.indexable:
+            return 0
+        text = analysis.searchable_text()
+        if not text:
+            return 0
+
+        section = f"image {image_index}"
+        if page_number is not None:
+            section += f", page {page_number}"
+
+        chunks = self._chunker.chunk(text, job_id)
+        rows = [
+            {
+                "job_id": job_id,
+                "image_index": image_index,
+                "chunk_index": chunk.chunk_index,
+                "source_kind": "image",
+                "text": chunk.text,
+                "start_offset": chunk.start_offset,
+                "end_offset": chunk.end_offset,
+                "page_number": page_number,
+                "section_title": section,
+            }
+            for chunk in chunks
+        ]
+        if rows:
+            self._chunks_buffer.save_many(rows)
+        return len(rows)

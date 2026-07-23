@@ -105,6 +105,16 @@ def cleanup_jobs(metadata_db: PostgresMetadataDB):
             pass
 
 
+class _NoVisionClient:
+    """Vision client stub: this module's fixtures build no images, so analyze()
+    is never reached; it exists only to keep the engine build off the network."""
+
+    def analyze(self, image_path):
+        from omnifile.modules.shared.schemas import ImageAnalysis
+
+        return ImageAnalysis(caption="", text="", indexable=False)
+
+
 def _make_sample_files(folder: Path) -> None:
     (folder / "readme.txt").write_text(
         "OmniFile turns unstructured files into searchable knowledge. It ingests "
@@ -158,6 +168,9 @@ def _build_pipeline(tmp_path: Path, embedder: LocalEmbeddingService, metadata_db
         metadata_db=metadata_db,
         chunk_store=chunk_store,
         vector_store=vector_store,
+        # These sample files carry no embedded images, so the vision client is
+        # never called; inject a stub so the test needs no VLM/openai/network.
+        vision_client=_NoVisionClient(),
     )
 
     # Independent buffer handles over the SAME PostgreSQL database, for
@@ -270,7 +283,7 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
     )
     for job_id in job_ids:
         owned = p["chunk_store"].get_vector_ids_by_job(job_id)
-        assert owned == [chunk_vector_id(job_id, i) for i in range(len(owned))]
+        assert owned == [chunk_vector_id(job_id, -1, i) for i in range(len(owned))]
 
     # The vectors table has no FK to chunks (IVectorStore is decoupled from
     # ChunkStore), so this test's rows must be removed explicitly.

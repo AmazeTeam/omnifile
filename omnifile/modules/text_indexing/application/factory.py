@@ -14,8 +14,8 @@ Purpose:
 
 Injection:
     Every concrete collaborator can be overridden (embedder, metadata_db,
-    vector_store, extractor, chunker) so tests can supply fakes or a test database
-    without re-implementing the wiring.
+    vector_store, extractor, chunker, vision_client) so tests can supply fakes or
+    a test database without re-implementing the wiring.
 
 Depends on: the concrete module adapters + config/worker.py + config/scheduler.py.
 Called by: apps/worker/main.py and apps/scheduler/main.py (thin entry points).
@@ -25,6 +25,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
+    from omnifile.config.image_analysis import ImageAnalysisConfig
     from omnifile.config.scheduler import SchedulerConfig
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.chunker.contracts.chunker import IChunker
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     from omnifile.modules.extractor.domain.extraction_orchestrator import (
         ExtractionOrchestrator,
     )
+    from omnifile.modules.image_analysis.contracts.vision_client import IVisionClient
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.storage.contracts.vector_store import IVectorStore
@@ -48,6 +50,8 @@ def build_text_indexing_engine(
     vector_store: "Optional[IVectorStore]" = None,
     extractor: "Optional[ExtractionOrchestrator]" = None,
     chunker: "Optional[IChunker]" = None,
+    vision_client: "Optional[IVisionClient]" = None,
+    image_config: "Optional[ImageAnalysisConfig]" = None,
 ) -> "TextIndexingEngine":
     """
     Build a fully wired TextIndexingEngine from ``config``.
@@ -60,22 +64,12 @@ def build_text_indexing_engine(
     from omnifile.modules.buffer.infrastructure.buffer import (
         ChunksBuffer,
         ExtractedImagesQueue,
-        ImageAnalysisBuffer,
         JobsBuffer,
         MetadataBuffer,
         VectorBuffer,
     )
     from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
-    from omnifile.modules.image_analysis.application.analysis_pipeline import (
-        AnalysisPipeline,
-    )
-    from omnifile.modules.image_analysis.application.analysis_service import (
-        AnalysisService,
-    )
-    from omnifile.modules.image_analysis.application.image_worker import (
-        ImageAnalysisWorker,
-    )
-    from omnifile.modules.image_analysis.domain.image_classifier import ImageClassifier
+    from omnifile.modules.image_analysis.application.image_worker import ImageWorker
     from omnifile.modules.text_indexing.application.discovery_producer import (
         DiscoveryProducer,
     )
@@ -90,19 +84,23 @@ def build_text_indexing_engine(
     )
 
     # All buffers share the same PostgreSQL database as the permanent stores so
-    # their cross-table foreign keys (metadata/chunks/vectors/extracted_images/
-    # image_analysis -> jobs) are enforced within a single database.
+    # their cross-table foreign keys (metadata/chunks/vectors/extracted_images
+    # -> jobs) are enforced within a single database.
     db_url = config.metadata_database_url
     jobs = JobsBuffer(db_url)
     metadata_buffer = MetadataBuffer(db_url)
     chunks_buffer = ChunksBuffer(db_url)
     vector_buffer = VectorBuffer(db_url)
     extracted_images = ExtractedImagesQueue(db_url)
-    image_analysis_buffer = ImageAnalysisBuffer(db_url)
+
+    if image_config is None:
+        from omnifile.config.image_analysis import ImageAnalysisConfig
+
+        image_config = ImageAnalysisConfig()
 
     # Each production adapter is imported lazily, only when it is NOT injected, so
     # callers that supply their own (e.g. tests with fakes) don't need the heavy
-    # deps (sentence-transformers / psycopg / pgvector) installed at all.
+    # deps (sentence-transformers / psycopg / pgvector / openai) installed at all.
     if extractor is None:
         from omnifile.modules.extractor.domain.extraction_orchestrator import (
             ExtractionOrchestrator,
@@ -145,30 +143,33 @@ def build_text_indexing_engine(
             embedding_model=config.embedding_model_name,
         )
 
+    if vision_client is None:
+        from omnifile.modules.image_analysis.infrastructure.openai_vlm import (
+            OpenAICompatibleVisionClient,
+        )
+
+        vision_client = OpenAICompatibleVisionClient(image_config)
+
     producer = DiscoveryProducer(
         File_Discoverer(), jobs, metadata_buffer, metadata_db, config
-    )
-
-    # No concrete analyzers/preprocessor exist yet -- the pipeline constructs
-    # cleanly and the worker runs, but every image will currently fail with
-    # ERR_IMAGE_ANALYSIS_FAILED until infrastructure/*.py is implemented.
-    image_analysis_service = AnalysisService(
-        AnalysisPipeline(classifier=ImageClassifier())
     )
 
     stages = [
         (
             ExtractionWorker(
-                jobs, chunks_buffer, metadata_buffer, extractor, chunker, config
+                jobs, chunks_buffer, metadata_buffer, extracted_images,
+                extractor, chunker, config, image_config.scratch_dir,
             ),
             config.extract_workers,
         ),
         (
-            ImageAnalysisWorker(
+            ImageWorker(
                 jobs,
                 extracted_images,
-                image_analysis_buffer,
-                image_analysis_service,
+                chunks_buffer,
+                metadata_buffer,
+                vision_client,
+                chunker,
                 config,
             ),
             config.image_analysis_workers,
@@ -196,11 +197,14 @@ def build_text_indexing_engine(
 
 
 def build_housekeeper(
-    config: "SchedulerConfig", database_url: str
+    config: "SchedulerConfig",
+    database_url: str,
+    image_scratch_dir: str = "data/images",
 ) -> "HousekeepingWorker":
     """Construct a HousekeepingWorker over the shared buffers at ``database_url``."""
     from omnifile.modules.buffer.infrastructure.buffer import (
         ChunksBuffer,
+        ExtractedImagesQueue,
         JobsBuffer,
         MetadataBuffer,
         VectorBuffer,
@@ -211,6 +215,8 @@ def build_housekeeper(
     metadata_buffer = MetadataBuffer(database_url)
     chunks_buffer = ChunksBuffer(database_url)
     vector_buffer = VectorBuffer(database_url)
+    extracted_images = ExtractedImagesQueue(database_url)
     return HousekeepingWorker(
-        jobs, metadata_buffer, chunks_buffer, vector_buffer, config
+        jobs, metadata_buffer, chunks_buffer, vector_buffer, config,
+        extracted_images=extracted_images, image_scratch_dir=image_scratch_dir,
     )

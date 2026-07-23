@@ -26,7 +26,9 @@ Called by:
 from __future__ import annotations
 
 import logging
+import shutil
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from omnifile.modules.shared.error_policies import ErrorStage, resolve_policy
@@ -34,14 +36,21 @@ from omnifile.modules.shared.schemas import JobStatus
 
 if TYPE_CHECKING:
     from omnifile.config.scheduler import SchedulerConfig
-    from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
+    from omnifile.modules.buffer.contracts.buffer import (
+        ExtractedImagesQueue,
+        IArtifactBuffer,
+        IJobQueue,
+    )
 
 logger = logging.getLogger(__name__)
 
 # Which '*-ing' status maps to which 'queued_*' status when a job is recovered,
-# and which config timeout governs it.
+# and which config timeout governs it. ANALYZING_IMAGE here is a *standalone*
+# image job; the parent-document barrier state ANALYZING_IMAGES is handled
+# separately (it is released, not re-queued -- see _release_ready_parents).
 _STUCK_TRANSITIONS = {
     JobStatus.EXTRACTING: (JobStatus.QUEUED_EXTRACT, "extract_timeout_s"),
+    JobStatus.ANALYZING_IMAGE: (JobStatus.QUEUED_ANALYZE_IMAGE, "image_analysis_timeout_s"),
     JobStatus.EMBEDDING: (JobStatus.QUEUED_EMBED, "embed_timeout_s"),
     JobStatus.STORING: (JobStatus.QUEUED_STORE, "store_timeout_s"),
 }
@@ -49,6 +58,7 @@ _STUCK_TRANSITIONS = {
 # Which 'queued_*' status a failed job returns to, keyed by the error's stage.
 _STAGE_REQUEUE = {
     ErrorStage.EXTRACTION: JobStatus.QUEUED_EXTRACT,
+    ErrorStage.IMAGE_ANALYSIS: JobStatus.QUEUED_ANALYZE_IMAGE,
     ErrorStage.EMBEDDING: JobStatus.QUEUED_EMBED,
     ErrorStage.STORAGE: JobStatus.QUEUED_STORE,
     ErrorStage.DISCOVERY: JobStatus.QUEUED_EXTRACT,
@@ -103,10 +113,13 @@ class HousekeepingWorker:
         chunks_buffer: "IArtifactBuffer",
         vector_buffer: "IArtifactBuffer",
         config: "SchedulerConfig",
+        extracted_images: "ExtractedImagesQueue | None" = None,
+        image_scratch_dir: str = "data/images",
     ) -> None:
         """
         Purpose: inject collaborators (no work here).
-        Inputs: jobs, the three artifact buffers, config.
+        Inputs: jobs, the three artifact buffers, config, and (for the image
+            pipeline) the extracted-images queue + the scratch dir images live in.
         Outputs: None.
         Called by: apps/scheduler/main.py.
         """
@@ -115,15 +128,20 @@ class HousekeepingWorker:
         self._chunks_buffer = chunks_buffer
         self._vector_buffer = vector_buffer
         self._config = config
+        self._extracted_images = extracted_images
+        self._image_scratch_dir = Path(image_scratch_dir)
 
     def sweep(self) -> None:
         """
         Run one full maintenance pass: clean up finished jobs, recover stuck
-        jobs, and retry/kill failed jobs per their error policy. Never touches a
-        job that is legitimately mid-flight (within its stage timeout).
+        jobs/images, release documents whose images have all finished, and
+        retry/kill failed jobs per their error policy. Never touches a job that
+        is legitimately mid-flight (within its stage timeout).
         """
         self._cleanup_done()
         self._recover_stuck()
+        self._recover_stuck_images()
+        self._release_ready_parents()
         self._handle_failed()
 
     # 1. CLEANUP -----------------------------------------------------------
@@ -143,8 +161,19 @@ class HousekeepingWorker:
             self._metadata_buffer.delete_by_job_id(job_id)
             self._chunks_buffer.delete_by_job_id(job_id)
             self._vector_buffer.delete_by_job_id(job_id)
+            # extracted_images rows cascade-delete with the jobs row, but the
+            # scratch image files on disk do not -- remove them explicitly.
+            if self._extracted_images is not None:
+                self._extracted_images.delete_by_job_id(job_id)
+            self._purge_scratch_images(job_id)
             self._jobs.delete_by_job_id(job_id)
             logger.info("Housekeeping: pruned done job %s", job_id)
+
+    def _purge_scratch_images(self, job_id: str) -> None:
+        """Delete a job's scratch image directory (best-effort)."""
+        job_dir = self._image_scratch_dir / job_id
+        if job_dir.exists():
+            shutil.rmtree(job_dir, ignore_errors=True)
 
     # 2. STUCK -------------------------------------------------------------
     def _recover_stuck(self) -> None:
@@ -198,3 +227,39 @@ class HousekeepingWorker:
                 retry_count + 1,
                 policy.retry_after_seconds,
             )
+
+    # 4. STUCK EMBEDDED IMAGES ---------------------------------------------
+    def _recover_stuck_images(self) -> None:
+        """Reset extracted-image rows stuck mid-analysis past the timeout.
+
+        Only *stuck* (still non-terminal) rows are recovered; a row that is
+        still non-terminal means its parent is still parked at the barrier, so
+        re-queuing it is safe. Terminally FAILED image rows are intentionally
+        left alone -- re-running one after its parent moved on would violate the
+        atomic-store guarantee (see image_worker docstring).
+        """
+        if self._extracted_images is None:
+            return
+        timeout = self._config.image_analysis_timeout_s
+        for row in self._extracted_images.list_by_status(JobStatus.ANALYZING_IMAGE.value):
+            if _age_seconds(row.get("updated_at")) < timeout:
+                continue
+            self._extracted_images.update_status(
+                row["image_id"], JobStatus.QUEUED_ANALYZE_IMAGE.value
+            )
+            logger.warning(
+                "Housekeeping: recovered stuck image %s (job %s)",
+                row["image_id"], row["job_id"],
+            )
+
+    # 5. BARRIER RELEASE BACKSTOP ------------------------------------------
+    def _release_ready_parents(self) -> None:
+        """Release any document parked in 'analyzing_images' whose images are all
+        terminal. The finishing image worker normally does this; this is the
+        backstop for a release missed to a crash between the last image
+        finishing and the release call."""
+        for job in self._jobs.list_by_status(JobStatus.ANALYZING_IMAGES.value):
+            if self._jobs.release_parent_if_ready(job["job_id"]):
+                logger.info(
+                    "Housekeeping: released job %s from image barrier.", job["job_id"]
+                )

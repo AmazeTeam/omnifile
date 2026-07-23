@@ -34,6 +34,7 @@ def test_discover_path_recursively_returns_supported_files(sample_tree: dict[str
     assert {item.path for item in results} == {
         sample_tree["pdf"].resolve(),
         sample_tree["txt"].resolve(),
+        sample_tree["png"].resolve(),  # images are indexed (standalone image jobs)
         sample_tree["hidden_file"].resolve(),
         sample_tree["sub_pdf"].resolve(),
         sample_tree["custom_ignored_pdf"].resolve(),
@@ -48,6 +49,7 @@ def test_discover_path_non_recursive_skips_subdirectories(sample_tree: dict[str,
     assert {item.path for item in results} == {
         sample_tree["pdf"].resolve(),
         sample_tree["txt"].resolve(),
+        sample_tree["png"].resolve(),  # images are indexed (standalone image jobs)
         sample_tree["hidden_file"].resolve(),
     }
 
