@@ -40,6 +40,7 @@ def render(components: dict) -> None:
             "indexed": "✅" if r["indexed"] else "—",
             # Keep object columns single-typed (all str) or Arrow/st.dataframe errors.
             "indexed_docs": str(r["n_docs"]) if r["n_docs"] else "—",
+            "embedding_model": r["embedding_model"] or "—",
             "indexed_at": r["indexed_at"] or "—",
             "note": r["note"],
         } for r in rows]),
@@ -128,7 +129,13 @@ def render(components: dict) -> None:
         if results:
             st.divider()
             for name, res in results.items():
-                st.markdown(f"**{name}** — {res['queries']} queries, {res['docs']} docs")
+                st.markdown(
+                    f"**{name}** — {res['queries']} queries, {res['docs']} docs · "
+                    f"model `{res.get('embedding_model', 'unknown')}`"
+                    + (f" (dim {res['dimension']})" if res.get("dimension") else "")
+                )
+                if res.get("indexed_at"):
+                    st.caption(f"Indexed at {res['indexed_at']}")
                 df = pd.DataFrame({
                     strat: {
                         f"nDCG@{res['top_k']}": r["ndcg"], "Recall": r["recall"],
@@ -140,6 +147,9 @@ def render(components: dict) -> None:
 
             if len(results) > 1:
                 st.markdown("**Mean nDCG@10 across datasets**")
+                models_used = sorted({r.get("embedding_model", "unknown") for r in results.values()})
+                if len(models_used) > 1:
+                    st.caption(f"⚠️ Mixing results from different models: {', '.join(models_used)}")
                 means = {s: sum(r["reports"][s]["ndcg"] for r in results.values()) / len(results)
                          for s in ("dense", "sparse", "hybrid")}
                 st.dataframe(pd.DataFrame(means, index=["mean nDCG@10"]).T.style.format("{:.4f}"),

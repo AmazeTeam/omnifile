@@ -294,6 +294,13 @@ def index_dataset(
         store_workers=store_workers,
     )
 
+    # The manifest must record which model actually produced these vectors,
+    # not WorkerConfig's default -- `embedder` is caller-supplied and may be a
+    # different model than the product default, which is the whole point of
+    # comparing runs across models.
+    embedding_model_name = getattr(embedder, "model_name", None) or config.embedding_model_name
+    dimension = len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
+
     # Reset only THIS dataset's own database. (force re-index or fresh index.)
     # chunks FKs to metadata, so drop in that order; vectors has no FK (see
     # shared/postgres_init.py) but is dropped too for a true fresh start.
@@ -353,7 +360,8 @@ def index_dataset(
     manifest = {
         "dataset": dataset,
         "split": split,
-        "embedding_model": config.embedding_model_name,
+        "embedding_model": embedding_model_name,
+        "dimension": dimension,
         "db_name": dataset_db_name(dataset),
         "n_docs": indexed,
         "docs_per_sec": indexed / elapsed if elapsed else 0.0,
@@ -412,6 +420,13 @@ def score_dataset(
         "queries": len(judged),
         "docs": len(indexed_docs),
         "top_k": top_k,
+        # Carried through from the manifest (not re-derived from `embedder`)
+        # since the manifest is what actually dictates the stored vector
+        # space -- this is the model/dimension the scores below are for,
+        # which is what you need on hand to compare across runs later.
+        "embedding_model": manifest["embedding_model"],
+        "dimension": manifest.get("dimension"),
+        "indexed_at": manifest.get("indexed_at"),
     }
 
 
@@ -423,12 +438,20 @@ def save_results(results: dict) -> Path:
     disk under RESULTS_ROOT; returns the file path written.
 
     Separate from the UI's browser download button: this leaves a permanent,
-    timestamped local record so past runs can be compared later without
-    depending on whatever the browser did with a downloaded file.
+    timestamped local record so past runs -- across different embedding
+    models -- can be compared later without depending on whatever the browser
+    did with a downloaded file. Each dataset's report already carries its own
+    ``embedding_model``/``dimension``/``indexed_at`` (see score_dataset), so
+    the saved JSON is self-describing even if the file is moved or renamed;
+    the model name is also folded into the filename for a quick eyeball scan
+    of a results/ directory.
     """
     RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
     names = "-".join(_UNSAFE.sub("_", name) for name in sorted(results))
+    models = sorted({_UNSAFE.sub("_", r.get("embedding_model") or "unknown") for r in results.values()})
+    model_tag = "+".join(models)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    path = RESULTS_ROOT / f"{timestamp}_{names}.json"
-    path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    path = RESULTS_ROOT / f"{timestamp}_{names}_{model_tag}.json"
+    payload = {"saved_at": datetime.now(timezone.utc).isoformat(), "results": results}
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return path
