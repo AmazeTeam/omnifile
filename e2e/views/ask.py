@@ -6,6 +6,7 @@ passages that fed it (transparency), plus token usage and a small history.
 from __future__ import annotations
 
 import html
+from pathlib import Path
 
 import streamlit as st
 
@@ -14,7 +15,7 @@ from omnifile.modules.shared.schemas import Query, SearchStrategy
 from e2e.lib import components as C
 from e2e.lib import runstate
 from e2e.lib.osutil import document_path, open_path
-from e2e.lib.styling import mode_pill
+from e2e.lib.styling import kind_badge, mode_pill
 
 
 def _render_sources(components: dict, citations: list) -> None:
@@ -24,24 +25,35 @@ def _render_sources(components: dict, citations: list) -> None:
     st.markdown("**Sources**")
     for cite in citations:
         loc = []
+        if cite.source_kind == "image":
+            loc.append(f"image #{cite.image_index}")
         if cite.page_number is not None:
             loc.append(f"p.{cite.page_number}")
-        if cite.section_title:
+        if cite.section_title and cite.source_kind != "image":
             loc.append(cite.section_title)
         suffix = f" · {' · '.join(loc)}" if loc else ""
+        badge = "🖼 " if cite.source_kind == "image" else ""
         st.markdown(
-            f'<div class="of-cite">[{cite.marker}] {html.escape(cite.path or cite.job_id)}{suffix}</div>',
+            f'<div class="of-cite">[{cite.marker}] {badge}'
+            f'{html.escape(cite.path or cite.job_id)}{suffix}</div>',
             unsafe_allow_html=True,
         )
 
 
-def _render_passages(results: list) -> None:
+def _render_passages(components: dict, results: list) -> None:
     with st.expander(f"🔎 Retrieved passages ({len(results)}) — what the answer is based on"):
         for r in results:
             st.markdown(
-                f'<div class="of-card">{mode_pill(r.sources)}'
+                f'<div class="of-card">{mode_pill(r.sources)}{kind_badge(r.source_kind)}'
                 f'<span style="color:#6b7a90;font-size:.82rem">[{r.rank}] score {r.score:.4f}</span>'
                 f'</div>', unsafe_allow_html=True)
+            if r.source_kind == "image":
+                thumb = C.thumbnail_path(components, r.job_id, r.image_index)
+                if thumb and Path(thumb).exists():
+                    cols = st.columns([1, 2])
+                    cols[0].image(thumb, use_container_width=True)
+                    cols[1].write(r.text)
+                    continue
             st.write(r.text)
 
 
@@ -93,7 +105,7 @@ def render(components: dict) -> None:
         if answer.prompt_tokens is not None:
             st.caption(f"Tokens — prompt {answer.prompt_tokens}, "
                        f"completion {answer.completion_tokens} · finish: {answer.finish_reason}")
-        _render_passages(results)
+        _render_passages(components, results)
 
         # Prepend to the in-session history.
         history = st.session_state.setdefault("ask_history", [])

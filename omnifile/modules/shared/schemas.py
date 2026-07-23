@@ -146,7 +146,13 @@ class RetrievalCandidate:
 
 @dataclass
 class SearchResult:
-    """A fused, text-resolved hit returned by the search service."""
+    """A fused, text-resolved hit returned by the search service.
+
+    ``source_kind`` / ``image_index`` tell a caller whether the hit is document
+    text (source_kind == "text", image_index == -1) or text derived from an
+    image (source_kind == "image", image_index >= 0) -- so the UI/agent can show
+    "this result is image 2 on page 5" rather than just a text snippet.
+    """
 
     vector_id: int
     job_id: str
@@ -159,6 +165,8 @@ class SearchResult:
     end_offset: int | None = None
     page_number: int | None = None
     section_title: str | None = None
+    source_kind: str = "text"
+    image_index: int = -1
 
 
 # ── Generation ────────────────────────────────────────────────────────────
@@ -229,6 +237,8 @@ class Citation:
     path: str | None = None
     page_number: int | None = None
     section_title: str | None = None
+    source_kind: str = "text"
+    image_index: int = -1
 
 
 @dataclass
