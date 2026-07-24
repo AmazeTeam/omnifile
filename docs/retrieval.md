@@ -26,7 +26,7 @@ The permanent `chunks` table closes that gap. It is the only route from a vector
 
 | Store | Holds | Grain |
 |---|---|---|
-| FAISS (`FaissStore`) | vectors, keyed by `vector_id` | one row per chunk |
+| PostgreSQL `vectors` (`PgVectorStore`, pgvector) | vectors, keyed by `vector_id` | one row per chunk |
 | PostgreSQL `chunks` (`ChunkStore`) | chunk text + location | one row per chunk |
 | PostgreSQL `metadata` (`MetadataDB`) | file-level metadata | one row per **file** |
 
@@ -39,18 +39,30 @@ DDL lives in [`shared/postgres_init.py`](../omnifile/modules/shared/postgres_ini
 
 ```sql
 CREATE TABLE IF NOT EXISTS chunks (
-    vector_id     BIGINT PRIMARY KEY,          -- the FAISS id
+    vector_id     BIGINT PRIMARY KEY,          -- the vector's id in the `vectors` (pgvector) table
     job_id        TEXT NOT NULL REFERENCES metadata(job_id) ON DELETE CASCADE,
+    image_index   INTEGER NOT NULL DEFAULT -1,  -- -1 = document text; >= 0 = the m-th image's text
     chunk_index   INTEGER NOT NULL,
+    source_kind   TEXT NOT NULL DEFAULT 'text', -- 'text' | 'image'
     text          TEXT NOT NULL,
     page_number   INTEGER,
     section_title TEXT,
     start_offset  INTEGER,
     end_offset    INTEGER,
     created_at    TIMESTAMPTZ NOT NULL,
-    UNIQUE (job_id, chunk_index)
+    UNIQUE (job_id, image_index, chunk_index)
 );
 ```
+
+`image_index` / `source_kind` distinguish a document's own text from text derived from one of its
+images (via the VLM) — see [`docs/image_indexing.md`](image_indexing.md). A chunk is keyed by
+`(job_id, image_index, chunk_index)`, not just `(job_id, chunk_index)`, so a document's text and
+its images' text can coexist under one job without their indices colliding.
+
+> This document otherwise still describes the vector store as FAISS in places; the storage layer
+> has since moved to PostgreSQL + pgvector (`PgVectorStore`, table `vectors`). Only the chunk-schema
+> section above has been brought current — the rest of this file is a known, separate documentation
+> gap, not addressed here.
 
 ### The `ChunkStore` port
 
