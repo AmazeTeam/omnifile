@@ -209,7 +209,19 @@ def render(components: dict) -> None:
                     f'vector_id {row["vector_id"]}{where}</span>',
                     unsafe_allow_html=True,
                 )
-                st.write(row["text"][:400] + ("…" if len(row["text"]) > 400 else ""))
+                preview = row["text"][:400] + ("…" if len(row["text"]) > 400 else "")
+                # For an image chunk, show the image itself next to its VLM text.
+                if row["source_kind"] == "image":
+                    thumb = C.thumbnail_path(components, row["job_id"], row["image_index"])
+                    if thumb and Path(thumb).exists():
+                        img_col, txt_col = st.columns([1, 2])
+                        img_col.image(thumb, use_container_width=True)
+                        txt_col.write(preview)
+                    else:
+                        st.write(preview)
+                        st.caption("(image file not on disk — VLM text only)")
+                else:
+                    st.write(preview)
                 st.divider()
 
     # ── Index management ──────────────────────────────────────────────────

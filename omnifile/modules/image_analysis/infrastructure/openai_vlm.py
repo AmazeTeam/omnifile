@@ -5,6 +5,12 @@ One VLM call per image returns a caption, a verbatim text transcription, and an
 openai_compatible.py (same ``openai`` SDK, same base_url swap between Groq and a
 local server) but sends the vision "list of parts" message content and asks for
 a structured JSON object back.
+
+Multiple API keys: a benchmark run makes many more VLM calls than a single Groq
+key's rate limit allows, so this client round-robins every call (including
+retries) across every key in ``ImageAnalysisConfig.resolved_api_keys()`` via
+``KeyRotator``. With one key configured this degenerates to always using it --
+existing single-key setups are unaffected.
 """
 from __future__ import annotations
 
@@ -19,6 +25,7 @@ from omnifile.modules.image_analysis.contracts.vision_client import IVisionClien
 from omnifile.modules.image_analysis.infrastructure.image_encoding import (
     encode_image_data_url,
 )
+from omnifile.modules.image_analysis.infrastructure.key_rotation import KeyRotator
 from omnifile.modules.shared.schemas import ImageAnalysis
 
 if TYPE_CHECKING:
@@ -52,10 +59,19 @@ class OpenAICompatibleVisionClient(IVisionClient):
         from openai import OpenAI
 
         self._config = config
-        self._client = OpenAI(
-            base_url=config.base_url,
-            api_key=config.api_key or "missing",
-            timeout=config.request_timeout_s,
+        keys = config.resolved_api_keys()
+        # One real OpenAI client per key (same base_url/timeout), rotated by
+        # KeyRotator; ``_mask`` keeps the actual key values out of logs.
+        self._clients = KeyRotator(
+            [
+                (OpenAI(base_url=config.base_url, api_key=key, timeout=config.request_timeout_s), _mask(key))
+                for key in keys
+            ]
+        )
+        logger.info(
+            "VLM client ready with %d API key(s)%s.",
+            len(self._clients),
+            " (round-robin)" if len(self._clients) > 1 else "",
         )
 
     def analyze(self, image_path: Path) -> ImageAnalysis:
@@ -76,12 +92,19 @@ class OpenAICompatibleVisionClient(IVisionClient):
     def _call_with_retries(self, messages: list, image_path: Path) -> str:
         """Call the VLM, retrying transient failures up to ``max_retries`` times
         with linear backoff. The last exception is re-raised so the worker can
-        record the failure (and the slower housekeeping retry can still apply)."""
+        record the failure (and the slower housekeeping retry can still apply).
+
+        Every attempt -- the first call and every retry -- draws the next key
+        from the rotation, not just fresh calls. That matters most exactly when
+        it fires: a 429 from one key's retry lands on a *different* key next,
+        rather than hammering the same limited one.
+        """
         attempts = max(1, self._config.max_retries)
         last_exc: Exception | None = None
         for attempt in range(1, attempts + 1):
+            client, key_label = self._clients.next()
             try:
-                response = self._client.chat.completions.create(
+                response = client.chat.completions.create(
                     model=self._config.model,
                     messages=messages,
                     max_tokens=self._config.max_tokens,
@@ -92,13 +115,21 @@ class OpenAICompatibleVisionClient(IVisionClient):
             except Exception as exc:  # noqa: BLE001 - retry any transient failure
                 last_exc = exc
                 logger.warning(
-                    "VLM call failed for %s (attempt %d/%d): %s",
-                    image_path.name, attempt, attempts, exc,
+                    "VLM call failed for %s (key %s, attempt %d/%d): %s",
+                    image_path.name, key_label, attempt, attempts, exc,
                 )
                 if attempt < attempts:
                     time.sleep(self._config.retry_backoff_s * attempt)
         assert last_exc is not None
         raise last_exc
+
+
+def _mask(key: str) -> str:
+    """Last 4 characters only, for logging which key a call/failure used
+    without ever writing a usable key fragment to logs."""
+    if not key or len(key) < 8:
+        return "****"
+    return f"...{key[-4:]}"
 
 
 def _parse_analysis(content: str) -> ImageAnalysis:

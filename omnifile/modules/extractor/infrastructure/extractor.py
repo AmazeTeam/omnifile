@@ -5,7 +5,6 @@ import docx2txt
 import pymupdf
 from langchain_core.documents import Document
 from pptx import Presentation
-from pptx.enum.shapes import MSO_SHAPE_TYPE
 from omnifile.modules.extractor.contracts.extractor import Extractor, ExtractedImage
 
 logger = logging.getLogger(__name__)
@@ -40,22 +39,37 @@ class PPTExtractor(Extractor):
         return documents
 
     def extract_images(self, path: Path) -> list[ExtractedImage]:
+        """Extract every embedded raster image, via each slide's image
+        *relationships* rather than by shape type.
+
+        Matching ``MSO_SHAPE_TYPE.PICTURE`` shapes misses the common case where an
+        image is a picture *fill* on an auto-shape or a background -- in real
+        decks that is the majority of images (e.g. an equation pasted onto a
+        slide). Walking the slide-part relationships catches images however they
+        are placed. Each unique media part is emitted once (dedup by part name),
+        tagged with the first slide it appears on; SVGs are skipped (vector, and
+        not raster-analysable by the VLM)."""
         presentation = Presentation(str(path))
         images: list[ExtractedImage] = []
+        seen: set[str] = set()
         index = 0
         for slide_number, slide in enumerate(presentation.slides, start=1):
-            for shape in slide.shapes:
-                if shape.shape_type != MSO_SHAPE_TYPE.PICTURE:
+            for rel in slide.part.rels.values():
+                if rel.is_external:
                     continue
-                try:
-                    picture = shape.image
-                except (AttributeError, ValueError):  # not a raster picture
+                part = rel.target_part
+                content_type = str(getattr(part, "content_type", ""))
+                if not content_type.startswith("image/") or "svg" in content_type:
                     continue
+                name = str(part.partname)
+                if name in seen:
+                    continue
+                seen.add(name)
                 images.append(
                     ExtractedImage(
                         image_index=index,
-                        data=picture.blob,
-                        ext=(picture.ext or "png").lower(),
+                        data=part.blob,
+                        ext=content_type.split("/")[-1].lower(),  # e.g. png, jpeg
                         page_number=slide_number,
                     )
                 )
