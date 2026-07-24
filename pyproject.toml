@@ -28,7 +28,7 @@ dependencies = [
 
     # vector store (embeddings live in PostgreSQL via the pgvector extension)
     "pgvector",
-    "numpy",       # REVIEW FIX (#3)
+    "numpy",
 
     # retrieval (sparse/BM25). rank_bm25 is the library LangChain's now-sunset
     # community BM25Retriever wraps; used directly to avoid that dependency.
@@ -49,13 +49,6 @@ dependencies = [
 
     # Config / secrets loading (.env)
     "python-dotenv",
-
-    # embedding
-    "sentence-transformers",
-    # REVIEW FIX (#2): valid PEP 621 requirement strings (were invalid Poetry-style entries)
-    "torch",
-    "transformers",
-    "Pillow",
 ]
 
 [project.optional-dependencies]
