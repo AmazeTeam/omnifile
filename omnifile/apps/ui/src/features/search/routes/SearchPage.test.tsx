@@ -1,0 +1,122 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { apiClient } from "@/lib/api";
+import {
+  BACKEND_HEALTHY,
+  BACKEND_UNAVAILABLE,
+  EMPTY_LIBRARY,
+  INDEXING_COMPLETED,
+  NO_SEARCH_RESULTS,
+  SEARCH_RESULTS,
+} from "@/lib/api/fixtures";
+
+import { SearchPage } from "./SearchPage";
+
+function renderSearchPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <SearchPage />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+describe("SearchPage", () => {
+  beforeEach(() => {
+    vi.spyOn(apiClient, "getBackendHealth").mockResolvedValue(BACKEND_HEALTHY);
+    vi.spyOn(apiClient, "listSources").mockResolvedValue(INDEXING_COMPLETED);
+    // apiClient.search now hits a real endpoint in production (real-search.ts) --
+    // give every test a safe default so forgetting to spy on it doesn't silently
+    // attempt a real network call; individual tests override this as needed.
+    vi.spyOn(apiClient, "search").mockResolvedValue(SEARCH_RESULTS);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("redirects intent to Library when nothing is indexed yet", async () => {
+    vi.spyOn(apiClient, "listSources").mockResolvedValue(EMPTY_LIBRARY);
+
+    renderSearchPage();
+
+    expect(await screen.findByText("Nothing indexed yet")).toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  });
+
+  it("shows a disabled search field when the backend is unreachable", async () => {
+    vi.spyOn(apiClient, "getBackendHealth").mockResolvedValue(BACKEND_UNAVAILABLE);
+
+    renderSearchPage();
+
+    expect(await screen.findByText("Backend unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("combobox")).toBeDisabled();
+  });
+
+  it("shows the idle prompt before a query is entered", async () => {
+    renderSearchPage();
+    expect(await screen.findByText("Start typing to search your files")).toBeInTheDocument();
+  });
+
+  it("pivots to Ask when a search returns no results", async () => {
+    vi.spyOn(apiClient, "search").mockResolvedValue(NO_SEARCH_RESULTS);
+    const user = userEvent.setup();
+
+    renderSearchPage();
+    const input = await screen.findByRole("combobox");
+    await user.type(input, "something nobody indexed");
+
+    expect(
+      await screen.findByText("No matching documents found.", {}, { timeout: 3000 })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ask OmniFile" })).toBeInTheDocument();
+  });
+
+  it("renders grouped results and lets keyboard selection move through them", async () => {
+    const user = userEvent.setup();
+
+    renderSearchPage();
+    const input = await screen.findByRole("combobox");
+    await user.type(input, "vendor renewal");
+
+    // Two files in the fixture set (one has two chunks, grouped into one row).
+    const options = await screen.findAllByRole("option", {}, { timeout: 3000 });
+    expect(options).toHaveLength(2);
+    expect(options[0]).toHaveAttribute("aria-selected", "true");
+
+    // fireEvent, not userEvent, here: the resizable-panel handle that
+    // mounts once results appear is a tabIndex=0 element, and in this test
+    // environment it ends up holding document.activeElement by the time
+    // results settle -- userEvent's realistic focus simulation follows
+    // that and never lands the keypress on `input`. Dispatching directly
+    // to `input` tests what this test actually cares about (the input's
+    // keydown handler), independent of that environment-specific focus
+    // quirk. Whether real browser usage has the same quirk is a separate,
+    // live question -- see ARCHITECTURE.md.
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    await waitFor(() => expect(options[1]).toHaveAttribute("aria-selected", "true"));
+    expect(options[0]).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("surfaces the indexing banner without blocking search", async () => {
+    vi.spyOn(apiClient, "listSources").mockResolvedValue([
+      { id: "s1", path: "C:\\A", displayName: "A", health: "indexing", progress: 0.5 },
+    ]);
+
+    renderSearchPage();
+
+    expect(
+      await screen.findByText(/still indexing — results may be incomplete/)
+    ).toBeInTheDocument();
+    // The search field itself must stay usable.
+    expect(screen.getByRole("combobox")).toBeEnabled();
+  });
+});

@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import List, Optional
 
 from omnifile.modules.shared.schemas import (
     BasicMetadata,
@@ -34,4 +34,15 @@ class MetadataDB(ABC):
     @abstractmethod
     def delete_by_job_id(self, job_id: str) -> bool:
         """Delete metadata for a job. Returns True if a row was removed."""
+        pass
+
+    @abstractmethod
+    def list_job_ids_by_path_prefix(self, prefix: str) -> List[str]:
+        """job_ids for every file whose path starts with ``prefix``.
+
+        Supports Library's "remove folder" -- there is no first-class folder/
+        source concept in this store (paths are flat), so removing everything
+        under a folder means resolving its job_ids here first, then deleting
+        each one from every store that holds a copy (see apps/api's caller).
+        """
         pass

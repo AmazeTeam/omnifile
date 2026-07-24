@@ -1,0 +1,10 @@
+#!/usr/bin/env sh
+
+# Lives at the repo root because git hooks always are, regardless of where
+# the JS package sits (see omnifile/apps/ui/docs/ARCHITECTURE.md, "Husky in
+# a Python-root monorepo"). Only runs when the frontend has staged changes,
+# so a pure-Python commit elsewhere in the repo never needs pnpm installed.
+if git diff --cached --name-only | grep -q '^omnifile/apps/ui/'; then
+  cd omnifile/apps/ui || exit 1
+  pnpm exec lint-staged
+fi

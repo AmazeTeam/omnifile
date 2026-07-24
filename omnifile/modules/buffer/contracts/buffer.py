@@ -33,6 +33,24 @@ class IJobQueue(ABC):
         """Clean up all records for a completed job."""
         pass
 
+    @abstractmethod
+    def list_by_status(self, status: str) -> List[dict]:
+        """All job records currently in ``status`` (oldest first), with
+        their full row -- including file_path, error_code, error_msg for a
+        failed job. Promoted from JobsBuffer's own extra method so callers
+        outside the stage-worker claim loop (e.g. Library's failure view)
+        can depend on the interface, not the concrete class."""
+        pass
+
+    @abstractmethod
+    def list_by_path_prefix(self, prefix: str) -> List[dict]:
+        """Every job whose file_path starts with ``prefix``, regardless of
+        status. A failed job never reaches permanent metadata storage (it
+        errors before the storage stage), so MetadataDB's own path-prefix
+        lookup can't find it -- this is what "remove folder" needs to also
+        clean up failed/stuck jobs, not just successfully-indexed ones."""
+        pass
+
 
 class IImageJobQueue(ABC):
     """Queue for extracted (embedded) images: many rows can share one parent

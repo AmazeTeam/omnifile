@@ -1,0 +1,189 @@
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+
+import { useLibraryStore } from "@/features/library/state/library-store";
+import type { LibraryFailedFile, LibrarySource } from "@/lib/api";
+import {
+  getIndexStatus,
+  removeFolder as realRemoveFolder,
+  startIndexing,
+  type IndexStatusFailedFile,
+} from "@/lib/api/real-library";
+import { NotSupportedError, platform } from "@/lib/platform";
+
+const POLL_INTERVAL_MS = 1500;
+
+function displayNameOf(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+/** apps/api has no concept of "this source's" failures -- GET /index/status
+ * returns every currently-failed job across the whole index. Attribute by
+ * path prefix, the same way this whole Source model already works. */
+function failuresUnder(path: string, failedFiles: IndexStatusFailedFile[]): LibraryFailedFile[] {
+  return failedFiles
+    .filter((f) => f.path.startsWith(path))
+    .map((f) => ({ path: f.path, reason: f.errorMessage ?? f.errorCode ?? "Unknown error" }));
+}
+
+/**
+ * Owns the add/monitor/sync/remove workflows. Source is a frontend-only v1
+ * concept (see library-store.ts) laid over four real endpoints
+ * (start/status/remove, plus /health) -- there is no "list sources" call
+ * because nothing on the backend tracks that; this hook's own polling loop
+ * is what turns "one global run" into "this specific source looks like
+ * it's indexing."
+ */
+export function useLibrary() {
+  const sources = useLibraryStore((s) => s.sources);
+  const queue = useLibraryStore((s) => s.queue);
+  const upsertSource = useLibraryStore((s) => s.upsertSource);
+  const removeSourceFromStore = useLibraryStore((s) => s.removeSource);
+  const enqueue = useLibraryStore((s) => s.enqueue);
+  const dequeue = useLibraryStore((s) => s.dequeue);
+
+  const activeSource = sources.find((s) => s.health === "indexing");
+
+  // A single polite live region for async status changes (Search/Ask's
+  // synchronous UI never needed this; Library's background polling does).
+  // Only terminal transitions (finished/failed) are announced -- not every
+  // intermediate tick -- so it reads as one sentence, not a stream of noise.
+  const [announcement, setAnnouncement] = useState("");
+  const prevHealthRef = useRef<Record<string, string>>({});
+  // Genuinely synchronizing with an external system (the poll loop's async
+  // transitions over time), not a value derivable from this render's props
+  // -- the render-time-adjustment pattern doesn't fit a per-item diff over
+  // a whole list. eslint-disable is deliberate here, not a workaround.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    for (const s of sources) {
+      const prev = prevHealthRef.current[s.id];
+      if (prev && prev !== s.health) {
+        if (s.health === "up-to-date") {
+          setAnnouncement(
+            s.failedCount
+              ? `${s.displayName} finished indexing with ${s.failedCount} file${s.failedCount > 1 ? "s" : ""} failed.`
+              : `${s.displayName} finished indexing.`
+          );
+        } else if (s.health === "failed") {
+          setAnnouncement(`${s.displayName} failed to index.`);
+        }
+      }
+      prevHealthRef.current[s.id] = s.health;
+    }
+  }, [sources]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  async function beginIndexing(path: string, existingId?: string) {
+    const id = existingId ?? crypto.randomUUID();
+    const displayName = displayNameOf(path);
+    upsertSource({ id, path, displayName, health: "indexing" });
+
+    try {
+      await startIndexing(path);
+    } catch (err) {
+      // A 409 here means another run raced ahead of us -- requeue rather
+      // than surfacing it as a failure the user has to notice and retry.
+      if (err instanceof Error && err.message.toLowerCase().includes("already running")) {
+        enqueue(path);
+        upsertSource({ id, path, displayName, health: "queued" });
+      } else {
+        upsertSource({
+          id,
+          path,
+          displayName,
+          health: "failed",
+          errorMessage: err instanceof Error ? err.message : "Couldn't start indexing.",
+        });
+      }
+    }
+  }
+
+  // Queue, not block (Library discovery §10): once nothing is actively
+  // indexing, start the next queued folder automatically.
+  useEffect(() => {
+    if (activeSource || queue.length === 0) return;
+    const nextPath = dequeue();
+    if (nextPath) void beginIndexing(nextPath);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSource, queue.length]);
+
+  // Poll while a source is actively indexing; stop the moment it isn't.
+  useEffect(() => {
+    if (!activeSource) return;
+
+    const interval = setInterval(async () => {
+      try {
+        const status = await getIndexStatus();
+        if (!status.active && status.discoveryDone) {
+          const failures = failuresUnder(activeSource.path, status.failedFiles);
+          upsertSource({
+            ...activeSource,
+            health: "up-to-date",
+            progress: undefined,
+            documentCount: status.counts.done ?? 0,
+            lastIndexedAt: new Date().toISOString(),
+            failedCount: failures.length || undefined,
+            failedFiles: failures.length ? failures : undefined,
+          });
+        }
+      } catch {
+        upsertSource({
+          ...activeSource,
+          health: "failed",
+          errorMessage: "Lost connection to the backend while indexing.",
+        });
+      }
+    }, POLL_INTERVAL_MS);
+
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSource?.id]);
+
+  async function addFolder() {
+    try {
+      const selected = await platform.selectFolder();
+      if (!selected) return; // user cancelled the picker
+
+      if (activeSource) {
+        const id = crypto.randomUUID();
+        const displayName = displayNameOf(selected.path);
+        upsertSource({ id, path: selected.path, displayName, health: "queued" });
+        enqueue(selected.path);
+      } else {
+        void beginIndexing(selected.path);
+      }
+    } catch (err) {
+      if (err instanceof NotSupportedError) {
+        toast.error("Can't select a folder here", { description: err.message });
+      } else {
+        toast.error("Couldn't select a folder", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+
+  async function sync(source: LibrarySource) {
+    if (activeSource) {
+      enqueue(source.path);
+      upsertSource({ ...source, health: "queued" });
+    } else {
+      void beginIndexing(source.path, source.id);
+    }
+  }
+
+  async function removeFolder(source: LibrarySource) {
+    try {
+      await realRemoveFolder(source.path);
+      removeSourceFromStore(source.id);
+      toast.success(`Removed ${source.displayName}`);
+    } catch (err) {
+      toast.error("Couldn't remove folder", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return { sources, addFolder, sync, removeFolder, announcement };
+}
