@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/shared/empty-state";
 import type { GroupedSearchResult } from "@/features/search/lib/group-results";
 import { highlightMatches } from "@/features/search/lib/highlight";
-import { runPlatformAction } from "@/features/search/lib/platform-action";
+import { runPlatformAction } from "@/lib/platform-action";
 import { platform } from "@/lib/platform";
 
 interface InspectorPanelProps {

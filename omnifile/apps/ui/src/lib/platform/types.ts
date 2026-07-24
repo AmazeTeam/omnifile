@@ -1,0 +1,58 @@
+/**
+ * The platform boundary: everything that touches the OS or a remote storage
+ * provider directly, rather than the OmniFile API. Feature code should never
+ * import Tauri or browser APIs itself -- it depends on this contract, and
+ * gets an implementation from `index.ts`. That's what lets a web/Drive
+ * deployment exist later without touching feature components (see the
+ * framework-decision discussion this scaffold follows from).
+ */
+
+export type SourceKind = "local-folder" | "drive-folder";
+
+/** A location the user picked as a knowledge source to index. */
+export interface SelectedSource {
+  kind: SourceKind;
+  /** Local absolute path today; a Drive folder id/URI under the web adapter later. */
+  path: string;
+  displayName: string;
+}
+
+/** A reference to one indexed file, as resolved from a search result or citation. */
+export interface FileReference {
+  /** Local absolute path today; a Drive file id/URI under the web adapter later. */
+  path: string;
+}
+
+export interface PlatformCapabilities {
+  environment: "tauri" | "web";
+  canSelectFolder: boolean;
+  canOpenFile: boolean;
+  canRevealFile: boolean;
+}
+
+export interface PlatformAdapter {
+  /** Native folder picker. Resolves `null` if the user cancels. */
+  selectFolder(): Promise<SelectedSource | null>;
+  /** Open a file with the OS/browser default handler. */
+  openFile(reference: FileReference): Promise<void>;
+  /** Reveal a file in its containing folder (Explorer/Finder). */
+  revealFile(reference: FileReference): Promise<void>;
+  getPlatformCapabilities(): PlatformCapabilities;
+}
+
+/**
+ * Thrown by an adapter for a capability its environment can't provide yet
+ * (e.g. `revealFile` on the web adapter before a Drive integration exists).
+ * Distinct from a runtime failure: this is "not built", not "went wrong" --
+ * callers should route it to the "unsupported future capability" UI state
+ * rather than a generic error state. See lib/api/fixtures.ts.
+ */
+export class NotSupportedError extends Error {
+  readonly capability: string;
+
+  constructor(capability: string, reason: string) {
+    super(`${capability} is not supported in this environment: ${reason}`);
+    this.name = "NotSupportedError";
+    this.capability = capability;
+  }
+}

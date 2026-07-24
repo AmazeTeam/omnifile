@@ -1,0 +1,147 @@
+/**
+ * PROVISIONAL for every route except /search. Most shapes in this file are
+ * still a best-effort guess at what `apps/api` will eventually return --
+ * every route but GET /search is still a one-line stub. SearchResult below
+ * is now a REAL SHAPE end to end: apps/api/routes/search.py returns exactly
+ * this. Once more routes are real, generate a client from apps/api's OpenAPI
+ * schema (`openapi-typescript` or `orval`) and delete this file's
+ * hand-written types; do not hand-maintain both.
+ *
+ * Two different levels of confidence live here, marked per-type:
+ *   REAL SHAPE   -- mirrors a dataclass that exists today in
+ *                   omnifile/modules/shared/schemas.py. Field names are
+ *                   camelCased for TS convention; confirm against the real
+ *                   OpenAPI schema once it exists, since FastAPI's default
+ *                   JSON casing may differ.
+ *   INFERRED     -- no backend schema exists for this concept at all (e.g.
+ *                   a persisted list of tracked folders). Shaped from the
+ *                   product requirement, not from code. Expect this to
+ *                   change more than the REAL SHAPE types once the API
+ *                   layer is actually designed.
+ */
+
+// ---------------------------------------------------------------------------
+// Search & retrieval -- REAL SHAPE (modules/shared/schemas.py: SearchResult)
+// ---------------------------------------------------------------------------
+
+export type SearchStrategy = "dense" | "sparse" | "hybrid";
+
+export interface SearchResult {
+  vectorId: number;
+  jobId: string;
+  chunkIndex: number;
+  text: string;
+  score: number;
+  rank: number;
+  /** Which retriever(s) contributed this hit -- e.g. ["dense"], ["dense", "sparse"]. */
+  sources: string[];
+  pageNumber?: number;
+  sectionTitle?: string;
+  /**
+   * RESOLVED (was INFERRED): the retrieval layer's own SearchResult
+   * dataclass still has no path field, but apps/api/routes/search.py now
+   * joins against MetadataDB server-side and returns it on every result --
+   * the decision this comment used to flag (server join vs. frontend N+1)
+   * was made in favor of the server join. A result with no resolvable
+   * metadata record is dropped by the endpoint rather than sent with a
+   * missing name.
+   */
+  path: string;
+  /**
+   * modifiedAt is real -- resolved from MetadataRecord.basic.last_modified
+   * in the same server-side join as path. indexedAt is a reasonable proxy
+   * (MetadataRecord.created_at, i.e. when the metadata row was written),
+   * not a dedicated "indexed at" field -- none exists on the backend today.
+   * Both stay optional/absent-safe since a record found with no timestamp
+   * is possible.
+   */
+  modifiedAt?: string;
+  indexedAt?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Ask / generation -- REAL SHAPE (modules/shared/schemas.py: Answer, Citation)
+// ---------------------------------------------------------------------------
+
+export interface Citation {
+  /** The [n] marker as it appears in the answer text. */
+  marker: string;
+  vectorId: number;
+  jobId: string;
+  path: string | null;
+  pageNumber?: number;
+  sectionTitle?: string;
+}
+
+export type FinishReason = "stop" | "no_context" | "length" | "error";
+
+export interface Answer {
+  text: string;
+  citations: Citation[];
+  finishReason: FinishReason;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
+/** One streamed token/text fragment, before the final Answer is assembled. */
+export interface AnswerDelta {
+  text: string;
+}
+
+// ---------------------------------------------------------------------------
+// Indexing job status -- REAL SHAPE (the JobStatus enum + engine.status()'s
+// {counts, enqueued, discovery_done, active} dict, both as implemented today
+// in modules/text_indexing/application/engine.py).
+// ---------------------------------------------------------------------------
+
+export type JobStatus =
+  | "queued_extract"
+  | "extracting"
+  | "queued_embed"
+  | "embedding"
+  | "queued_store"
+  | "storing"
+  | "done"
+  | "failed";
+
+export interface IndexRunStatus {
+  counts: Partial<Record<JobStatus, number>>;
+  enqueued: number;
+  discoveryDone: boolean;
+  active: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Library sources -- INFERRED. No backend concept of a persisted, named,
+// re-indexable "source" exists yet; indexing today is a one-shot CLI/engine
+// run over a folder path. This shape exists so the Library screen has
+// something to design against -- treat it as the least stable part of this
+// file.
+// ---------------------------------------------------------------------------
+
+export type SourceHealth = "up-to-date" | "indexing" | "failed" | "queued";
+
+export interface LibrarySource {
+  id: string;
+  path: string;
+  displayName: string;
+  health: SourceHealth;
+  /** 0-1, only meaningful while health === "indexing". */
+  progress?: number;
+  documentCount?: number;
+  lastIndexedAt?: string;
+  /** Present only when health === "failed". */
+  errorMessage?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Backend/LLM connectivity -- INFERRED (the Streamlit tool's status strip
+// composes this from several factory calls; no single endpoint returns it).
+// ---------------------------------------------------------------------------
+
+export interface BackendHealth {
+  reachable: boolean;
+  embeddingModel?: string;
+  llmProvider?: "groq" | "ollama";
+  llmConnected?: boolean;
+}

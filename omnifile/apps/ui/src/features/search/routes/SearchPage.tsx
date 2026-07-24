@@ -11,7 +11,7 @@ import { SearchWorkspace } from "@/features/search/components/SearchWorkspace";
 import { useResultSelection } from "@/features/search/hooks/use-result-selection";
 import { useSearchResults } from "@/features/search/hooks/use-search-results";
 import { groupResultsByFile } from "@/features/search/lib/group-results";
-import { runPlatformAction } from "@/features/search/lib/platform-action";
+import { runPlatformAction } from "@/lib/platform-action";
 import { useSearchSessionStore } from "@/features/search/state/search-store";
 import { apiClient } from "@/lib/api";
 import { useBackendHealth } from "@/lib/api/use-backend-health";

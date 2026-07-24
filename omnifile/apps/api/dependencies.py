@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from fastapi import Request
 
 if TYPE_CHECKING:
+    from omnifile.modules.generation.application.answer_service import AnswerService
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.retrieval.contracts.search_interface import ISearchService
 
@@ -22,3 +23,7 @@ def get_search_service(request: Request) -> "ISearchService":
 
 def get_metadata_db(request: Request) -> "MetadataDB":
     return request.app.state.metadata_db
+
+
+def get_answer_service(request: Request) -> "AnswerService":
+    return request.app.state.answer_service
