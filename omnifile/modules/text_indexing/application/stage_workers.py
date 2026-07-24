@@ -134,49 +134,59 @@ class ExtractionWorker:
 
         try:
             documents = self._extractor.extract(path)
-            full_text = "\n\n".join(
-                doc.page_content for doc in documents if doc.page_content
-            ).strip()
+            non_empty_docs = [doc for doc in documents if doc.page_content]
 
-            if not full_text:
+            if not non_empty_docs:
                 self._fail(job_id, codes.ERR_EXTRACT_EMPTY, "No text extracted.")
                 return True
 
-            chunks = self._chunker.chunk(full_text, job_id)
-            if not chunks:
+            # Chunk each page/slide separately (not one joined string) so a
+            # chunk never straddles a page boundary and can be attributed to
+            # the page/slide it actually came from. DOCX/TXT extraction
+            # yields exactly one "page" (the whole file), so this degrades
+            # to the old joined-text behaviour for those formats.
+            chunk_rows = []
+            next_index = 0
+            for doc in non_empty_docs:
+                page_number = doc.metadata.get("page") or doc.metadata.get("slide")
+                for chunk in self._chunker.chunk(doc.page_content, job_id):
+                    chunk_rows.append({
+                        "job_id": job_id,
+                        "chunk_index": next_index,
+                        "text": chunk.text,
+                        "start_offset": chunk.start_offset,
+                        "end_offset": chunk.end_offset,
+                        "page_number": page_number,
+                        "section_title": chunk.section_title,
+                    })
+                    next_index += 1
+
+            if not chunk_rows:
                 self._fail(job_id, codes.ERR_EXTRACT_EMPTY, "Chunker produced 0 chunks.")
                 return True
 
             # One transaction for the whole document rather than one per chunk:
             # each commit is a network round trip, so batching here is what keeps
             # a 50-chunk file from taking 50 of them instead of one.
-            self._chunks_buffer.save_many(
-                [
-                    {
-                        "job_id": job_id,
-                        "chunk_index": chunk.chunk_index,
-                        "text": chunk.text,
-                        "start_offset": chunk.start_offset,
-                        "end_offset": chunk.end_offset,
-                    }
-                    for chunk in chunks
-                ]
-            )
+            self._chunks_buffer.save_many(chunk_rows)
 
             # Record what we can infer from extraction. update_fields() only
             # touches the columns we pass, preserving the basic metadata the
             # DiscoveryProducer already wrote.
+            summary_text = "\n\n".join(
+                doc.page_content for doc in non_empty_docs
+            ).strip()[:500]
             self._metadata_buffer.update_fields(
                 job_id,
                 title=path.stem,
                 page_count=len(documents),
-                summary=full_text[:500],
+                summary=summary_text,
             )
 
             self._jobs.update_status(
                 job_id, JobStatus.QUEUED_EMBED.value, error_code=None, error_msg=None
             )
-            logger.info("Extracted %s (%d chunks)", path.name, len(chunks))
+            logger.info("Extracted %s (%d chunks)", path.name, len(chunk_rows))
             return True
 
         except ValueError as exc:  # unknown extension from the orchestrator

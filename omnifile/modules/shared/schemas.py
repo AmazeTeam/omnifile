@@ -39,6 +39,13 @@ class ChunkData:
     text: str
     start_offset: int
     end_offset: int
+    # Set by the caller (ExtractionWorker), not IChunker itself: a chunker
+    # only ever sees one page/slide's text at a time, so it has no concept of
+    # which page that is -- see stage_workers.py.
+    page_number: int | None = None
+    # Set by IChunker when it detects a structural marker (e.g. a markdown
+    # heading) preceding this chunk; None when no such marker was found.
+    section_title: str | None = None
 
 
 @dataclass

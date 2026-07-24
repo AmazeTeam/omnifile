@@ -76,7 +76,10 @@ class KeywordEmbedder(EmbeddingService):
     other test module's embeddings.
     """
 
-    VOCAB = ["retrieval", "search", "invoice", "cat", "dog", "postgres", "faiss", "index"]
+    # Stemmed forms (see tokenize()): "retrieval"->"retriev", "invoice"->"invoic",
+    # "postgres"->"postgr". Matched against tokenize() output below, so these
+    # must already be post-stem or they'd never match.
+    VOCAB = ["retriev", "search", "invoic", "cat", "dog", "postgr", "faiss", "index"]
 
     def embed(self, chunks: list[dict], job_id: str) -> list[EmbeddingResult]:
         results = []
@@ -166,7 +169,27 @@ def test_bm25_refresh_picks_up_new_chunks(chunk_store):
 
 
 def test_tokenizer_is_case_insensitive():
-    assert tokenize("Retrieval ENGINE") == ["retrieval", "engine"]
+    assert tokenize("Retrieval ENGINE") == ["retriev", "engin"]
+
+
+def test_tokenizer_stems_morphological_variants_to_the_same_term():
+    assert tokenize("running") == tokenize("runs") == ["run"]
+
+
+def test_tokenizer_drops_stopwords():
+    assert tokenize("the a of in") == []
+
+
+def test_bm25_stemming_matches_query_variant_to_indexed_variant(chunk_store):
+    # "search" query should still find a chunk that only contains "searches"/
+    # "searching" once both are stemmed to the same BM25 term.
+    chunk_store.save_many(
+        [ChunkRecord(vector_id=98, job_id="job-d", chunk_index=0,
+                     text="The system supports searching large document sets.")]
+    )
+    retriever = BM25Retriever(chunk_store)
+    hits = retriever.retrieve("search", top_k=5)
+    assert 98 in [h.vector_id for h in hits]
 
 
 # ── Dense + vector_id resolution ──────────────────────────────────────────

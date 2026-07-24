@@ -33,6 +33,8 @@ dependencies = [
     # retrieval (sparse/BM25). rank_bm25 is the library LangChain's now-sunset
     # community BM25Retriever wraps; used directly to avoid that dependency.
     "rank_bm25",
+    # BM25 tokenizer stemming (Porter algorithm, no corpus download needed).
+    "nltk",
 
     # generation (LLM answering). The openai SDK talks to any OpenAI-compatible
     # chat endpoint -- Groq and Ollama both are -- so one client serves both.
