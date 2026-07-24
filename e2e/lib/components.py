@@ -143,6 +143,27 @@ def get_answer_service(components: dict):
     return st.session_state.answer_service
 
 
+def get_organization_agent(components: dict):
+    """Folder-organization agent over the PRODUCT stores + current LLM settings.
+
+    Cached per session; reuses metadata_db and the same LLM the Ask page uses.
+    """
+    from omnifile.modules.agentic.application.factory import build_organization_agent
+    from omnifile.modules.generation.infrastructure.openai_compatible import (
+        OpenAICompatibleClient,
+    )
+
+    if st.session_state.get("org_agent") is None:
+        cfg = generation_config()
+        llm = OpenAICompatibleClient(cfg) if (cfg.api_key or "").strip() else None
+        st.session_state.org_agent = build_organization_agent(
+            components["config"],
+            llm_client=llm,
+            metadata_db=components["metadata_db"],
+        )
+    return st.session_state.org_agent
+
+
 def index_stats(components: dict) -> dict:
     """Doc/chunk/vector counts from the existing stores; safe if the DB is down."""
     try:
