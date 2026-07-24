@@ -3,15 +3,13 @@ import os
 from datetime import datetime, timezone
 from typing import List, Optional
 
-import psycopg
-from psycopg.rows import dict_row
-
 from omnifile.modules.buffer.contracts.buffer import (
     IArtifactBuffer,
     IImageJobQueue,
     IJobQueue,
 )
 from omnifile.modules.shared.buffers_init import ALL_TABLES
+from omnifile.modules.shared.db_pool import get_pool
 from omnifile.modules.shared.schemas import JobStatus  # REVIEW FIX (#18)
 
 # Statuses a job is still moving through the pipeline (not yet DONE/FAILED). Used
@@ -37,17 +35,21 @@ class PostgresBase:
     """Shared connection/query plumbing for the buffer tables.
 
     The buffer tables live in the same PostgreSQL database as the permanent
-    stores (see shared/buffers_init.py + shared/postgres_init.py); each buffer
-    class opens its own short-lived connection per call, so concurrent
-    stage-worker threads never share a connection.
+    stores (see shared/buffers_init.py + shared/postgres_init.py). Each call
+    still borrows its own connection for the duration of one operation (so
+    concurrent stage-worker threads never share a connection mid-transaction),
+    but that connection now comes from a process-wide pool shared by every
+    adapter pointed at this URL (see shared/db_pool.py) instead of opening a
+    brand new TCP connection every time.
     """
 
     def __init__(self, database_url: str | None = None):
         self.database_url = database_url or os.environ["METADATA_DATABASE_URL"]
+        self._pool = get_pool(self.database_url)
         self._init_db()
 
-    def _conn(self) -> psycopg.Connection:
-        return psycopg.connect(self.database_url, row_factory=dict_row)
+    def _conn(self):
+        return self._pool.connection()
 
     def _init_db(self):
         with self._conn() as conn:

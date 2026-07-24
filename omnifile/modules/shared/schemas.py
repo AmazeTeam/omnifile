@@ -57,7 +57,13 @@ class ChunkData:
     end_offset: int
     image_index: int = _TEXT_SOURCE
     source_kind: str = "text"
+    # Set by the caller (ExtractionWorker), not IChunker itself: a chunker
+    # only ever sees one page/slide's text at a time, so it has no concept of
+    # which page that is -- see stage_workers.py.
     page_number: int | None = None
+    # Set by IChunker when it detects a structural marker (e.g. a markdown
+    # heading) preceding this chunk; None when no such marker was found.
+    section_title: str | None = None
 
 
 # Stores AI- or extractor-derived metadata about a document.
@@ -167,6 +173,11 @@ class SearchResult:
     section_title: str | None = None
     source_kind: str = "text"
     image_index: int = -1
+    # Set only when a reranker ran: the pre-rerank (dense+BM25+RRF) score,
+    # preserved alongside `score` (which becomes the rerank score in that
+    # case) so you can see what the reranker changed, not just the end
+    # result -- useful for debugging/tuning the reranker itself.
+    retrieval_score: float | None = None
 
 
 # ── Generation ────────────────────────────────────────────────────────────

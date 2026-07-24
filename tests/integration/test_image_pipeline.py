@@ -75,6 +75,25 @@ def _make_corpus(folder):
     doc.close()
 
 
+def _job_ids_under(database_url: str, path_prefix: str) -> list[str]:
+    """job_ids whose metadata.path is under ``path_prefix``.
+
+    This database is SHARED with real product usage (whatever folder a user
+    has indexed lives in the same ``metadata``/``chunks``/``vectors`` tables),
+    so a test must never operate on "every job_id it can see" -- only on the
+    ones it itself created. ``tmp_path`` is unique per test run, so a path-
+    prefix match is an exact, collision-free scope.
+    """
+    import psycopg
+
+    with psycopg.connect(database_url) as conn:
+        rows = conn.execute(
+            "SELECT job_id FROM metadata WHERE path LIKE %s",
+            (path_prefix.replace("\\", "\\\\").replace("%", r"\%") + "%",),
+        ).fetchall()
+    return [r[0] for r in rows]
+
+
 def test_images_become_searchable_chunks(tmp_path, embedder):
     corpus = tmp_path / "corpus"
     corpus.mkdir()
@@ -108,11 +127,15 @@ def test_images_become_searchable_chunks(tmp_path, embedder):
         assert final["counts"].get(JobStatus.FAILED.value, 0) == 0
         assert JobStatus.ANALYZING_IMAGES.value not in final["counts"]
 
-        all_chunks = chunk_store.get_all()
-        job_ids = list({c.job_id for c in all_chunks})
+        # Scope to exactly the jobs THIS test created -- never touch (read or
+        # write) anything else that happens to be in this shared database.
+        job_ids = _job_ids_under(DATABASE_URL, str(corpus))
+        assert len(job_ids) == 2, f"expected 2 indexed files, found {len(job_ids)}"
 
-        image_chunks = [c for c in all_chunks if c.source_kind == "image"]
-        text_chunks = [c for c in all_chunks if c.source_kind == "text"]
+        own_chunks = [c for c in chunk_store.get_all() if c.job_id in set(job_ids)]
+
+        image_chunks = [c for c in own_chunks if c.source_kind == "image"]
+        text_chunks = [c for c in own_chunks if c.source_kind == "text"]
 
         # both the standalone image and the PDF's embedded image produced image chunks
         assert len(image_chunks) >= 2
@@ -123,12 +146,12 @@ def test_images_become_searchable_chunks(tmp_path, embedder):
 
         # the PDF job carries BOTH text chunks and image chunks (stored together)
         by_job: dict[str, set[str]] = {}
-        for c in all_chunks:
+        for c in own_chunks:
             by_job.setdefault(c.job_id, set()).add(c.source_kind)
         assert any(kinds == {"text", "image"} for kinds in by_job.values())
 
         # vectors exist for every stored chunk (resolvable end to end)
-        for c in all_chunks:
+        for c in own_chunks:
             assert c.vector_id in vector_store
     finally:
         for job_id in job_ids:

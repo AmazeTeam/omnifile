@@ -43,6 +43,7 @@ def init_settings() -> None:
 def get_product_components() -> dict:
     """Build the shared adapters once. Indexing and search share ONE PgVectorStore
     so vectors written by the pipeline are visible to search without a reload."""
+    from omnifile.modules.buffer.infrastructure.buffer import JobsBuffer
     from omnifile.modules.embedding.infrastructure.local_embedding import (
         LocalEmbeddingService,
     )
@@ -64,6 +65,10 @@ def get_product_components() -> dict:
         database_url=config.metadata_database_url,
         embedding_model=config.embedding_model_name,
     )
+    # Held here (not just constructed fresh inside run_folder_index) so the UI
+    # can show pending/in-flight job counts even when nothing is actively
+    # indexing right now -- see search.py's "where did I leave off" panel.
+    jobs = JobsBuffer(config.metadata_database_url)
     return {
         "config": config,
         "embedder": embedder,
@@ -71,6 +76,7 @@ def get_product_components() -> dict:
         "chunk_store": chunk_store,
         "vector_store": vector_store,
         "dimension": dimension,
+        "jobs": jobs,
     }
 
 

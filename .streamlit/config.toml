@@ -1,0 +1,13 @@
+# Streamlit settings for the e2e testing UI (e2e/app.py).
+
+[server]
+# Do not auto-open a browser from this process (caused a segfault crash on this
+# machine — surfaced in the browser as "Connection error. Is Streamlit still
+# running?"). Open the printed Local URL manually instead.
+headless = true
+# The demo loads torch + faiss; the module watcher is a known source of
+# instability with them and hot reload is not needed for the demo.
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false

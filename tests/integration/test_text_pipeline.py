@@ -193,14 +193,30 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
 
     p = _build_pipeline(tmp_path, embedder, metadata_db)
     engine, jobs = p["engine"], p["jobs"]
+    job_ids: list[str] = []
 
+    try:
+        _run_pipeline_assertions(p, engine, jobs, docs, job_ids, cleanup_jobs, metadata_db, embedder)
+    finally:
+        # Always release this test's vectors, even on assertion failure -- the
+        # vectors table has no FK to chunks (see shared/postgres_init.py), so
+        # a failed assertion here would otherwise leak real embeddings into
+        # the shared table permanently: not just row-count noise, but an id
+        # collision that corrupts later runs' own similarity-search
+        # assertions (this is exactly how this test used to poison itself).
+        owned = [vid for j in job_ids for vid in p["chunk_store"].get_vector_ids_by_job(j)]
+        if owned:
+            p["vector_store"].remove(np.array(owned, dtype=np.int64))
+
+
+def _run_pipeline_assertions(p, engine, jobs, docs, job_ids, cleanup_jobs, metadata_db, embedder):
     # ── Run the real pipeline end to end (discovery + workers on real threads) ─
     final = engine.run_blocking(docs, recursive=True)
     assert final["enqueued"] == 3  # readme.txt + architecture.md + engine.pdf
 
     done = jobs.list_by_status(JobStatus.DONE.value)
     assert len(done) == 3
-    job_ids = [j["job_id"] for j in done]
+    job_ids.extend(j["job_id"] for j in done)
     cleanup_jobs.extend(job_ids)  # ensure Postgres rows are removed afterwards
 
     # ── Real metadata persisted in PostgreSQL (read back through the DB) ───
@@ -285,10 +301,6 @@ def test_pipeline_discovery_to_storage_then_cleanup(tmp_path, embedder, metadata
         owned = p["chunk_store"].get_vector_ids_by_job(job_id)
         assert owned == [chunk_vector_id(job_id, -1, i) for i in range(len(owned))]
 
-    # The vectors table has no FK to chunks (IVectorStore is decoupled from
-    # ChunkStore), so this test's rows must be removed explicitly.
-    p["vector_store"].remove(np.array(owned_ids, dtype=np.int64))
-
 
 def test_reindexing_same_folder_is_idempotent(tmp_path, embedder, metadata_db, cleanup_jobs):
     docs = tmp_path / "corpus"
@@ -297,17 +309,23 @@ def test_reindexing_same_folder_is_idempotent(tmp_path, embedder, metadata_db, c
 
     p = _build_pipeline(tmp_path, embedder, metadata_db)
     engine = p["engine"]
+    job_ids: list[str] = []
 
-    assert engine.run_blocking(docs, recursive=True)["enqueued"] == 3
-    job_ids = [j["job_id"] for j in p["jobs"].list_by_status(JobStatus.DONE.value)]
-    cleanup_jobs.extend(job_ids)
-    # A second run over the same folder enqueues nothing new (dedup by path).
-    assert engine.run_blocking(docs, recursive=True)["enqueued"] == 0
-    # And nothing regressed: the three jobs are still DONE, none re-activated.
-    assert len(p["jobs"].list_by_status(JobStatus.DONE.value)) == 3
-
-    owned_ids = [vid for j in job_ids for vid in p["chunk_store"].get_vector_ids_by_job(j)]
-    p["vector_store"].remove(np.array(owned_ids, dtype=np.int64))
+    try:
+        assert engine.run_blocking(docs, recursive=True)["enqueued"] == 3
+        job_ids.extend(j["job_id"] for j in p["jobs"].list_by_status(JobStatus.DONE.value))
+        cleanup_jobs.extend(job_ids)
+        # A second run over the same folder enqueues nothing new (dedup by path).
+        assert engine.run_blocking(docs, recursive=True)["enqueued"] == 0
+        # And nothing regressed: the three jobs are still DONE, none re-activated.
+        assert len(p["jobs"].list_by_status(JobStatus.DONE.value)) == 3
+    finally:
+        # See test_pipeline_discovery_to_storage_then_cleanup's finally block:
+        # this must run even on assertion failure or it leaks real embeddings
+        # into the shared table permanently.
+        owned = [vid for j in job_ids for vid in p["chunk_store"].get_vector_ids_by_job(j)]
+        if owned:
+            p["vector_store"].remove(np.array(owned, dtype=np.int64))
 
 
 def test_extraction_failure_is_recorded_and_retried(tmp_path, embedder, metadata_db):

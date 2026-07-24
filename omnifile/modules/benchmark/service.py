@@ -22,6 +22,7 @@ import shutil
 import statistics
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +45,23 @@ SECONDS_PER_DOC = 0.30  # rough, for the time estimate only
 LONG_RUN_WARNING_MINUTES = 30
 ARTIFACT_ROOT = Path("data/beir")
 RESULTS_ROOT = Path("data/benchmark_results")
+RUNS_LOG = RESULTS_ROOT / "runs.jsonl"
+
+# Retrieval metrics tracked per (dataset, strategy) run -- see evaluate().
+# Central list so the UI can render/plot/diff generically instead of
+# hardcoding column names in three places; add a new metric to evaluate()'s
+# return dict and here, nowhere else needs to change. `higher_is_better`
+# drives which direction counts as "improved" when rendering an A/B delta
+# (latency is the only metric here where lower is the win).
+METRICS: dict[str, dict] = {
+    "ndcg": {"label": "nDCG@k", "higher_is_better": True},
+    "recall": {"label": "Recall@k", "higher_is_better": True},
+    "precision": {"label": "Precision@k", "higher_is_better": True},
+    "hit_rate": {"label": "Hit Rate@k", "higher_is_better": True},
+    "mrr": {"label": "MRR", "higher_is_better": True},
+    "p50": {"label": "p50 latency (ms)", "higher_is_better": False},
+    "p95": {"label": "p95 latency (ms)", "higher_is_better": False},
+}
 
 # progress_cb(done: int, total: int, docs_per_sec: float)
 ProgressCB = Callable[[int, int, float], None]
@@ -215,7 +233,7 @@ def _percentile(values: list[float], pct: float) -> float:
 
 
 def evaluate(service, job_to_doc, queries, qrels, judged, strategy, top_k, scorable):
-    ndcgs, recalls, rrs, latencies_ms = [], [], [], []
+    ndcgs, recalls, rrs, precisions, hits, latencies_ms = [], [], [], [], [], []
     for qid in judged:
         relevant = {d: s for d, s in qrels[qid].items() if d in scorable}
         if not relevant:
@@ -238,14 +256,24 @@ def evaluate(service, job_to_doc, queries, qrels, judged, strategy, top_k, scora
         idcg = sum(s / math.log2(r + 1) for r, s in enumerate(ideal, start=1))
         ndcgs.append(dcg / idcg if idcg else 0.0)
 
-        found = set(ranked_docs[:top_k]) & relevant.keys()
+        top = ranked_docs[:top_k]
+        found = set(top) & relevant.keys()
         recalls.append(len(found) / len(relevant))
-        first = next((i for i, d in enumerate(ranked_docs[:top_k], 1) if d in relevant), None)
+        # Precision@k: of the k results actually returned, how many were relevant
+        # (distinct from recall, which is out of the *possible* relevant docs).
+        precisions.append(len(found) / len(top) if top else 0.0)
+        # Hit Rate / Success@k: did the query find ANYTHING relevant at all --
+        # a blunter, more team-readable number than nDCG ("we found it 92% of
+        # the time") that a partial/low-ranked hit can still satisfy.
+        hits.append(1.0 if found else 0.0)
+        first = next((i for i, d in enumerate(top, 1) if d in relevant), None)
         rrs.append(1 / first if first else 0.0)
 
     return {
         "ndcg": statistics.fmean(ndcgs) if ndcgs else 0.0,
         "recall": statistics.fmean(recalls) if recalls else 0.0,
+        "precision": statistics.fmean(precisions) if precisions else 0.0,
+        "hit_rate": statistics.fmean(hits) if hits else 0.0,
         "mrr": statistics.fmean(rrs) if rrs else 0.0,
         "p50": statistics.median(latencies_ms) if latencies_ms else 0.0,
         "p95": _percentile(latencies_ms, 95),
@@ -293,6 +321,13 @@ def index_dataset(
         embed_workers=embed_workers,
         store_workers=store_workers,
     )
+
+    # The manifest must record which model actually produced these vectors,
+    # not WorkerConfig's default -- `embedder` is caller-supplied and may be a
+    # different model than the product default, which is the whole point of
+    # comparing runs across models.
+    embedding_model_name = getattr(embedder, "model_name", None) or config.embedding_model_name
+    dimension = len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
 
     # Reset only THIS dataset's own database. (force re-index or fresh index.)
     # chunks FKs to metadata, so drop in that order; vectors has no FK (see
@@ -353,7 +388,8 @@ def index_dataset(
     manifest = {
         "dataset": dataset,
         "split": split,
-        "embedding_model": config.embedding_model_name,
+        "embedding_model": embedding_model_name,
+        "dimension": dimension,
         "db_name": dataset_db_name(dataset),
         "n_docs": indexed,
         "docs_per_sec": indexed / elapsed if elapsed else 0.0,
@@ -373,6 +409,8 @@ def score_dataset(
     embedder,
     queries: int = 50,
     top_k: int = 10,
+    use_reranker: bool = False,
+    reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
 ) -> dict:
     """Score a previously-built index (read-only). Raises NotIndexedError if absent."""
     manifest = read_manifest(dataset)
@@ -387,7 +425,8 @@ def score_dataset(
         metadata_database_url=db_url,
         embedding_model_name=manifest["embedding_model"],
     )
-    service = build_search_service(config, RetrievalConfig(), embedder=embedder)
+    retrieval_config = RetrievalConfig(use_reranker=use_reranker, reranker_model=reranker_model)
+    service = build_search_service(config, retrieval_config, embedder=embedder)
 
     with psycopg.connect(db_url) as conn:
         job_to_doc = {
@@ -412,6 +451,15 @@ def score_dataset(
         "queries": len(judged),
         "docs": len(indexed_docs),
         "top_k": top_k,
+        # Carried through from the manifest (not re-derived from `embedder`)
+        # since the manifest is what actually dictates the stored vector
+        # space -- this is the model/dimension the scores below are for,
+        # which is what you need on hand to compare across runs later.
+        "embedding_model": manifest["embedding_model"],
+        "dimension": manifest.get("dimension"),
+        "indexed_at": manifest.get("indexed_at"),
+        "use_reranker": use_reranker,
+        "reranker_model": reranker_model if use_reranker else None,
     }
 
 
@@ -423,12 +471,136 @@ def save_results(results: dict) -> Path:
     disk under RESULTS_ROOT; returns the file path written.
 
     Separate from the UI's browser download button: this leaves a permanent,
-    timestamped local record so past runs can be compared later without
-    depending on whatever the browser did with a downloaded file.
+    timestamped local record so past runs -- across different embedding
+    models -- can be compared later without depending on whatever the browser
+    did with a downloaded file. Each dataset's report already carries its own
+    ``embedding_model``/``dimension``/``indexed_at`` (see score_dataset), so
+    the saved JSON is self-describing even if the file is moved or renamed;
+    the model name is also folded into the filename for a quick eyeball scan
+    of a results/ directory.
     """
     RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
     names = "-".join(_UNSAFE.sub("_", name) for name in sorted(results))
+    models = sorted({_UNSAFE.sub("_", r.get("embedding_model") or "unknown") for r in results.values()})
+    model_tag = "+".join(models)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    path = RESULTS_ROOT / f"{timestamp}_{names}.json"
-    path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    path = RESULTS_ROOT / f"{timestamp}_{names}_{model_tag}.json"
+    payload = {"saved_at": datetime.now(timezone.utc).isoformat(), "results": results}
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return path
+
+
+# ── run history (A/B tracking across features) ─────────────────────────────
+
+
+def save_run(
+    label: str,
+    dataset: str,
+    reports: dict,
+    *,
+    embedding_model: str | None = None,
+    dimension: int | None = None,
+    top_k: int | None = None,
+    queries: int | None = None,
+    docs: int | None = None,
+    notes: str = "",
+    config: dict | None = None,
+) -> dict:
+    """Append one labeled, comparable run to the persistent history log
+    (RUNS_LOG, JSON Lines -- one record per line, append-only, never rewritten
+    except by delete_run).
+
+    This is the A/B tracking mechanism: every time a RAG feature changes (a
+    reranker gets added, a different embedding model, a new chunking
+    strategy, ...), score the same dataset again, give the run a label
+    describing what's different ("baseline", "+reranker"), and save it here.
+    The Compare tab reads this log to plot the trend across every saved run
+    and diff any two of them -- no spreadsheet, no re-running old
+    configurations to remember what they scored.
+
+    `reports` is score_dataset()'s ``reports`` dict ({strategy: metrics}).
+    `config` is any additional freeform info worth recording about what
+    produced this run, e.g. {"reranker": "ms-marco-MiniLM-L-6-v2"} -- kept
+    schema-free deliberately, since which knobs matter changes as features
+    get added; nothing here needs to change to record a new one.
+    """
+    record = {
+        "run_id": str(uuid.uuid4()),
+        "label": label,
+        "notes": notes,
+        "saved_at": datetime.now(timezone.utc).isoformat(),
+        "dataset": dataset,
+        "reports": reports,
+        "embedding_model": embedding_model,
+        "dimension": dimension,
+        "top_k": top_k,
+        "queries": queries,
+        "docs": docs,
+        "config": config or {},
+    }
+    RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
+    with RUNS_LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+    return record
+
+
+def load_runs(dataset: str | None = None) -> list[dict]:
+    """Load the full saved run history, oldest first, optionally filtered to
+    one dataset. A corrupt/partial line (e.g. a crash mid-write) is skipped
+    rather than failing the whole load."""
+    if not RUNS_LOG.exists():
+        return []
+    runs = []
+    with RUNS_LOG.open(encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                runs.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    if dataset:
+        runs = [r for r in runs if r.get("dataset") == dataset]
+    return runs
+
+
+def delete_run(run_id: str) -> bool:
+    """Remove one run from the history log by id. Returns True if it existed."""
+    runs = load_runs()
+    remaining = [r for r in runs if r.get("run_id") != run_id]
+    if len(remaining) == len(runs):
+        return False
+    with RUNS_LOG.open("w", encoding="utf-8") as f:
+        for r in remaining:
+            f.write(json.dumps(r) + "\n")
+    return True
+
+
+def compare_runs(run_a: dict, run_b: dict, strategy: str) -> list[dict]:
+    """Per-metric delta table between two runs' SAME strategy (dense/sparse/
+    hybrid). Returns rows in METRICS' fixed order, each
+    {metric, label, a, b, delta, delta_pct, improved}, ready for the UI to
+    render directly -- ``improved`` already accounts for metrics where lower
+    is better (latency).
+    """
+    a = (run_a.get("reports") or {}).get(strategy, {})
+    b = (run_b.get("reports") or {}).get(strategy, {})
+    rows = []
+    for key, meta in METRICS.items():
+        va, vb = a.get(key), b.get(key)
+        if va is None or vb is None:
+            continue
+        delta = vb - va
+        delta_pct = (delta / va * 100) if va else (100.0 if vb else 0.0)
+        improved = (delta > 0) if meta["higher_is_better"] else (delta < 0)
+        rows.append({
+            "metric": key,
+            "label": meta["label"],
+            "a": va,
+            "b": vb,
+            "delta": delta,
+            "delta_pct": delta_pct,
+            "improved": improved,
+        })
+    return rows
