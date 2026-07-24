@@ -16,7 +16,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from omnifile.apps.api.routes.ask import router as ask_router
 from omnifile.apps.api.routes.indexing import router as indexing_router
 from omnifile.apps.api.routes.search import router as search_router
+from omnifile.apps.api.routes.settings import router as settings_router
 from omnifile.config.env import load_local_env
+from omnifile.config.generation import GenerationConfig
+from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
 
 logger = logging.getLogger(__name__)
@@ -67,7 +70,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
 
     worker_config = WorkerConfig()
-    app.state.search_service = build_search_service(worker_config)
+    retrieval_config = RetrievalConfig()
+    generation_config = GenerationConfig()
+    app.state.worker_config = worker_config
+    app.state.retrieval_config = retrieval_config
+    app.state.generation_config = generation_config
+    # "groq"/"ollama" tracked explicitly rather than inferred from base_url --
+    # Settings needs to know which one is selected even if a custom base_url
+    # happens to be set. GenerationConfig() defaults to Groq.
+    app.state.provider = "groq"
+
+    app.state.search_service = build_search_service(worker_config, retrieval_config)
     app.state.metadata_db = PostgresMetadataDB(worker_config.metadata_database_url)
     app.state.chunk_store = PostgresChunkStore(worker_config.metadata_database_url)
     app.state.jobs_queue = JobsBuffer(worker_config.metadata_database_url)
@@ -83,6 +96,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # load and one DB connection, not two.
     app.state.answer_service = build_answer_service(
         worker_config,
+        generation_config,
         search_service=app.state.search_service,
         metadata_db=app.state.metadata_db,
     )
@@ -112,3 +126,4 @@ def health() -> dict[str, bool]:
 app.include_router(search_router)
 app.include_router(ask_router)
 app.include_router(indexing_router)
+app.include_router(settings_router)

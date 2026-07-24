@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Optional
 
-from fastapi import APIRouter, Depends, Query as QueryParam
+from fastapi import APIRouter, Depends, Request, Query as QueryParam
 from pydantic import BaseModel
 
 from omnifile.apps.api.dependencies import get_metadata_db, get_search_service
@@ -52,13 +52,20 @@ class SearchResultOut(BaseModel):
 
 @router.get("/search", response_model=list[SearchResultOut])
 def search(
+    request: Request,
     q: str = QueryParam(..., min_length=1),
-    top_k: int = QueryParam(10, ge=1, le=100),
+    top_k: Optional[int] = QueryParam(None, ge=1, le=100),
     strategy: SearchStrategy = QueryParam(SearchStrategy.HYBRID),
     search_service: "ISearchService" = Depends(get_search_service),
     metadata_db: "MetadataDB" = Depends(get_metadata_db),
 ) -> list[SearchResultOut]:
-    results = search_service.search(Query(text=q, top_k=top_k, strategy=strategy))
+    # No caller-supplied top_k falls back to the live, Settings-editable
+    # default (RetrievalConfig.default_top_k on app.state) rather than a
+    # value hardcoded here -- previously this endpoint's "10" was completely
+    # disconnected from RetrievalConfig, so changing that setting would have
+    # done nothing.
+    effective_top_k = top_k if top_k is not None else request.app.state.retrieval_config.default_top_k
+    results = search_service.search(Query(text=q, top_k=effective_top_k, strategy=strategy))
     resolved = (_to_out(r, metadata_db) for r in results)
     return [r for r in resolved if r is not None]
 

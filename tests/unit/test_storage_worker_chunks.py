@@ -63,6 +63,10 @@ class InMemoryMetadataDB(MetadataDB):
     def delete_by_job_id(self, job_id: str) -> bool:
         return self.basic.pop(job_id, None) is not None
 
+    def list_job_ids_by_path_prefix(self, prefix: str) -> list[str]:
+        return [job_id for job_id, meta in self.basic.items()
+                if str(getattr(meta, "path", "")).startswith(prefix)]
+
 
 @pytest.fixture
 def env(tmp_path):
