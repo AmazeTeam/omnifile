@@ -184,3 +184,4 @@ passes on a machine without a database (it just runs fewer tests).
 
 - [`docs/1.SYSTEM.md`](docs/1.SYSTEM.md) — high-level design · [`docs/2.DECISIONS.md`](docs/2.DECISIONS.md) — architectural decisions · [`docs/3.COMPONENTS.md`](docs/3.COMPONENTS.md) — subsystems · [`docs/indexing/`](docs/indexing/) — the indexing engine and pipeline stages.
 - [`docs/retrieval.md`](docs/retrieval.md) — the retrieval layer, chunk store, and benchmark **as built**. [`docs/retrieval_design.md`](docs/retrieval_design.md) is the earlier design draft (see the banner at its top).
+- [`docs/image_indexing.md`](docs/image_indexing.md) — how images (standalone or embedded in documents) are analysed by a VLM and indexed as searchable text, **as built**.
