@@ -16,6 +16,7 @@ from langchain_core.documents import Document
 from omnifile.config.worker import WorkerConfig
 from omnifile.modules.buffer.infrastructure.buffer import (
     ChunksBuffer,
+    ExtractedImagesQueue,
     JobsBuffer,
     MetadataBuffer,
 )
@@ -47,6 +48,7 @@ def env(tmp_path):
     jobs = JobsBuffer(db_url)
     chunks_buffer = ChunksBuffer(db_url)
     metadata_buffer = MetadataBuffer(db_url)
+    extracted_images = ExtractedImagesQueue(db_url)
 
     file_path = tmp_path / "doc.pdf"
     jobs.save({"job_id": job_id, "file_path": str(file_path),
@@ -62,7 +64,7 @@ def env(tmp_path):
     ]
     extractor = FakeMultiPageExtractor(documents)
     chunker = RecursiveChunker(chunk_size=512, chunk_overlap=0)
-    worker = ExtractionWorker(jobs, chunks_buffer, metadata_buffer, extractor, chunker,
+    worker = ExtractionWorker(jobs, chunks_buffer, metadata_buffer, extracted_images, extractor, chunker,
                               WorkerConfig(metadata_database_url=db_url))
 
     yield {"worker": worker, "jobs": jobs, "chunks_buffer": chunks_buffer, "job_id": job_id}

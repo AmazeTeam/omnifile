@@ -40,3 +40,9 @@ class ExtractionOrchestrator:
     def extract(self, path: Path):
         extractor = self._get_extractor(path)
         return extractor.extract(path)
+
+    def extract_images(self, path: Path):
+        """Dispatch to the file's extractor for its embedded images (empty for
+        formats that carry none)."""
+        extractor = self._get_extractor(path)
+        return extractor.extract_images(path)

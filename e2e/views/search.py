@@ -14,7 +14,7 @@ from e2e.lib import runstate
 from e2e.lib.indexing import run_folder_index
 from e2e.lib.logbuf import log
 from e2e.lib.osutil import browse_folder, document_path, open_path
-from e2e.lib.styling import metric_card, mode_pill
+from e2e.lib.styling import kind_badge, metric_card, mode_pill
 
 
 def _render_resume_status(components: dict) -> None:
@@ -55,10 +55,12 @@ def render(components: dict) -> None:
         _render_resume_status(components)
 
     with st.expander("Indexing options", expanded=False):
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3, c4 = st.columns(4)
         extract_w = c1.number_input("Extract workers", 1, 16, 2)
-        embed_w = c2.number_input("Embed workers", 1, 16, 4)
-        store_w = c3.number_input("Store workers", 1, 16, 1)
+        image_w = c2.number_input("Image (VLM) workers", 1, 16, 2,
+                                  help="Concurrent VLM calls for image analysis.")
+        embed_w = c3.number_input("Embed workers", 1, 16, 4)
+        store_w = c4.number_input("Store workers", 1, 16, 1)
 
     col_path, col_browse, col_btn = st.columns([4, 1, 1])
     folder_input = col_path.text_input(
@@ -95,6 +97,7 @@ def render(components: dict) -> None:
                         summary = run_folder_index(
                             components, folder,
                             extract_workers=int(extract_w),
+                            image_workers=int(image_w),
                             embed_workers=int(embed_w),
                             store_workers=int(store_w),
                         )
@@ -177,28 +180,83 @@ def render(components: dict) -> None:
             for position, result in enumerate(results):
                 path = document_path(components, result.job_id)
                 name = path.name if path else f"job {result.job_id[:8]}"
-                with st.expander(f"#{result.rank} · {name} · score {result.score:.4f}",
+                is_image = result.source_kind == "image"
+                icon = "🖼" if is_image else "📄"
+                with st.expander(f"#{result.rank} · {icon} {name} · score {result.score:.4f}",
                                  expanded=(position == 0)):
                     st.markdown(
                         f'<div class="of-card">{mode_pill(result.sources)}'
+                        f'{kind_badge(result.source_kind)}'
                         f'<span style="color:#6b7a90;font-size:.82rem">chunk #{result.chunk_index} '
                         f'· score {result.score:.6f}</span></div>',
                         unsafe_allow_html=True,
                     )
-                    st.write(result.text)
+                    # For an image hit, show the actual image beside its VLM text.
+                    if is_image:
+                        thumb = C.thumbnail_path(components, result.job_id, result.image_index)
+                        if thumb and Path(thumb).exists():
+                            img_col, txt_col = st.columns([1, 2])
+                            img_col.image(thumb, use_container_width=True)
+                            txt_col.write(result.text)
+                        else:
+                            st.write(result.text)
+                            st.caption("(image file no longer on disk — showing VLM text only)")
+                    else:
+                        st.write(result.text)
+
                     bits = []
+                    if is_image:
+                        bits.append(f"image #{result.image_index}")
                     if result.page_number is not None:
                         bits.append(f"page {result.page_number}")
-                    if result.section_title:
+                    if result.section_title and not is_image:
                         bits.append(f"section “{result.section_title}”")
                     if bits:
                         st.caption("Provenance: " + " · ".join(bits))
-                    st.markdown(f'<div class="of-path">📄 {path or "path unavailable"}</div>',
+                    st.markdown(f'<div class="of-path">{icon} {path or "path unavailable"}</div>',
                                 unsafe_allow_html=True)
-                    if path and st.button("📂 Open file", key=f"open-{position}"):
+                    if path and st.button("📂 Open source file", key=f"open-{position}"):
                         ok, message = open_path(path)
                         st.session_state.notice = ("success" if ok else "warning", message)
                         st.rerun()
+
+    # ── Browse chunks ─────────────────────────────────────────────────────
+    with st.expander("📄 Browse indexed chunks"):
+        st.caption("The raw searchable units. Text chunks come from documents; "
+                   "image chunks are the VLM's caption + transcription of an image.")
+        bc1, bc2 = st.columns([1, 1])
+        kind_choice = bc1.selectbox("Show", ["all", "text only", "image only"], key="chunk_kind")
+        limit = bc2.slider("Max chunks", 5, 200, 30, key="chunk_limit")
+        kind = {"text only": "text", "image only": "image"}.get(kind_choice)
+        if stats["chunks"] == 0:
+            st.info("No chunks yet — index a folder first.")
+        else:
+            for row in C.browse_chunks(components, kind=kind, limit=limit):
+                where = ""
+                if row["source_kind"] == "image":
+                    where = f" · image #{row['image_index']}"
+                    if row["page_number"] is not None:
+                        where += f" · page {row['page_number']}"
+                st.markdown(
+                    f'{kind_badge(row["source_kind"])}'
+                    f'<span style="color:#6b7a90;font-size:.8rem">'
+                    f'vector_id {row["vector_id"]}{where}</span>',
+                    unsafe_allow_html=True,
+                )
+                preview = row["text"][:400] + ("…" if len(row["text"]) > 400 else "")
+                # For an image chunk, show the image itself next to its VLM text.
+                if row["source_kind"] == "image":
+                    thumb = C.thumbnail_path(components, row["job_id"], row["image_index"])
+                    if thumb and Path(thumb).exists():
+                        img_col, txt_col = st.columns([1, 2])
+                        img_col.image(thumb, use_container_width=True)
+                        txt_col.write(preview)
+                    else:
+                        st.write(preview)
+                        st.caption("(image file not on disk — VLM text only)")
+                else:
+                    st.write(preview)
+                st.divider()
 
     # ── Index management ──────────────────────────────────────────────────
     with st.expander("🧹 Index management (danger zone)"):

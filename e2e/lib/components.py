@@ -190,6 +190,111 @@ def clear_main_index(components: dict) -> None:
     reset_search_service()
 
 
+# ── Chunk / image inspection (read-only) ──────────────────────────────────
+_IMAGE_EXTS = ("jpg", "jpeg", "png", "gif", "bmp", "webp", "tiff")
+
+
+def _db_url(components: dict) -> str:
+    return components["config"].metadata_database_url
+
+
+def browse_chunks(components: dict, kind: str | None = None, limit: int = 50) -> list[dict]:
+    """Raw rows from the permanent chunks table (optionally filtered to
+    'text' or 'image'), newest files first, for the chunk browser."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    where, params = "", []
+    if kind:
+        where = "WHERE source_kind = %s"
+        params.append(kind)
+    with psycopg.connect(_db_url(components), row_factory=dict_row) as conn:
+        return conn.execute(
+            f"SELECT * FROM chunks {where} ORDER BY job_id, image_index, chunk_index LIMIT %s",
+            (*params, limit),
+        ).fetchall()
+
+
+def list_images(components: dict) -> list[dict]:
+    """Every indexed image with its VLM-derived text + a thumbnail path.
+
+    Combines images embedded in documents (extracted_images) with standalone
+    image files (metadata rows whose extension is an image type), each joined to
+    the image chunk text the VLM produced (caption + transcription)."""
+    import os
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    with psycopg.connect(_db_url(components), row_factory=dict_row) as conn:
+        embedded = conn.execute(
+            "SELECT * FROM extracted_images ORDER BY job_id, image_index"
+        ).fetchall()
+        chunk_rows = conn.execute(
+            "SELECT job_id, image_index, "
+            "string_agg(text, E'\n\n' ORDER BY chunk_index) AS text "
+            "FROM chunks WHERE source_kind = 'image' GROUP BY job_id, image_index"
+        ).fetchall()
+        standalone = conn.execute(
+            "SELECT job_id, name, path FROM metadata WHERE lower(extension) = ANY(%s)",
+            (list(_IMAGE_EXTS),),
+        ).fetchall()
+        meta = {
+            r["job_id"]: r
+            for r in conn.execute("SELECT job_id, name, path FROM metadata").fetchall()
+        }
+
+    text_map = {(r["job_id"], r["image_index"]): r["text"] for r in chunk_rows}
+
+    def label(row: dict) -> str:
+        return row.get("name") or (
+            os.path.basename(row["path"]) if row.get("path") else row["job_id"][:8]
+        )
+
+    images: list[dict] = []
+    for r in embedded:
+        parent = meta.get(r["job_id"], {})
+        images.append({
+            "kind": "embedded",
+            "parent": label(parent) if parent else r["job_id"][:8],
+            "page": r["page_number"],
+            "image_index": r["image_index"],
+            "thumb": r["image_path"],
+            "status": r["status"],
+            "text": text_map.get((r["job_id"], r["image_index"])),
+        })
+    for r in standalone:
+        images.append({
+            "kind": "standalone",
+            "parent": label(r),
+            "page": None,
+            "image_index": 0,
+            "thumb": r["path"],
+            "status": "done" if (r["job_id"], 0) in text_map else "no searchable content",
+            "text": text_map.get((r["job_id"], 0)),
+        })
+    return images
+
+
+def thumbnail_path(components: dict, job_id: str, image_index: int) -> str | None:
+    """File path to show for an image search result/citation: the scratch file
+    for an embedded image, or the original file for a standalone image."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    with psycopg.connect(_db_url(components), row_factory=dict_row) as conn:
+        row = conn.execute(
+            "SELECT image_path FROM extracted_images WHERE job_id = %s AND image_index = %s",
+            (job_id, image_index),
+        ).fetchone()
+        if row and row["image_path"]:
+            return row["image_path"]
+        meta = conn.execute(
+            "SELECT path FROM metadata WHERE job_id = %s", (job_id,)
+        ).fetchone()
+        return meta["path"] if meta else None
+
+
 # ── LLM status / connectivity ─────────────────────────────────────────────
 
 

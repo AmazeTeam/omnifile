@@ -5,14 +5,19 @@ from pathlib import Path
 from enum import Enum
 
 
-# REVIEW FIX (#18): shared job-status vocabulary matching the documented pipeline state machine
+# Represents the lifecycle states of an indexing job.
 class JobStatus(str, Enum):
     QUEUED_EXTRACT = "queued_extract"
     EXTRACTING = "extracting"
-    # Scaffolding for the (not-yet-wired) image analysis stage -- nothing sets
-    # a job to these statuses yet. See modules/image_analysis/.
+    # Image analysis states. QUEUED_ANALYZE_IMAGE / ANALYZING_IMAGE apply to a
+    # single image unit -- either a standalone image *job* (jobs table) or an
+    # embedded-image *row* (extracted_images table). ANALYZING_IMAGES (plural)
+    # is the parent-document barrier: a document parks here after extraction
+    # until every image it emitted has reached a terminal state, at which point
+    # it is released to QUEUED_EMBED so its text + image chunks store atomically.
     QUEUED_ANALYZE_IMAGE = "queued_analyze_image"
     ANALYZING_IMAGE = "analyzing_image"
+    ANALYZING_IMAGES = "analyzing_images"
     QUEUED_EMBED = "queued_embed"
     EMBEDDING = "embedding"
     QUEUED_STORE = "queued_store"
@@ -21,7 +26,7 @@ class JobStatus(str, Enum):
     FAILED = "failed"
 
 
-# REVIEW FIX (post-merge): consumers import BasicMetadata; a branch rename to FileMetadata broke them
+# Stores basic filesystem metadata discovered for a file.
 @dataclass
 class BasicMetadata:
     path: Path
@@ -32,6 +37,17 @@ class BasicMetadata:
     last_modified: datetime | None
 
 
+# Represents a single extracted text chunk ready for embedding.
+#
+# A chunk is identified within its job by the composite (image_index,
+# chunk_index): ``image_index == -1`` marks ordinary document text, while
+# ``image_index >= 0`` marks text derived from the m-th image (its VLM caption +
+# transcription). This keeps image-derived chunks from colliding with the
+# document's own text chunks under the same job_id. ``source_kind`` is the
+# human-readable tag ("text" / "image") that rides along for citations.
+_TEXT_SOURCE = -1
+
+
 @dataclass
 class ChunkData:
     job_id: str
@@ -39,6 +55,8 @@ class ChunkData:
     text: str
     start_offset: int
     end_offset: int
+    image_index: int = _TEXT_SOURCE
+    source_kind: str = "text"
     # Set by the caller (ExtractionWorker), not IChunker itself: a chunker
     # only ever sees one page/slide's text at a time, so it has no concept of
     # which page that is -- see stage_workers.py.
@@ -48,6 +66,7 @@ class ChunkData:
     section_title: str | None = None
 
 
+# Stores AI- or extractor-derived metadata about a document.
 @dataclass
 class InferredMetadata:
     title: str | None
@@ -56,11 +75,7 @@ class InferredMetadata:
     language: str | None
     summary: str | None
 
-
-# ── Permanent-store records ───────────────────────────────────────────────
 # What the durable stores read back, as opposed to the in-flight shapes above.
-
-
 @dataclass
 class MetadataRecord:
     """A file's combined permanent metadata (one row per file)."""
@@ -77,7 +92,10 @@ class ChunkRecord:
     """One permanently stored chunk, keyed by the vector id.
 
     ``vector_id`` is what a search returns; the rest is what a citation needs
-    (the text itself plus where it came from inside the document).
+    (the text itself plus where it came from inside the document). ``image_index``
+    / ``source_kind`` distinguish a document's own text (image_index == -1) from
+    text derived from an embedded/standalone image (image_index >= 0), so a
+    citation can read "image 2, page 5".
     """
 
     vector_id: int
@@ -88,11 +106,11 @@ class ChunkRecord:
     section_title: str | None = None
     start_offset: int | None = None
     end_offset: int | None = None
+    image_index: int = -1
+    source_kind: str = "text"
 
 
-# ── Embedding ─────────────────────────────────────────────────────────────
-
-
+# Holds the embedding vector generated for a text chunk.
 @dataclass
 class EmbeddingResult:
     vector: list[float]
@@ -134,7 +152,13 @@ class RetrievalCandidate:
 
 @dataclass
 class SearchResult:
-    """A fused, text-resolved hit returned by the search service."""
+    """A fused, text-resolved hit returned by the search service.
+
+    ``source_kind`` / ``image_index`` tell a caller whether the hit is document
+    text (source_kind == "text", image_index == -1) or text derived from an
+    image (source_kind == "image", image_index >= 0) -- so the UI/agent can show
+    "this result is image 2 on page 5" rather than just a text snippet.
+    """
 
     vector_id: int
     job_id: str
@@ -147,6 +171,8 @@ class SearchResult:
     end_offset: int | None = None
     page_number: int | None = None
     section_title: str | None = None
+    source_kind: str = "text"
+    image_index: int = -1
     # Set only when a reranker ran: the pre-rerank (dense+BM25+RRF) score,
     # preserved alongside `score` (which becomes the rerank score in that
     # case) so you can see what the reranker changed, not just the end
@@ -222,6 +248,8 @@ class Citation:
     path: str | None = None
     page_number: int | None = None
     section_title: str | None = None
+    source_kind: str = "text"
+    image_index: int = -1
 
 
 @dataclass
@@ -235,17 +263,19 @@ class Answer:
     completion_tokens: int | None = None
 
 
-# ── Image analysis (scaffolding) ────────────────────────────────────────
-# Contracts + dataclasses for the not-yet-wired image analysis stage: no
-# concrete analyzer exists yet (see modules/image_analysis/infrastructure/),
-# and discovery does not route image files here. Kept additive and inert
-# until real analyzers land.
+# ── Image analysis (VLM) ─────────────────────────────────────────────────
+# One vision-language model call per image replaces the former multi-model
+# pipeline (caption / OCR / detection / scene / classifier). The VLM returns a
+# caption, a verbatim text transcription, and its own judgement of whether the
+# image carries meaningful content -- decorative images (logos, icons, bullets)
+# are flagged non-indexable so they don't pollute the search index.
 
 
 @dataclass(slots=True)
 class ImageContext:
     """Where an image came from: a standalone file, or embedded in a document
-    at a given page/position."""
+    at a given page/position. ``image_index`` is the 0-based index of the image
+    within its parent document (0 for a standalone image)."""
 
     image_path: Path
     parent_document: Path | None = None
@@ -254,45 +284,21 @@ class ImageContext:
     bounding_box: tuple[int, int, int, int] | None = None
 
 
-class ImageType(str, Enum):
-    PHOTO = "photo"
-    SCREENSHOT = "screenshot"
-    DOCUMENT = "document"
-    CHART = "chart"
-    DIAGRAM = "diagram"
-    TABLE = "table"
-    LOGO = "logo"
-    UNKNOWN = "unknown"
-
-
 @dataclass(slots=True)
-class ImageAnalysisResult:
-    """The combined output of the analysis pipeline for one image."""
+class ImageAnalysis:
+    """The VLM's structured output for one image.
 
-    context: ImageContext
-    image_type: ImageType | None = None
-    caption: str | None = None
-    ocr_text: str | None = None
-    detected_objects: list[str] = field(default_factory=list)
-    scene: str | None = None
-    metadata: dict[str, str] = field(default_factory=dict)
+    ``caption`` is a semantic description; ``text`` is a verbatim transcription
+    of any readable text (screenshots, tables, labelled diagrams all fold in
+    here); ``indexable`` is False for decorative/empty images that should not be
+    embedded. ``searchable_text`` composes the two into the blob that gets
+    chunked and embedded.
+    """
 
+    caption: str = ""
+    text: str = ""
+    indexable: bool = True
 
-@dataclass(slots=True)
-class CaptionResult:
-    caption: str
-
-
-@dataclass(slots=True)
-class OCRResult:
-    text: str
-
-
-@dataclass(slots=True)
-class ObjectDetectionResult:
-    labels: list[str] = field(default_factory=list)
-
-
-@dataclass(slots=True)
-class SceneResult:
-    scene: str | None = None
+    def searchable_text(self) -> str:
+        parts = [p.strip() for p in (self.caption, self.text) if p and p.strip()]
+        return "\n\n".join(parts)

@@ -99,7 +99,7 @@ def env(tmp_path):
            "vector_store": vector_store, "chunks_buffer": chunks_buffer,
            "job_id": job_id}
 
-    owned = [chunk_vector_id(job_id, i) for i in range(len(CHUNK_TEXTS))]
+    owned = [chunk_vector_id(job_id, -1, i) for i in range(len(CHUNK_TEXTS))]
     vector_store.remove(np.array(owned, dtype=np.int64))
     jobs.delete_by_job_id(job_id)  # cascades to the buffer tables
 
@@ -117,7 +117,7 @@ def test_stored_vector_ids_match_the_pgvector_ids(env):
     job_id = env["job_id"]
     env["worker"].run_once()
 
-    expected = {chunk_vector_id(job_id, i) for i in range(len(CHUNK_TEXTS))}
+    expected = {chunk_vector_id(job_id, -1, i) for i in range(len(CHUNK_TEXTS))}
     assert {c.vector_id for c in env["chunk_store"].get_all()} == expected
     assert all(vector_id in env["vector_store"] for vector_id in expected)
 
@@ -158,7 +158,7 @@ def test_reprocessing_the_same_job_is_idempotent(env):
     env["worker"].run_once()
 
     assert len(env["chunk_store"].get_all()) == len(CHUNK_TEXTS)
-    owned = [chunk_vector_id(job_id, i) for i in range(len(CHUNK_TEXTS))]
+    owned = [chunk_vector_id(job_id, -1, i) for i in range(len(CHUNK_TEXTS))]
     assert all(vid in env["vector_store"] for vid in owned)
 
 
@@ -168,4 +168,4 @@ def test_vector_ids_by_job_are_exact_and_ordered(env):
     env["worker"].run_once()
 
     owned = env["chunk_store"].get_vector_ids_by_job(job_id)
-    assert owned == sorted(chunk_vector_id(job_id, i) for i in range(len(CHUNK_TEXTS)))
+    assert owned == sorted(chunk_vector_id(job_id, -1, i) for i in range(len(CHUNK_TEXTS)))

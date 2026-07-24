@@ -129,6 +129,8 @@ class HybridSearchService(ISearchService):
                     end_offset=chunk.end_offset,
                     page_number=chunk.page_number,
                     section_title=chunk.section_title,
+                    source_kind=chunk.source_kind,
+                    image_index=chunk.image_index,
                 )
             )
         return results

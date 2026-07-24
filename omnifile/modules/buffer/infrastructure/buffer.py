@@ -19,6 +19,7 @@ _ACTIVE_STATUSES = (
     JobStatus.EXTRACTING.value,
     JobStatus.QUEUED_ANALYZE_IMAGE.value,
     JobStatus.ANALYZING_IMAGE.value,
+    JobStatus.ANALYZING_IMAGES.value,
     JobStatus.QUEUED_EMBED.value,
     JobStatus.EMBEDDING.value,
     JobStatus.QUEUED_STORE.value,
@@ -185,6 +186,37 @@ class JobsBuffer(IJobQueue, PostgresBase):
         )
         return {row["status"]: row["n"] for row in rows}
 
+    def release_parent_if_ready(
+        self,
+        job_id: str,
+        from_status: str = JobStatus.ANALYZING_IMAGES.value,
+        to_status: str = JobStatus.QUEUED_EMBED.value,
+    ) -> bool:
+        """Release a document from the image barrier once all its images are done.
+
+        Atomic fan-in: flip ``job_id`` from ``from_status`` to ``to_status`` iff
+        it is still parked at the barrier AND none of its extracted_images rows
+        are still non-terminal. The single guarded UPDATE makes this race-safe --
+        several image workers may call it concurrently as they each finish the
+        last image; only the one that observes an all-terminal set wins, and a
+        premature call (extraction still enqueuing) no-ops because the row is not
+        yet at ``from_status``. Returns True if this call performed the release.
+        """
+        with self._conn() as conn:
+            cur = conn.execute(
+                """UPDATE jobs SET status = %s, updated_at = %s
+                   WHERE job_id = %s AND status = %s
+                     AND NOT EXISTS (
+                         SELECT 1 FROM extracted_images
+                         WHERE job_id = %s
+                           AND status NOT IN (%s, %s)
+                     )""",
+                (to_status, _now(), job_id, from_status, job_id,
+                 JobStatus.DONE.value, JobStatus.FAILED.value),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
 
 class ExtractedImagesQueue(IImageJobQueue, PostgresBase):
     """Queue for images extracted from documents. Many rows can share one
@@ -246,6 +278,22 @@ class ExtractedImagesQueue(IImageJobQueue, PostgresBase):
             (job_id,),
         )
 
+    def has_unfinished(self, job_id: str) -> bool:
+        """True while any of ``job_id``'s images has not reached done/failed."""
+        row = self._fetchone(
+            "SELECT 1 FROM extracted_images WHERE job_id = %s AND status NOT IN (%s, %s) LIMIT 1",
+            (job_id, JobStatus.DONE.value, JobStatus.FAILED.value),
+        )
+        return row is not None
+
+    def list_by_status(self, status: str) -> List[dict]:
+        """All image rows currently in ``status`` (oldest first). Used by
+        housekeeping to retry failed images and recover stuck ones."""
+        return self._fetchall(
+            "SELECT * FROM extracted_images WHERE status = %s ORDER BY updated_at ASC",
+            (status,),
+        )
+
     def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM extracted_images WHERE job_id = %s", (job_id,))
 
@@ -298,24 +346,27 @@ class MetadataBuffer(IArtifactBuffer, PostgresBase):
         self._execute("DELETE FROM metadata_buffer WHERE job_id = %s", (job_id,))
 
 class ChunksBuffer(IArtifactBuffer, PostgresBase):
-    """Buffer for extracted text chunks. PK is (job_id, chunk_index)."""
+    """Buffer for chunk text. PK is (job_id, image_index, chunk_index): text
+    chunks carry image_index = -1, image-derived chunks carry image_index >= 0,
+    so both can coexist under one job without colliding."""
 
     def __init__(self, database_url: str | None = None):
         PostgresBase.__init__(self, database_url)
 
     _INSERT_SQL = """INSERT INTO chunks_buffer
-               (job_id, chunk_index, text, start_offset, end_offset,
+               (job_id, image_index, chunk_index, source_kind, text, start_offset, end_offset,
                 page_number, section_title, paragraph_index, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-               ON CONFLICT (job_id, chunk_index) DO UPDATE SET
-                   text = EXCLUDED.text, start_offset = EXCLUDED.start_offset,
-                   end_offset = EXCLUDED.end_offset, page_number = EXCLUDED.page_number,
-                   section_title = EXCLUDED.section_title, paragraph_index = EXCLUDED.paragraph_index,
-                   created_at = EXCLUDED.created_at"""
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (job_id, image_index, chunk_index) DO UPDATE SET
+                   source_kind = EXCLUDED.source_kind, text = EXCLUDED.text,
+                   start_offset = EXCLUDED.start_offset, end_offset = EXCLUDED.end_offset,
+                   page_number = EXCLUDED.page_number, section_title = EXCLUDED.section_title,
+                   paragraph_index = EXCLUDED.paragraph_index, created_at = EXCLUDED.created_at"""
 
     @staticmethod
     def _row(record: dict) -> tuple:
-        return (record["job_id"], record["chunk_index"], record["text"],
+        return (record["job_id"], record.get("image_index", -1), record["chunk_index"],
+                record.get("source_kind", "text"), record["text"],
                 record.get("start_offset"), record.get("end_offset"),
                 record.get("page_number"), record.get("section_title"),
                 record.get("paragraph_index"), _now())
@@ -330,79 +381,30 @@ class ChunksBuffer(IArtifactBuffer, PostgresBase):
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
         return self._fetchall(
-            "SELECT * FROM chunks_buffer WHERE job_id = %s ORDER BY chunk_index ASC",
+            "SELECT * FROM chunks_buffer WHERE job_id = %s ORDER BY image_index ASC, chunk_index ASC",
             (job_id,)
         )
 
     def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM chunks_buffer WHERE job_id = %s", (job_id,))
 
-class ImageAnalysisBuffer(IArtifactBuffer, PostgresBase):
-    """Buffer for image analysis results. PK is (job_id, image_index).
-
-    Scaffolding: nothing currently writes to this table -- see
-    modules/image_analysis/application/image_worker.py.
-    """
-
-    def __init__(self, database_url: str | None = None):
-        PostgresBase.__init__(self, database_url)
-
-    _INSERT_SQL = """INSERT INTO image_analysis_buffer
-               (job_id, image_index, image_path, parent_document, page_number,
-                bbox_x0, bbox_y0, bbox_x1, bbox_y1, image_type, caption,
-                ocr_text, detected_objects, scene, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-               ON CONFLICT (job_id, image_index) DO UPDATE SET
-                   image_path = EXCLUDED.image_path, parent_document = EXCLUDED.parent_document,
-                   page_number = EXCLUDED.page_number, bbox_x0 = EXCLUDED.bbox_x0,
-                   bbox_y0 = EXCLUDED.bbox_y0, bbox_x1 = EXCLUDED.bbox_x1, bbox_y1 = EXCLUDED.bbox_y1,
-                   image_type = EXCLUDED.image_type, caption = EXCLUDED.caption,
-                   ocr_text = EXCLUDED.ocr_text, detected_objects = EXCLUDED.detected_objects,
-                   scene = EXCLUDED.scene, created_at = EXCLUDED.created_at"""
-
-    @staticmethod
-    def _row(record: dict) -> tuple:
-        bbox = record.get("bounding_box") or (None, None, None, None)
-        return (record["job_id"], record["image_index"], record["image_path"],
-                record.get("parent_document"), record.get("page_number"),
-                *bbox, record.get("image_type"), record.get("caption"),
-                record.get("ocr_text"), json.dumps(record.get("detected_objects") or []),
-                record.get("scene"), _now())
-
-    def save(self, record: dict) -> str:
-        self._execute(self._INSERT_SQL, self._row(record))
-        return record["job_id"]
-
-    def save_many(self, records: List[dict]) -> None:
-        self._executemany(self._INSERT_SQL, [self._row(r) for r in records])
-
-    def get_by_job_id(self, job_id: str) -> List[dict]:
-        rows = self._fetchall(
-            "SELECT * FROM image_analysis_buffer WHERE job_id = %s ORDER BY image_index ASC",
-            (job_id,),
-        )
-        for row in rows:
-            row["detected_objects"] = json.loads(row["detected_objects"])
-        return rows
-
-    def delete_by_job_id(self, job_id: str) -> None:
-        self._execute("DELETE FROM image_analysis_buffer WHERE job_id = %s", (job_id,))
-
 class VectorBuffer(IArtifactBuffer, PostgresBase):
-    """Buffer for embedding vectors. PK is (job_id, chunk_index)."""
+    """Buffer for embedding vectors. PK is (job_id, image_index, chunk_index),
+    matching ChunksBuffer so a vector maps back to exactly its chunk."""
 
     def __init__(self, database_url: str | None = None):
         PostgresBase.__init__(self, database_url)
 
     _INSERT_SQL = (
-        "INSERT INTO vector_buffer (job_id, chunk_index, vector, created_at) "
-        "VALUES (%s, %s, %s, %s) "
-        "ON CONFLICT (job_id, chunk_index) DO UPDATE SET vector = EXCLUDED.vector, created_at = EXCLUDED.created_at"
+        "INSERT INTO vector_buffer (job_id, image_index, chunk_index, vector, created_at) "
+        "VALUES (%s, %s, %s, %s, %s) "
+        "ON CONFLICT (job_id, image_index, chunk_index) DO UPDATE SET "
+        "vector = EXCLUDED.vector, created_at = EXCLUDED.created_at"
     )
 
     @staticmethod
     def _row(record: dict) -> tuple:
-        return (record["job_id"], record["chunk_index"],
+        return (record["job_id"], record.get("image_index", -1), record["chunk_index"],
                 json.dumps(record["vector"]), _now())
 
     def save(self, record: dict) -> str:
@@ -415,7 +417,7 @@ class VectorBuffer(IArtifactBuffer, PostgresBase):
 
     def get_by_job_id(self, job_id: str) -> List[dict]:
         rows = self._fetchall(
-            "SELECT * FROM vector_buffer WHERE job_id = %s ORDER BY chunk_index ASC",
+            "SELECT * FROM vector_buffer WHERE job_id = %s ORDER BY image_index ASC, chunk_index ASC",
             (job_id,)
         )
         for row in rows:

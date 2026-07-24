@@ -134,6 +134,8 @@ class AnswerService:
                     path=self._path_for(result.job_id),
                     page_number=result.page_number,
                     section_title=result.section_title,
+                    source_kind=result.source_kind,
+                    image_index=result.image_index,
                 )
             )
         return citations

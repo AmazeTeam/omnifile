@@ -20,6 +20,7 @@ def run_folder_index(
     folder: Path,
     *,
     extract_workers: int = 2,
+    image_workers: int = 2,
     embed_workers: int = 4,
     store_workers: int = 1,
 ) -> dict:
@@ -31,6 +32,7 @@ def run_folder_index(
         metadata_database_url=base.metadata_database_url,
         embedding_model_name=base.embedding_model_name,
         extract_workers=extract_workers,
+        image_analysis_workers=image_workers,
         embed_workers=embed_workers,
         store_workers=store_workers,
     )

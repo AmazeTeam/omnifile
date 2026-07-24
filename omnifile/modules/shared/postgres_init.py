@@ -36,14 +36,16 @@ CHUNKS_TABLE = """
     CREATE TABLE IF NOT EXISTS chunks (
         vector_id BIGINT PRIMARY KEY,
         job_id TEXT NOT NULL REFERENCES metadata(job_id) ON DELETE CASCADE,
+        image_index INTEGER NOT NULL DEFAULT -1,
         chunk_index INTEGER NOT NULL,
+        source_kind TEXT NOT NULL DEFAULT 'text',
         text TEXT NOT NULL,
         page_number INTEGER,
         section_title TEXT,
         start_offset INTEGER,
         end_offset INTEGER,
         created_at TIMESTAMPTZ NOT NULL,
-        UNIQUE (job_id, chunk_index)
+        UNIQUE (job_id, image_index, chunk_index)
     );
     CREATE INDEX IF NOT EXISTS idx_chunks_job ON chunks(job_id);
 """

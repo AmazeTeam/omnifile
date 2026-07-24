@@ -41,10 +41,16 @@ METADATA_TABLE = """
     );
 """
 
+# A chunk is identified within a job by (image_index, chunk_index):
+# image_index = -1 is the document's own text; image_index >= 0 is text derived
+# from the m-th image. The composite key keeps image-derived chunks from
+# colliding with the document's text chunks under the same job_id.
 CHUNKS_TABLE = """
     CREATE TABLE IF NOT EXISTS chunks_buffer (
         job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+        image_index INTEGER NOT NULL DEFAULT -1,
         chunk_index INTEGER NOT NULL,
+        source_kind TEXT NOT NULL DEFAULT 'text',
         text TEXT NOT NULL,
         start_offset INTEGER,
         end_offset INTEGER,
@@ -52,7 +58,7 @@ CHUNKS_TABLE = """
         section_title TEXT,
         paragraph_index INTEGER,
         created_at TEXT NOT NULL,
-        PRIMARY KEY (job_id, chunk_index)
+        PRIMARY KEY (job_id, image_index, chunk_index)
     );
     CREATE INDEX IF NOT EXISTS idx_chunks_buffer_job ON chunks_buffer(job_id);
 """
@@ -60,17 +66,20 @@ CHUNKS_TABLE = """
 VECTORS_TABLE = """
     CREATE TABLE IF NOT EXISTS vector_buffer (
         job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+        image_index INTEGER NOT NULL DEFAULT -1,
         chunk_index INTEGER NOT NULL,
         vector TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        PRIMARY KEY (job_id, chunk_index)
+        PRIMARY KEY (job_id, image_index, chunk_index)
     );
     CREATE INDEX IF NOT EXISTS idx_vector_buffer_job ON vector_buffer(job_id);
 """
 
-# Scaffolding for the (not-yet-wired) image analysis stage -- see
-# modules/image_analysis/application/image_worker.py. Additive: nothing in the
-# text pipeline reads these tables yet.
+# Queue of images pulled out of documents by the extraction stage. Each row is
+# one embedded image awaiting VLM analysis; many rows share one parent job_id.
+# A parent document parked in 'analyzing_images' is released to 'queued_embed'
+# once none of its extracted_images rows are still non-terminal (see
+# image_analysis.application.image_worker + housekeeping).
 EXTRACTED_IMAGES_TABLE = """
     CREATE TABLE IF NOT EXISTS extracted_images (
         image_id TEXT PRIMARY KEY,
@@ -94,29 +103,12 @@ EXTRACTED_IMAGES_TABLE = """
     CREATE INDEX IF NOT EXISTS idx_extracted_images_job ON extracted_images(job_id);
 """
 
-IMAGE_ANALYSIS_TABLE = """
-    CREATE TABLE IF NOT EXISTS image_analysis_buffer (
-        job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
-        image_index INTEGER NOT NULL,
-        image_path TEXT NOT NULL,
-        parent_document TEXT,
-        page_number INTEGER,
-        bbox_x0 INTEGER,
-        bbox_y0 INTEGER,
-        bbox_x1 INTEGER,
-        bbox_y1 INTEGER,
-        image_type TEXT,
-        caption TEXT,
-        ocr_text TEXT,
-        detected_objects TEXT,
-        scene TEXT,
-        created_at TEXT NOT NULL,
-        PRIMARY KEY (job_id, image_index)
-    );
-    CREATE INDEX IF NOT EXISTS idx_image_analysis_buffer_job ON image_analysis_buffer(job_id);
-"""
+# NOTE: the former image_analysis_buffer table is gone. A VLM's output is just
+# text (caption + transcription), so it is written straight into chunks_buffer
+# as image-derived chunks (image_index >= 0) and flows through the normal
+# embed/store path -- no separate analysis-artifact table is needed.
 
 ALL_TABLES = [
     JOBS_TABLE, METADATA_TABLE, CHUNKS_TABLE, VECTORS_TABLE,
-    EXTRACTED_IMAGES_TABLE, IMAGE_ANALYSIS_TABLE,
+    EXTRACTED_IMAGES_TABLE,
 ]
