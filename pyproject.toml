@@ -39,7 +39,15 @@ dependencies = [
     "openai",
 
     # embedding
+    # REVIEW FIX (#2): valid PEP 621 requirement strings (were invalid Poetry-style entries)
     "sentence-transformers",
+    # `pip install -e .` alone always resolves this to the CPU-only build --
+    # PyPI doesn't host CUDA wheels, and a plain dependency entry here can't
+    # pin a GPU build without breaking installs on machines with no NVIDIA
+    # GPU (or a different CUDA version). If you have a CUDA-capable GPU,
+    # install the matching build afterwards, e.g
+    # pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0
+    # SentenceTransformer auto-detects CUDA; no code changes needed.
     "torch",
     "transformers",
     "Pillow",
@@ -49,13 +57,6 @@ dependencies = [
 
     # Config / secrets loading (.env)
     "python-dotenv",
-
-    # embedding
-    "sentence-transformers",
-    # REVIEW FIX (#2): valid PEP 621 requirement strings (were invalid Poetry-style entries)
-    "torch",
-    "transformers",
-    "Pillow",
 ]
 
 [project.optional-dependencies]

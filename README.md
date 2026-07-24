@@ -62,6 +62,28 @@ Pick only the extras you need — they combine:
 > `sentence_transformers`, `pgvector`, etc. almost always means a different interpreter — check with
 > `python -c "import sys; print(sys.executable)"`.
 
+### GPU acceleration (optional)
+
+`pip install -e .` always resolves `torch` to the **CPU-only** build — PyPI doesn't host CUDA
+wheels, and pinning one here would break installs on machines with no NVIDIA GPU (or a different
+CUDA version). If you have a CUDA-capable GPU, install the matching build afterwards:
+
+```bash
+# check your driver's max supported CUDA version first
+nvidia-smi                           # look for "CUDA Version: X.Y" in the header
+
+# then install a torch build for a CUDA version <= that (cu126/cu130/cu132 etc.)
+pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0
+```
+
+`sentence-transformers` auto-detects CUDA — no code changes needed. Verify it took:
+
+```bash
+python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+```
+
+Confirmed working: `torch==2.13.0+cu130` on a GTX 1650 SUPER, ~6x embedding throughput vs CPU.
+
 ---
 
 ## Configuration (`.env`)
