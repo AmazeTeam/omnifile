@@ -17,8 +17,42 @@ from e2e.lib.osutil import browse_folder, document_path, open_path
 from e2e.lib.styling import metric_card, mode_pill
 
 
+def _render_resume_status(components: dict) -> None:
+    """Show unfinished job counts left from a previous run, if any.
+
+    Job state lives in PostgreSQL, so it survives a closed tab or a restarted
+    server; a job caught mid-stage is reclaimed to 'queued_*' automatically
+    the next time you click Index (see TextIndexingEngine.start()). This
+    panel is what lets you actually *see* that state rather than trust it.
+    """
+    try:
+        counts = components["jobs"].status_counts()
+    except Exception:  # noqa: BLE001 - DB hiccup; the rest of the page still works
+        return
+    pending = {status: n for status, n in counts.items() if status != "done"}
+    if not pending:
+        return
+    in_flight = sum(n for status, n in pending.items() if status.endswith("ing"))
+    queued = sum(n for status, n in pending.items() if status.startswith("queued_"))
+    failed = pending.get("failed", 0)
+    bits = []
+    if queued:
+        bits.append(f"{queued} queued")
+    if in_flight:
+        bits.append(f"{in_flight} mid-stage from a previous run")
+    if failed:
+        bits.append(f"{failed} failed")
+    st.info(
+        f"⏸ Unfinished work found: {', '.join(bits)}. Click **Index** below (same folder) "
+        "to pick up exactly where you left off."
+    )
+
+
 def render(components: dict) -> None:
     st.markdown("## 📥 Index a folder")
+
+    if not runstate.is_indexing():
+        _render_resume_status(components)
 
     with st.expander("Indexing options", expanded=False):
         c1, c2, c3 = st.columns(3)

@@ -21,7 +21,10 @@ Depends on (existing components):
     - config/scheduler.py (SchedulerConfig)
 
 Called by:
-    - apps/scheduler/main.py (the thin scheduler loop).
+    - apps/scheduler/main.py (the thin scheduler loop), via HousekeepingWorker.sweep().
+    - text_indexing.application.engine.TextIndexingEngine.start(), via the
+      module-level reclaim_stuck_jobs() -- so a stopped-and-resumed run
+      recovers immediately without needing the scheduler running at all.
 """
 from __future__ import annotations
 
@@ -78,6 +81,45 @@ def _iso_in(seconds: float) -> str:
     from datetime import timedelta
 
     return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+
+
+def _reclaim(jobs: "IJobQueue", ing_status: JobStatus, queued_status: JobStatus, min_age_seconds: float) -> int:
+    """Reset every job in ``ing_status`` older than ``min_age_seconds`` back to
+    ``queued_status``. Shared primitive behind both the scheduled sweep (real
+    per-stage timeouts, so a legitimately slow job isn't yanked mid-flight)
+    and ``reclaim_stuck_jobs`` below (min_age_seconds=0, immediate)."""
+    recovered = 0
+    for job in jobs.list_by_status(ing_status.value):
+        if _age_seconds(job.get("updated_at")) < min_age_seconds:
+            continue
+        job_id = job["job_id"]
+        jobs.update_status(job_id, queued_status.value)
+        recovered += 1
+        logger.warning("Reclaimed stuck job %s (%s -> %s)", job_id, ing_status.value, queued_status.value)
+    return recovered
+
+
+def reclaim_stuck_jobs(jobs: "IJobQueue") -> int:
+    """Reset every job in a ``*-ing`` state back to its ``queued_*`` state,
+    unconditionally (no age check).
+
+    Meant to be called once, right before a fresh TextIndexingEngine run
+    starts (see engine.py). A job can only be genuinely ``extracting`` /
+    ``embedding`` / ``storing`` while a worker thread from a *currently
+    running* engine holds it -- so if we're only now starting an engine
+    (start() already refuses to run if one is live), any job still sitting in
+    one of those states is necessarily left over from a previous process that
+    stopped or was killed mid-stage, not something to wait out on a timeout.
+    This is what makes "stop the app, come back later, click Index again"
+    resume exactly where it left off, with no separate scheduler process
+    required.
+
+    Returns the number of jobs reclaimed.
+    """
+    return sum(
+        _reclaim(jobs, ing_status, queued_status, min_age_seconds=0.0)
+        for ing_status, (queued_status, _timeout_attr) in _STUCK_TRANSITIONS.items()
+    )
 
 
 class HousekeepingWorker:
@@ -151,17 +193,7 @@ class HousekeepingWorker:
         """Reset jobs stuck in a '*-ing' state past their stage timeout."""
         for ing_status, (queued_status, timeout_attr) in _STUCK_TRANSITIONS.items():
             timeout = getattr(self._config, timeout_attr)
-            for job in self._jobs.list_by_status(ing_status.value):
-                if _age_seconds(job.get("updated_at")) < timeout:
-                    continue  # still legitimately in-flight
-                job_id = job["job_id"]
-                self._jobs.update_status(job_id, queued_status.value)
-                logger.warning(
-                    "Housekeeping: recovered stuck job %s (%s -> %s)",
-                    job_id,
-                    ing_status.value,
-                    queued_status.value,
-                )
+            _reclaim(self._jobs, ing_status, queued_status, timeout)
 
     # 3. FAILED ------------------------------------------------------------
     def _handle_failed(self) -> None:

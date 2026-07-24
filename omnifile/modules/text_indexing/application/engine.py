@@ -18,6 +18,16 @@ Concurrency model:
       (has_active_jobs() is False); wait() blocks on exactly that condition.
     - stop(): signal discovery to halt, join it, then stop the worker threads.
 
+Resume:
+    Job state lives in PostgreSQL (see buffer/infrastructure/buffer.py), so it
+    survives a process restart on its own. start() additionally reclaims any
+    job left mid-stage ('extracting'/'embedding'/'storing') by a previous,
+    now-dead process back to its 'queued_*' state before launching workers --
+    see housekeeping.reclaim_stuck_jobs(). Together this means stopping the
+    app (or having it killed) mid-index and calling start() again later, in a
+    brand new process, resumes exactly where it left off: no separate
+    scheduler process required.
+
 Called by:
     - apps/worker/main.py (CLI, via run_blocking()).
     - later: the API layer (start + status polling + stop).
@@ -86,6 +96,22 @@ class TextIndexingEngine(ITextIndexingEngine):
         self._discovery_done.clear()
         self._discovery_stop.clear()
         self._enqueued = 0
+
+        # Resume support: a job can only be 'extracting'/'embedding'/'storing'
+        # while a worker thread from a *currently running* engine holds it --
+        # since start() just refused to run if one is already live, any job
+        # still sitting in one of those states is necessarily left over from a
+        # previous process that stopped or was killed mid-stage. Reclaim it to
+        # its 'queued_*' state immediately so it resumes in this run, rather
+        # than waiting on the scheduler's stuck-job timeout (which may not
+        # even be running).
+        from omnifile.modules.text_indexing.application.housekeeping import (
+            reclaim_stuck_jobs,
+        )
+
+        reclaimed = reclaim_stuck_jobs(self._jobs)
+        if reclaimed:
+            logger.info("Resuming: reclaimed %d job(s) left mid-stage by a previous run.", reclaimed)
 
         # Workers start first so they are ready to claim jobs the moment discovery
         # enqueues them (concurrent processing, not a discovery pre-pass).
