@@ -1,5 +1,4 @@
 import {
-  LayoutGridIcon,
   LibraryBigIcon,
   MessageCircleIcon,
   SearchIcon as Search,
@@ -14,4 +13,3 @@ export const SearchIcon = Search;
 export const AskIcon = MessageCircleIcon;
 export const LibraryIcon = LibraryBigIcon;
 export const SettingsIcon = Settings2Icon;
-export const BrandMarkIcon = LayoutGridIcon;

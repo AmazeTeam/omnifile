@@ -1,7 +1,14 @@
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
-import { ChevronDownIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  CircleAlertIcon,
+  CheckCircle2Icon,
+  Loader2Icon,
+  XCircleIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -30,11 +37,69 @@ const OLLAMA_DEFAULT_MODEL = "llama3.1";
 const OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434/v1";
 const GROQ_MODEL_PRESETS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+type FieldKey =
+  "provider" | "baseUrl" | "model" | "temperature" | "maxTokens" | "contextTokens" | "defaultTopK";
+
+type FieldSaveStatus = "saving" | "success" | "error";
+
+const FIELD_LABELS: Record<FieldKey, string> = {
+  provider: "Provider",
+  baseUrl: "Base URL",
+  model: "Model",
+  temperature: "Temperature",
+  maxTokens: "Max answer tokens",
+  contextTokens: "Context budget",
+  defaultTopK: "Default results",
+};
+
+/** Tiny inline per-field save indicator -- deliberately not a badge and not
+ * plain color, so it reads as a distinct signal from both the API-key
+ * StatusBadge (persistent state) and the Test Connection result (action
+ * outcome). Icon-only + aria-hidden; the actual announcement goes through
+ * the shared live region below so screen readers hear it once, not twice. */
+function FieldStatusIcon({ status }: { status?: FieldSaveStatus }) {
+  if (status === "saving") {
+    return (
+      <Loader2Icon
+        className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+        aria-hidden="true"
+      />
+    );
+  }
+  if (status === "success") {
+    return <CheckIcon className="size-3.5 shrink-0 text-success" aria-hidden="true" />;
+  }
+  if (status === "error") {
+    return <CircleAlertIcon className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />;
+  }
+  return null;
+}
+
+function Field({
+  label,
+  htmlFor,
+  helper,
+  status,
+  children,
+}: {
+  label: string;
+  htmlFor?: string;
+  helper?: string;
+  status?: FieldSaveStatus;
+  children: ReactNode;
+}) {
   return (
-    <div className="grid grid-cols-[140px_1fr] items-center gap-3">
-      <Label className="text-xs text-muted-foreground">{label}</Label>
-      {children}
+    <div className="grid grid-cols-[140px_1fr] items-start gap-3">
+      <Label htmlFor={htmlFor} className="pt-1.5 text-xs text-muted-foreground">
+        {label}
+      </Label>
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center gap-1.5">
+          {children}
+          <FieldStatusIcon status={status} />
+        </div>
+        {helper && <p className="text-[11px] leading-snug text-muted-foreground">{helper}</p>}
+      </div>
     </div>
   );
 }
@@ -72,32 +137,45 @@ export function SettingsPage() {
     if (data) setDraft(data);
   }
 
-  const [saving, setSaving] = useState(false);
+  const [fieldStatus, setFieldStatus] = useState<Partial<Record<FieldKey, FieldSaveStatus>>>({});
+  const [liveMessage, setLiveMessage] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [testing, setTesting] = useState(false);
 
-  async function save(partial: Partial<Settings>) {
+  // Switching provider resets model/baseUrl server-side, so editing those
+  // fields (or re-submitting a provider change) mid-flight could race the
+  // in-flight request -- the AI section's provider-dependent controls stay
+  // disabled until this settles.
+  const switchingProvider = fieldStatus.provider === "saving";
+
+  async function save(field: FieldKey, partial: Partial<Settings>) {
     if (!draft) return;
     const next = { ...draft, ...partial };
     setDraft(next);
-    setSaving(true);
+    setFieldStatus((s) => ({ ...s, [field]: "saving" }));
     try {
       const saved = await updateSettings(partial);
       setDraft(saved);
       setTestResult(null);
+      setFieldStatus((s) => ({ ...s, [field]: "success" }));
+      setLiveMessage(`${FIELD_LABELS[field]} saved.`);
+      window.setTimeout(() => {
+        setFieldStatus((s) => (s[field] === "success" ? { ...s, [field]: undefined } : s));
+      }, 2000);
     } catch (err) {
+      setFieldStatus((s) => ({ ...s, [field]: "error" }));
+      setLiveMessage(`Couldn't save ${FIELD_LABELS[field]}.`);
       toast.error("Couldn't save settings", {
         description: err instanceof Error ? err.message : String(err),
       });
       void refetch();
-    } finally {
-      setSaving(false);
     }
   }
 
   function switchProvider(provider: Provider) {
     void save(
+      "provider",
       provider === "ollama"
         ? { provider, model: OLLAMA_DEFAULT_MODEL, baseUrl: OLLAMA_DEFAULT_BASE_URL }
         : { provider, model: GROQ_MODEL_PRESETS[0], baseUrl: "https://api.groq.com/openai/v1" }
@@ -126,6 +204,13 @@ export function SettingsPage() {
         <h1 className="text-sm font-medium text-foreground">Settings</h1>
       </div>
 
+      {/* One shared live region for every per-field save outcome -- announced
+          once, not per-field, so rapid edits across fields don't queue up a
+          screen reader announcement backlog. */}
+      <div role="status" aria-live="polite" className="sr-only">
+        {liveMessage}
+      </div>
+
       <div className="flex-1 overflow-y-auto p-6">
         {backendDown ? (
           <ErrorState
@@ -139,9 +224,9 @@ export function SettingsPage() {
           <h2 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
             General
           </h2>
-          <Field label="Theme">
+          <Field label="Theme" htmlFor="theme-select">
             <Select value={theme} onValueChange={setTheme}>
-              <SelectTrigger className="w-40">
+              <SelectTrigger id="theme-select" className="w-40">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -163,9 +248,13 @@ export function SettingsPage() {
               <p className="text-sm text-muted-foreground">Loading current configuration…</p>
             ) : (
               <div className="flex flex-col gap-3">
-                <Field label="Provider">
-                  <Select value={draft.provider} onValueChange={switchProvider}>
-                    <SelectTrigger className="w-40">
+                <Field label="Provider" htmlFor="provider-select" status={fieldStatus.provider}>
+                  <Select
+                    value={draft.provider}
+                    onValueChange={switchProvider}
+                    disabled={switchingProvider}
+                  >
+                    <SelectTrigger id="provider-select" className="w-40">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -184,20 +273,26 @@ export function SettingsPage() {
                 )}
 
                 {draft.provider === "ollama" && (
-                  <Field label="Base URL">
+                  <Field label="Base URL" htmlFor="base-url-input" status={fieldStatus.baseUrl}>
                     <Input
+                      id="base-url-input"
+                      key={draft.baseUrl}
                       defaultValue={draft.baseUrl}
-                      onBlur={(e) => void save({ baseUrl: e.target.value })}
+                      onBlur={(e) => void save("baseUrl", { baseUrl: e.target.value })}
+                      disabled={switchingProvider}
                       className="h-8 text-sm"
                     />
                   </Field>
                 )}
 
-                <Field label="Model">
+                <Field label="Model" htmlFor="model-input" status={fieldStatus.model}>
                   <Input
+                    id="model-input"
+                    key={draft.model}
                     defaultValue={draft.model}
-                    onBlur={(e) => void save({ model: e.target.value })}
+                    onBlur={(e) => void save("model", { model: e.target.value })}
                     list={draft.provider === "groq" ? "groq-model-presets" : undefined}
+                    disabled={switchingProvider}
                     className="h-8 text-sm"
                   />
                   {draft.provider === "groq" && (
@@ -209,14 +304,23 @@ export function SettingsPage() {
                   )}
                 </Field>
 
-                <Field label="Temperature">
+                <Field
+                  label="Temperature"
+                  htmlFor="temperature-input"
+                  status={fieldStatus.temperature}
+                  helper="Lower is more focused and consistent; higher is more varied. Range 0–2."
+                >
                   <Input
+                    id="temperature-input"
                     type="number"
                     min={0}
                     max={2}
                     step={0.1}
                     defaultValue={draft.temperature}
-                    onBlur={(e) => void save({ temperature: Number(e.target.value) })}
+                    onBlur={(e) =>
+                      void save("temperature", { temperature: Number(e.target.value) })
+                    }
+                    disabled={switchingProvider}
                     className="h-8 w-24 text-sm"
                   />
                 </Field>
@@ -226,21 +330,27 @@ export function SettingsPage() {
                     size="sm"
                     variant="outline"
                     onClick={() => void runTestConnection()}
-                    disabled={testing}
+                    disabled={testing || switchingProvider}
                   >
                     {testing ? "Testing…" : "Test connection"}
                   </Button>
                   {testResult && (
                     <span
+                      role="status"
+                      aria-live="polite"
                       className={cn(
-                        "text-xs",
+                        "flex items-center gap-1.5 text-xs",
                         testResult.success ? "text-success" : "text-destructive"
                       )}
                     >
+                      {testResult.success ? (
+                        <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                      )}
                       {testResult.message}
                     </span>
                   )}
-                  {saving && <span className="text-xs text-muted-foreground">Saving…</span>}
                 </div>
               </div>
             )}
@@ -253,6 +363,7 @@ export function SettingsPage() {
               type="button"
               onClick={() => setAdvancedOpen((v) => !v)}
               aria-expanded={advancedOpen}
+              aria-controls="advanced-settings-panel"
               className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase"
             >
               <ChevronDownIcon
@@ -262,32 +373,53 @@ export function SettingsPage() {
               Advanced
             </button>
             {advancedOpen && (
-              <div className="mt-3 flex flex-col gap-3">
-                <Field label="Max answer tokens">
+              <div id="advanced-settings-panel" className="mt-3 flex flex-col gap-3">
+                <Field
+                  label="Max answer tokens"
+                  htmlFor="max-tokens-input"
+                  status={fieldStatus.maxTokens}
+                >
                   <Input
+                    id="max-tokens-input"
                     type="number"
                     min={1}
                     defaultValue={draft.maxTokens}
-                    onBlur={(e) => void save({ maxTokens: Number(e.target.value) })}
+                    onBlur={(e) => void save("maxTokens", { maxTokens: Number(e.target.value) })}
                     className="h-8 w-28 text-sm"
                   />
                 </Field>
-                <Field label="Context budget">
+                <Field
+                  label="Context budget"
+                  htmlFor="context-tokens-input"
+                  status={fieldStatus.contextTokens}
+                  helper="Maximum tokens of retrieved context sent to the model per answer."
+                >
                   <Input
+                    id="context-tokens-input"
                     type="number"
                     min={1}
                     defaultValue={draft.contextTokens}
-                    onBlur={(e) => void save({ contextTokens: Number(e.target.value) })}
+                    onBlur={(e) =>
+                      void save("contextTokens", { contextTokens: Number(e.target.value) })
+                    }
                     className="h-8 w-28 text-sm"
                   />
                 </Field>
-                <Field label="Default results">
+                <Field
+                  label="Default results"
+                  htmlFor="default-top-k-input"
+                  status={fieldStatus.defaultTopK}
+                  helper="Number of results returned when a search doesn't specify a count."
+                >
                   <Input
+                    id="default-top-k-input"
                     type="number"
                     min={1}
                     max={100}
                     defaultValue={draft.defaultTopK}
-                    onBlur={(e) => void save({ defaultTopK: Number(e.target.value) })}
+                    onBlur={(e) =>
+                      void save("defaultTopK", { defaultTopK: Number(e.target.value) })
+                    }
                     className="h-8 w-28 text-sm"
                   />
                 </Field>

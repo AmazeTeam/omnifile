@@ -28,7 +28,7 @@ dependencies = [
 
     # vector store (embeddings live in PostgreSQL via the pgvector extension)
     "pgvector",
-    "numpy",       # REVIEW FIX (#3)
+    "numpy",
 
     # retrieval (sparse/BM25). rank_bm25 is the library LangChain's now-sunset
     # community BM25Retriever wraps; used directly to avoid that dependency.

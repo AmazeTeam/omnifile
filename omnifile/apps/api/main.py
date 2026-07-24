@@ -24,10 +24,17 @@ from omnifile.config.worker import WorkerConfig
 
 logger = logging.getLogger(__name__)
 
-# The Vite dev server and the Tauri webview are the only real callers today;
-# no public deployment exists yet, so this stays a short explicit allowlist
-# rather than a wildcard.
-_DEV_ORIGINS = ["http://localhost:1420", "http://127.0.0.1:1420", "tauri://localhost"]
+# The Vite dev server (1420), the Vite production preview (4173, `vite
+# preview`'s default -- how the web build is actually verified before a real
+# deployment exists), and the Tauri webview are the only real callers today,
+# so this stays a short explicit allowlist rather than a wildcard.
+_DEV_ORIGINS = [
+    "http://localhost:1420",
+    "http://127.0.0.1:1420",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+    "tauri://localhost",
+]
 
 
 def _resolve_vector_dimension(database_url: str, embedding_model_name: str) -> int:

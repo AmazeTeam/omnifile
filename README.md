@@ -1,54 +1,50 @@
 # OmniFile
 
-OmniFile turns a folder of unstructured files into answerable knowledge. It runs a concurrent
-pipeline (**discovery → extraction → chunking → embedding → storage**), storing metadata, chunk
-text, and vector embeddings all in PostgreSQL (via the pgvector extension), then lets you
-**search** it (dense + BM25, fused with Reciprocal Rank Fusion) and **ask an LLM questions** that
-are answered — with citations — from your own documents.
+OmniFile turns a folder of unstructured files into answerable knowledge: index a folder, then
+**search** it (dense + BM25 hybrid retrieval) or **ask questions** answered — with citations —
+from your own documents.
 
-Everything is runnable from a browser UI; the command-line tools remain for scripting and CI.
+The product is a **React/Tauri app** backed by a **FastAPI** service; both are covered below.
+(`e2e/`'s Streamlit app and the CLI tools are older internal tooling — see [Other tools](#other-tools).)
 
 ---
 
-## Quick start
+## Install dependencies
+
+Two separate ecosystems — a Python install and a Node install can't be merged into a single
+command, so this is as few commands as it can be: one per side.
 
 ```bash
-# 1. install (everything: dev + UI + benchmark)
-python -m venv .venv && . .venv/bin/activate        # Windows: .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev,demo,eval]"
+# Backend (Python)
+python -m venv .venv && . .venv/bin/activate    # Windows: .\.venv\Scripts\Activate.ps1
+pip install -e .
 
-# 2. point at a throwaway PostgreSQL database (+ Groq key for the LLM answers)
-createdb omnifile_test
-cp .env.example .env                                 # then edit it — see Configuration
-
-# 3. launch the UI
-streamlit run e2e/app.py                             # opens http://localhost:8501
+# Frontend (Node)
+cd omnifile/apps/ui && pnpm install
 ```
 
-In the UI: **Search** to index a folder and search it, **Ask** to get LLM answers over that folder,
-**Benchmark** to evaluate retrieval quality on BEIR, **Settings** for the LLM provider/model.
+`pip install -e .` alone is everything the backend needs — FastAPI, retrieval, embedding, all of
+it. `pytest` / `streamlit` / BEIR's `datasets` are separate opt-in extras (`.[dev]`, `.[demo]`,
+`.[eval]`) for the tooling under [Other tools](#other-tools), not the website.
 
----
+### Prerequisites
 
-## Prerequisites
+- **Python 3.10+**
+- **Node.js + [pnpm](https://pnpm.io/installation)**
+- **PostgreSQL** with the `pgvector` extension available
+- **A free [Groq API key](https://console.groq.com/keys)** — only needed for Ask; Search works without it
+- **Desktop app only:** the Rust toolchain — [rustup.rs](https://rustup.rs); on Windows also the "Desktop development with C++" workload from [VS Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
 
-| Need | For |
-|---|---|
-| **Python 3.10+** | everything |
-| **PostgreSQL** | indexing, search, LLM answers, the benchmark (the DB-backed tests skip without it) |
-| **A Groq API key** (free) | the LLM answering feature only — search works without it |
-
----
-
-## Installation
+## Configure
 
 ```bash
-python -m venv .venv
-. .venv/bin/activate                 # bash / zsh
-.\.venv\Scripts\Activate.ps1         # Windows PowerShell
-pip install -e ".[dev,demo,eval]"
+createdb omnifile_test              # a throwaway Postgres database
+cp .env.example .env                # Windows: Copy-Item .env.example .env
 ```
 
+> **`createdb: command not found`?** On Windows, Postgres's installer often doesn't add its
+> `bin/` folder to PATH. Add it (e.g. `C:\Program Files\PostgreSQL\16\bin`), or create the
+> database with any client you already have: `CREATE DATABASE omnifile_test;`
 Pick only the extras you need — they combine:
 
 | Command | Adds | For |
@@ -88,97 +84,76 @@ Confirmed working: `torch==2.13.0+cu130` on a GTX 1650 SUPER, ~6x embedding thro
 
 ## Configuration (`.env`)
 
-No credentials live in source. Copy the template and fill in two values:
-
-```bash
-cp .env.example .env                 # Windows: Copy-Item .env.example .env
-```
+Fill in `.env`:
 
 ```dotenv
-# Required for indexing / search / benchmark. The schema is created on first connect.
 METADATA_DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/omnifile_test
-
-# Required only for the LLM "Ask" feature (Groq is OpenAI-compatible; free tier available).
 GROQ_API_KEY=gsk_your_key_here
 ```
 
-Every entry point loads `.env` automatically. An already-exported variable takes precedence, so you
-can override per-session. If `METADATA_DATABASE_URL` is unset, the DB-backed tests skip themselves.
+The schema (including the `vector` extension) is created automatically on first connect.
 
-> **Use a throwaway database.** The benchmark and the `real_e2e.py` demo drop and recreate their
-> tables. Keep `.env` aimed at something disposable (e.g. `omnifile_test`).
-
----
-
-## Using OmniFile
-
-### The UI (recommended)
+## Run the server
 
 ```bash
-streamlit run e2e/app.py             # needs the [demo] extra
+python -m uvicorn omnifile.apps.api.main:app --port 8000    # leave this running
 ```
 
-A four-page testing tool — a thin client over the real pipeline:
+Confirm it's up: `curl http://127.0.0.1:8000/health` → `{"reachable":true}`.
 
-| Page | What it does | Needs |
-|---|---|---|
-| **Search** | Index a folder (live progress) and run hybrid search over it | PostgreSQL |
-| **Ask** | LLM answers your questions from the indexed folder, with citations + the passages used | PostgreSQL + `GROQ_API_KEY` |
-| **Benchmark** | Index / score BEIR datasets and compare dense vs sparse vs hybrid | PostgreSQL |
-| **Settings** | LLM provider (Groq / Ollama), model, temperature, defaults | — |
-
-> The **Ask** page answers only from your indexed folder. The **Benchmark** page is
-> evaluation-only — it uses separate databases and never touches the LLM.
-
-### Command-line tools
-
-| Command | What it does | Needs PostgreSQL |
-|---|---|---|
-| `python -m omnifile.apps.worker.main <folder>` | Index a folder (add `--no-recursive` for top level only) | Yes |
-| `python -m omnifile.apps.scheduler.main [database_url]` | Housekeeping: clean finished jobs, recover stuck ones | Yes |
-| `python scripts/real_e2e.py [folder]` | No-mocks demo: index → inspect every store → live search → cleanup | Yes |
-
----
-
-## Benchmarking retrieval (BEIR)
-
-`scripts/eval_beir.py` is the project's only RAG benchmark. It scores dense vs sparse vs hybrid
-against BEIR datasets with real relevance judgments, so the numbers compare to published baselines.
-**Indexing and scoring are separate** — build a large index once, score it many times.
+In a second terminal:
 
 ```bash
-pip install -e ".[eval]"                                       # installs `datasets`
-
-python scripts/eval_beir.py list                               # datasets + time estimates
-python scripts/eval_beir.py index --dataset scifact --embed-workers 8   # build once (minutes)
-python scripts/eval_beir.py score --dataset scifact            # score (seconds, repeatable)
-python scripts/eval_beir.py score --dataset scifact --queries 0         # full, definitive
-python scripts/eval_beir.py run   --dataset nfcorpus           # index then score in one go
+cd omnifile/apps/ui
+pnpm tauri dev     # desktop app window, full functionality
+# or
+pnpm dev           # http://localhost:1420 in a browser — see the note below
 ```
 
-Reports **nDCG@10**, Recall@k, MRR, latency, and indexing throughput (docs/sec).
+## Use the website
 
-> **Isolated by design.** Each dataset gets its own database `omnifile_beir_<dataset>` (auto-derived
-> from `METADATA_DATABASE_URL` and auto-created); artifacts live under `data/beir/<dataset>/`
-> (gitignored). `score` is read-only; `index` refuses to overwrite an existing index without
-> `--force`. See [`docs/retrieval.md`](docs/retrieval.md) for details.
+- **Library** — click **Add folder** and pick a folder of documents (`.txt .md .csv .pdf .docx .pptx`). Indexing runs in the background with live status.
+  - *Browser mode only:* folder picking isn't built for the web yet, so **Add folder** won't work there. Index from the command line instead: `python -m omnifile.apps.worker.main /path/to/folder` (with the backend's `.env` pointed at the same database). Search and Ask will see the results — Library's own list just won't, since folder tracking there is a desktop-only concept for now.
+- **Search** — hybrid (keyword + semantic) search over everything indexed, grouped by file.
+- **Ask** — ask a question in plain language; answers cite the source documents they came from.
+- **Settings** — AI provider (Groq cloud / local Ollama), model, temperature, default result count. Changes apply immediately, no restart needed.
+
+### Troubleshooting
+
+- **"Backend unavailable"** — the backend isn't running, or crashed on startup; check its terminal output.
+- **Ask says it can't answer** — nothing is indexed yet, or your query doesn't match any indexed content.
+- **Test Connection fails in Settings** — check `GROQ_API_KEY` in `.env`, or that Ollama is running locally if you switched providers.
 
 ---
+
+## Other tools
+
+Older/internal tooling — not the product above.
+
+| Tool | Command | Needs |
+|---|---|---|
+| CLI indexer | `python -m omnifile.apps.worker.main <folder>` (`--no-recursive` for top level only) | PostgreSQL |
+| Housekeeping | `python -m omnifile.apps.scheduler.main [database_url]` — clean finished jobs, recover stuck ones | PostgreSQL |
+| Streamlit demo | `pip install -e ".[demo]"` then `streamlit run e2e/app.py` | PostgreSQL |
+| BEIR benchmark | `pip install -e ".[eval]"` then `python scripts/eval_beir.py run --dataset nfcorpus` | PostgreSQL |
+
+`scripts/eval_beir.py` scores dense vs. sparse vs. hybrid retrieval against BEIR datasets with
+real relevance judgments (nDCG@10, Recall@k, MRR, latency). Indexing and scoring are separate —
+build an index once (`... index --dataset X`), score it many times (`... score --dataset X`). Each
+dataset gets its own isolated database (`omnifile_beir_<dataset>`, auto-created). See
+[`docs/retrieval.md`](docs/retrieval.md).
 
 ## Tests
 
 ```bash
+pip install -e ".[dev]"
 pytest                       # whole suite
 pytest tests/unit            # unit tests only — no database required
 pytest tests/integration     # end-to-end pipeline tests — needs PostgreSQL
 ```
 
-DB-backed tests **skip automatically** when `METADATA_DATABASE_URL` is unset, so a plain `pytest`
-passes on a machine without a database (it just runs fewer tests).
-
-> Don't run the tests and the benchmark at the same time — they share the database.
-
----
+DB-backed tests skip automatically when `METADATA_DATABASE_URL` is unset. Don't run the tests and
+the BEIR benchmark at the same time — they share the database.
 
 ## Documentation
 
