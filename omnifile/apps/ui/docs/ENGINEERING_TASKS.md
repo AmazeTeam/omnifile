@@ -114,13 +114,60 @@ resolvable metadata record is dropped rather than sent unnamed. `lib/api/types.t
 and this repo's `SearchResult.path`/`modifiedAt`/`indexedAt` comments are
 updated accordingly.
 
-## 10. Search's other two `apps/api` routes are still stubs
+## 10. `apps/api`'s remaining stub and mock-backed surface — RESOLVED (health)
 
-`routes/indexing.py` and `websocket/status.py` remain one-line placeholders
-— only `GET /search` is real. `lib/api/index.ts` reflects this: `apiClient`
-is `createMockClient({ search: realSearch })`, a deliberate partial swap.
-`getBackendHealth`, `listSources`, `indexFolder`, and `ask` all still run
-against fixtures.
+`routes/indexing.py` is real (`POST/GET/DELETE /index`), alongside
+`GET /search` and `POST /ask`. `websocket/status.py` remains a one-line
+placeholder — untouched, out of scope.
+
+**Resolved**: `getBackendHealth` now calls the real `GET /health`
+(`lib/api/real-health.ts`) the same way `search`/`ask`/`indexing` were each
+swapped in — stopping the real backend now visibly changes the nav rail
+and every screen's backend-unavailable state. `listSources`/`indexFolder`
+stay mock-backed and unused by Library on purpose (Source is frontend-only,
+see the Library UX & IA doc) — not a gap, a confirmed decision.
+
+## 11. Library never surfaces real per-file indexing failures — RESOLVED
+
+**Resolved**: `GET /index/status` now returns `failedFiles` (real
+`file_path`/`error_code`/`error_msg` per failed job, sourced from
+`JobsBuffer.list_by_status("failed")`, promoted onto `IJobQueue`). The
+frontend attributes failures to a source by path prefix (same pattern as
+everything else Source-shaped) and shows both the failed count and an
+expandable per-file list with real reasons (`LibrarySourceRow.tsx`). A
+source with partial failures stays `"up-to-date"` for its successful files
+rather than being marked wholesale `"failed"` — a folder that mostly
+worked is still a usable source.
+
+## 12. Removing a folder has no confirmation step — RESOLVED
+
+**Resolved**: `RemoveFolderDialog.tsx`, a real confirmation step naming
+what does and doesn't happen (original files untouched; indexed content
+disappears from Search/Ask). Remove no longer deletes on a single click.
+
+## 13. Removing a folder leaves orphaned vectors — RESOLVED
+
+Was previously (wrongly) written up as blocked on `IVectorStore` having no
+delete method — it doesn't need one, `remove(ids)` already existed.
+**Resolved**: `remove_folder` now calls `chunk_store.get_vector_ids_by_job`
+and `vector_store.remove(...)` before the metadata/chunk/job deletes it
+already did. Verified live: 6 vectors → 3 after removing a 3-file folder,
+exact match. `app.state.vector_store` added to `main.py`'s lifespan,
+resolving its dimension from the existing `vectors` table's column type
+where possible (cheap) rather than reloading the embedding model a second
+time, falling back to a probe only for a never-indexed database.
+
+## 14. The Library queue does not survive a backend outage gracefully
+
+Verified live: if `apps/api` goes down while a source is indexing with
+others queued behind it, every queued source cascades to `"failed"` within
+one poll interval (~1.5s) of each other, rather than pausing and waiting.
+Deliberately left as a follow-up, not fixed in this pass. **Preferred
+direction for whoever picks this up**: a connection-level failure while
+items remain queued should revert them to `"queued"` (not `"failed"`) and
+retry once `GET /health` reports reachable again — today's fail-fast
+requires the user to manually hit Sync on every affected source once the
+backend returns.
 
 **Next step:** each becomes real independently as its own endpoint is
 built, following the same pattern `search` just did — no big-bang swap

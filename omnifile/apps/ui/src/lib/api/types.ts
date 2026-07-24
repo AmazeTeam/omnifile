@@ -121,6 +121,11 @@ export interface IndexRunStatus {
 
 export type SourceHealth = "up-to-date" | "indexing" | "failed" | "queued";
 
+export interface LibraryFailedFile {
+  path: string;
+  reason: string;
+}
+
 export interface LibrarySource {
   id: string;
   path: string;
@@ -130,8 +135,14 @@ export interface LibrarySource {
   progress?: number;
   documentCount?: number;
   lastIndexedAt?: string;
-  /** Present only when health === "failed". */
+  /** Present only when health === "failed" -- a total/connection-level
+   * failure (couldn't start, lost connection), not a per-file one. */
   errorMessage?: string;
+  /** Real per-file failures within an otherwise-successful run (health
+   * stays "up-to-date" -- a source with some failed files is still usable
+   * for the rest). Backed by apps/api's real per-job error tracking. */
+  failedCount?: number;
+  failedFiles?: LibraryFailedFile[];
 }
 
 // ---------------------------------------------------------------------------

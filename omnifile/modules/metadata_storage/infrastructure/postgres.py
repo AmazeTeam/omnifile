@@ -112,3 +112,14 @@ class PostgresMetadataDB(MetadataDB):
             )
             conn.commit()
             return cursor.rowcount > 0
+
+    def list_job_ids_by_path_prefix(self, prefix: str) -> list[str]:
+        # starts_with(), not LIKE + '%' -- prefix is a filesystem path, which
+        # can legitimately contain '%' or '_' (LIKE wildcards); starts_with()
+        # compares literally, no escaping needed.
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT job_id FROM metadata WHERE starts_with(path, %s)",
+                (prefix,),
+            ).fetchall()
+        return [row["job_id"] for row in rows]

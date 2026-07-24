@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from omnifile.apps.api.routes.ask import router as ask_router
+from omnifile.apps.api.routes.indexing import router as indexing_router
 from omnifile.apps.api.routes.search import router as search_router
 from omnifile.config.env import load_local_env
 from omnifile.config.worker import WorkerConfig
@@ -26,17 +27,57 @@ logger = logging.getLogger(__name__)
 _DEV_ORIGINS = ["http://localhost:1420", "http://127.0.0.1:1420", "tauri://localhost"]
 
 
+def _resolve_vector_dimension(database_url: str, embedding_model_name: str) -> int:
+    """The vectors table's real column width if it already exists (cheap,
+    no model load); only falls back to probing the embedder (what
+    retrieval's own factory does) for a database nothing has indexed into
+    yet. Avoids loading the embedding model a second time in the common
+    case -- app.state.search_service already loaded it once."""
+    import psycopg
+
+    try:
+        with psycopg.connect(database_url) as conn:
+            row = conn.execute(
+                "SELECT format_type(a.atttypid, a.atttypmod) AS t FROM pg_attribute a "
+                "WHERE a.attrelid = 'vectors'::regclass AND a.attname = 'embedding'"
+            ).fetchone()
+        if row and row[0] and "(" in row[0]:
+            return int(row[0].split("(")[1].rstrip(")"))
+    except Exception:  # noqa: BLE001 - table doesn't exist yet; fall through to probing
+        pass
+
+    from omnifile.modules.embedding.infrastructure.local_embedding import LocalEmbeddingService
+
+    probe = LocalEmbeddingService(embedding_model_name)
+    return len(probe.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     load_local_env()
 
+    from omnifile.modules.buffer.infrastructure.buffer import JobsBuffer
     from omnifile.modules.generation.application.factory import build_answer_service
     from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
+    from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
+        PostgresChunkStore,
+    )
     from omnifile.modules.retrieval.application.factory import build_search_service
+    from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
+    from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
 
     worker_config = WorkerConfig()
     app.state.search_service = build_search_service(worker_config)
     app.state.metadata_db = PostgresMetadataDB(worker_config.metadata_database_url)
+    app.state.chunk_store = PostgresChunkStore(worker_config.metadata_database_url)
+    app.state.jobs_queue = JobsBuffer(worker_config.metadata_database_url)
+    app.state.vector_store = PgVectorStore(
+        dimension=_resolve_vector_dimension(
+            worker_config.metadata_database_url, worker_config.embedding_model_name
+        ),
+        database_url=worker_config.metadata_database_url,
+        embedding_model=worker_config.embedding_model_name,
+    )
     # Reuses the search service and metadata store just built above rather than
     # letting build_answer_service construct its own -- one embedding model
     # load and one DB connection, not two.
@@ -45,7 +86,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         search_service=app.state.search_service,
         metadata_db=app.state.metadata_db,
     )
-    logger.info("apps/api ready: search and answer services, metadata store wired.")
+    app.state.indexing_engine = build_text_indexing_engine(
+        worker_config, metadata_db=app.state.metadata_db
+    )
+    logger.info("apps/api ready: search, answer, and indexing engine wired.")
 
     yield
 
@@ -55,7 +99,7 @@ app = FastAPI(title="OmniFile API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_DEV_ORIGINS,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -67,3 +111,4 @@ def health() -> dict[str, bool]:
 
 app.include_router(search_router)
 app.include_router(ask_router)
+app.include_router(indexing_router)

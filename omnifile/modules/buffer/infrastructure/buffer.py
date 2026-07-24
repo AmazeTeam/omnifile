@@ -155,6 +155,13 @@ class JobsBuffer(IJobQueue, PostgresBase):
             "SELECT * FROM jobs WHERE status = %s ORDER BY updated_at ASC", (status,)
         )
 
+    def list_by_path_prefix(self, prefix: str) -> List[dict]:
+        # starts_with(), not LIKE + '%' -- prefix is a filesystem path (see
+        # PostgresMetadataDB.list_job_ids_by_path_prefix for the same reasoning).
+        return self._fetchall(
+            "SELECT * FROM jobs WHERE starts_with(file_path, %s)", (prefix,)
+        )
+
     def has_active_jobs(self) -> bool:
         """True while any job is still mid-pipeline (a queued_* or *-ing state).
 

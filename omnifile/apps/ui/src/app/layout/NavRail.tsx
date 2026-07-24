@@ -75,22 +75,32 @@ export function NavRail() {
         ))}
       </ul>
 
-      {/* Fixture-backed today (lib/api/mock-client.ts) -- swaps to live data
-          the moment apiClient does. See lib/api/README.md. */}
-      <div
-        className={cn(
-          "mt-auto rounded-md border border-sidebar-border/60 bg-sidebar-accent/40 px-2.5 py-2",
-          collapsed && "px-1"
-        )}
-      >
-        {health.isLoading ? (
+      {/* Status appears only when actionable -- no permanently-visible "all
+          good" indicator (docs/DESIGN_PRINCIPLES.md). A healthy backend
+          renders nothing here; only "unavailable" is worth a user's
+          attention. Backed by the real GET /health (lib/api/real-health.ts)
+          -- stopping apps/api genuinely flips this. */}
+      {health.isLoading ? (
+        <div
+          className={cn(
+            "mt-auto rounded-md border border-sidebar-border/60 bg-sidebar-accent/40 px-2.5 py-2",
+            collapsed && "px-1"
+          )}
+        >
           <Skeleton className="h-4 w-full" />
-        ) : health.data?.reachable ? (
-          <StatusBadge tone="success">{!collapsed && "Backend connected"}</StatusBadge>
-        ) : (
-          <StatusBadge tone="danger">{!collapsed && "Backend unavailable"}</StatusBadge>
-        )}
-      </div>
+        </div>
+      ) : (
+        !health.data?.reachable && (
+          <div
+            className={cn(
+              "mt-auto rounded-md border border-sidebar-border/60 bg-sidebar-accent/40 px-2.5 py-2",
+              collapsed && "px-1"
+            )}
+          >
+            <StatusBadge tone="danger">{!collapsed && "Backend unavailable"}</StatusBadge>
+          </div>
+        )
+      )}
     </nav>
   );
 }
