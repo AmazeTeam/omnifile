@@ -46,3 +46,13 @@ class MetadataDB(ABC):
         each one from every store that holds a copy (see apps/api's caller).
         """
         pass
+
+    def update_path(self, job_id: str, new_path: str) -> None:
+        """Update a file's stored path after it is moved on disk.
+
+        Concrete no-op by default so lightweight implementations (test fakes)
+        need not persist it. The permanent adapter overrides this to keep
+        search "Open file" and citations pointing at the moved file. Additive:
+        no existing behavior or implementation changes.
+        """
+        return None

@@ -112,6 +112,15 @@ class PostgresMetadataDB(MetadataDB):
             conn.commit()
             return cursor.rowcount > 0
 
+    def update_path(self, job_id: str, new_path: str) -> None:
+        """Persist a file's new path after the organization agent moved it."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE metadata SET path = %s, updated_at = %s WHERE job_id = %s",
+                (str(new_path), _utc_now(), job_id),
+            )
+            conn.commit()
+
     def list_job_ids_by_path_prefix(self, prefix: str) -> list[str]:
         # starts_with(), not LIKE + '%' -- prefix is a filesystem path, which
         # can legitimately contain '%' or '_' (LIKE wildcards); starts_with()

@@ -27,7 +27,7 @@ load_local_env()
 from e2e.lib import components as C  # noqa: E402
 from e2e.lib.logbuf import clear, install_log_handler, logs  # noqa: E402
 from e2e.lib.styling import CSS  # noqa: E402
-from e2e.views import ask, benchmark, images, search, settings  # noqa: E402
+from e2e.views import ask, benchmark, images, organize, search, settings  # noqa: E402
 
 st.set_page_config(page_title="OmniFile", page_icon="🔎", layout="wide")
 st.markdown(CSS, unsafe_allow_html=True)
@@ -73,11 +73,11 @@ else:
     )
 
 # ── Navigation ────────────────────────────────────────────────────────────
-page = st.radio("Navigate", ["Search", "Ask", "Images", "Benchmark", "Settings"],
+page = st.radio("Navigate", ["Search", "Ask", "Images", "Organize", "Benchmark", "Settings"],
                 horizontal=True, label_visibility="collapsed", key="nav")
 st.divider()
 
-VIEWS = {"Search": search, "Ask": ask, "Images": images,
+VIEWS = {"Search": search, "Ask": ask, "Images": images, "Organize": organize,
          "Benchmark": benchmark, "Settings": settings}
 
 if page == "Settings":
