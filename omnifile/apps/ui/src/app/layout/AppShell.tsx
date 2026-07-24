@@ -1,0 +1,20 @@
+import { Outlet } from "react-router-dom";
+
+import { CommandPalette } from "@/app/command-palette";
+import { NavRail } from "@/app/layout/NavRail";
+
+/**
+ * The desktop window's persistent frame: nav rail + routed content. Screens
+ * mount under <Outlet/> and own everything below this line.
+ */
+export function AppShell() {
+  return (
+    <div className="flex h-svh overflow-hidden bg-background text-foreground">
+      <NavRail />
+      <main className="min-w-0 flex-1 overflow-y-auto">
+        <Outlet />
+      </main>
+      <CommandPalette />
+    </div>
+  );
+}
