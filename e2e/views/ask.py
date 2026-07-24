@@ -13,6 +13,7 @@ from omnifile.modules.shared.schemas import Query, SearchStrategy
 
 from e2e.lib import components as C
 from e2e.lib import runstate
+from e2e.lib.evalpanel import render_evaluation
 from e2e.lib.osutil import document_path, open_path
 from e2e.lib.styling import mode_pill
 
@@ -94,6 +95,9 @@ def render(components: dict) -> None:
             st.caption(f"Tokens — prompt {answer.prompt_tokens}, "
                        f"completion {answer.completion_tokens} · finish: {answer.finish_reason}")
         _render_passages(results)
+
+        # Automatically evaluate the freshly generated answer (RAGAS).
+        render_evaluation(question, answer.text, [r.text for r in results])
 
         # Prepend to the in-session history.
         history = st.session_state.setdefault("ask_history", [])
