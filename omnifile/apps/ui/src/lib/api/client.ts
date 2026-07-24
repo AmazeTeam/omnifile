@@ -1,0 +1,44 @@
+import type {
+  Answer,
+  AnswerDelta,
+  BackendHealth,
+  LibrarySource,
+  SearchResult,
+  SearchStrategy,
+} from "./types";
+
+export interface SearchOptions {
+  strategy?: SearchStrategy;
+  topK?: number;
+}
+
+export interface AskOptions {
+  topK?: number;
+  /** Aborts the in-flight request -- Ask's Stop/Esc cancellation. */
+  signal?: AbortSignal;
+}
+
+/** Mirrors AnswerService.stream()'s shape in generation/application/answer_service.py. */
+export interface StreamedAnswer {
+  deltas: AsyncIterable<AnswerDelta>;
+  /** Resolves once `deltas` has been fully consumed. */
+  answer: Promise<Answer>;
+}
+
+/**
+ * The one interface feature code should depend on for backend data.
+ * Intentionally excludes pause/resume and reindex-on-demand: no backend
+ * capability backs them yet (see docs/ENGINEERING_TASKS.md), and adding
+ * methods here for endpoints that don't exist would be exactly the kind of
+ * guessed shape this boundary exists to avoid.
+ *
+ * Swap `createMockClient()` for an OpenAPI-generated client without
+ * touching any feature component -- they only ever import this interface.
+ */
+export interface OmniFileApiClient {
+  getBackendHealth(): Promise<BackendHealth>;
+  listSources(): Promise<LibrarySource[]>;
+  indexFolder(path: string): Promise<LibrarySource>;
+  search(query: string, opts?: SearchOptions): Promise<SearchResult[]>;
+  ask(question: string, opts?: AskOptions): Promise<StreamedAnswer>;
+}

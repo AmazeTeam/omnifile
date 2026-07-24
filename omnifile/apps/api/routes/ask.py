@@ -1,0 +1,88 @@
+"""POST /ask -- streams an answer as Server-Sent Events.
+
+Bridges AnswerService.stream()'s synchronous generator (the openai SDK's
+blocking HTTP client underneath) onto FastAPI's async response via
+Starlette's iterate_in_threadpool, so each blocking `next()` call runs off
+the event loop instead of stalling it.
+
+Wire contract (SSE frames):
+  event: delta  data: {"text": "..."}                          -- repeated
+  event: done   data: {"text", "citations", "finishReason", ...} -- once
+  event: error  data: {"message": "..."}                        -- instead of done, on failure
+
+If the client disconnects (Stop/Esc aborts the fetch), Starlette cancels
+this generator: no further deltas are requested and no `done`/`error` frame
+is ever sent. Whether the single in-flight blocking read to the LLM
+provider is itself interrupted (vs. quietly discarded once it returns) is
+not something this layer can guarantee -- see the frozen spec's note on
+unproven cancellation semantics.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import TYPE_CHECKING
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+from starlette.concurrency import iterate_in_threadpool
+from starlette.responses import StreamingResponse
+
+from omnifile.apps.api.dependencies import get_answer_service
+
+if TYPE_CHECKING:
+    from omnifile.modules.generation.application.answer_service import AnswerService
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+class AskRequest(BaseModel):
+    question: str
+    topK: int = 5
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@router.post("/ask")
+async def ask(
+    payload: AskRequest,
+    answer_service: "AnswerService" = Depends(get_answer_service),
+) -> StreamingResponse:
+    async def event_stream():
+        streamed = answer_service.stream(payload.question, top_k=payload.topK)
+        try:
+            async for delta in iterate_in_threadpool(iter(streamed)):
+                yield _sse("delta", {"text": delta.text})
+        except Exception:
+            logger.exception("Ask stream failed for question: %r", payload.question)
+            yield _sse("error", {"message": "Couldn't generate a response. Try again."})
+            return
+
+        answer = streamed.answer
+        assert answer is not None  # the iterator above always sets it before exhausting
+        yield _sse(
+            "done",
+            {
+                "text": answer.text,
+                "citations": [
+                    {
+                        "marker": c.marker,
+                        "vectorId": c.vector_id,
+                        "jobId": c.job_id,
+                        "path": c.path,
+                        "pageNumber": c.page_number,
+                        "sectionTitle": c.section_title,
+                    }
+                    for c in answer.citations
+                ],
+                "finishReason": answer.finish_reason,
+                "promptTokens": answer.prompt_tokens,
+                "completionTokens": answer.completion_tokens,
+            },
+        )
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")

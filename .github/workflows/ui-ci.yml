@@ -1,0 +1,46 @@
+name: UI CI
+
+# Scoped to the frontend package so Python-only changes elsewhere in this
+# monorepo never trigger a Node install. Does NOT build the native Tauri
+# shell -- that needs a Rust toolchain, per-OS runners, and code signing,
+# none of which are set up yet. See docs/ENGINEERING_TASKS.md.
+on:
+  push:
+    branches: [main]
+    paths: ["omnifile/apps/ui/**"]
+  pull_request:
+    paths: ["omnifile/apps/ui/**"]
+
+defaults:
+  run:
+    working-directory: omnifile/apps/ui
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.17.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: omnifile/apps/ui/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Format check
+        run: pnpm format:check
+
+      - name: Typecheck + build
+        run: pnpm build
+
+      - name: Unit tests
+        run: pnpm test

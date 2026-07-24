@@ -1,1 +1,49 @@
-# dependencies.py - wire modules 
+"""Composition root for apps/api -- builds the heavy singletons once at
+startup and hands them out via FastAPI's dependency system.
+
+``build_search_service`` loads an embedding model and opens store
+connections; it must not be rebuilt per-request. ``main.py``'s lifespan
+builds it once into ``app.state``; the functions below just read it back out.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from fastapi import Request
+
+if TYPE_CHECKING:
+    from omnifile.modules.buffer.contracts.buffer import IJobQueue
+    from omnifile.modules.generation.application.answer_service import AnswerService
+    from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
+    from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
+    from omnifile.modules.retrieval.contracts.search_interface import ISearchService
+    from omnifile.modules.storage.contracts.vector_store import IVectorStore
+    from omnifile.modules.text_indexing.contracts.engine import ITextIndexingEngine
+
+
+def get_search_service(request: Request) -> "ISearchService":
+    return request.app.state.search_service
+
+
+def get_metadata_db(request: Request) -> "MetadataDB":
+    return request.app.state.metadata_db
+
+
+def get_answer_service(request: Request) -> "AnswerService":
+    return request.app.state.answer_service
+
+
+def get_indexing_engine(request: Request) -> "ITextIndexingEngine":
+    return request.app.state.indexing_engine
+
+
+def get_chunk_store(request: Request) -> "ChunkStore":
+    return request.app.state.chunk_store
+
+
+def get_jobs_queue(request: Request) -> "IJobQueue":
+    return request.app.state.jobs_queue
+
+
+def get_vector_store(request: Request) -> "IVectorStore":
+    return request.app.state.vector_store
