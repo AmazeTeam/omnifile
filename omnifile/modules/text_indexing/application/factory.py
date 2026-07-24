@@ -193,7 +193,7 @@ def build_text_indexing_engine(
         ),
     ]
     orchestrator = WorkerOrchestrator(stages, config)
-    return TextIndexingEngine(producer, orchestrator, jobs, config)
+    return TextIndexingEngine(producer, orchestrator, jobs, config, extracted_images)
 
 
 def build_housekeeper(

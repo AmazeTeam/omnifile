@@ -23,8 +23,10 @@ Depends on (existing components):
 Called by:
     - apps/scheduler/main.py (the thin scheduler loop), via HousekeepingWorker.sweep().
     - text_indexing.application.engine.TextIndexingEngine.start(), via the
-      module-level reclaim_stuck_jobs() -- so a stopped-and-resumed run
-      recovers immediately without needing the scheduler running at all.
+      module-level reclaim_stuck_jobs() / reclaim_stuck_images() /
+      release_ready_parents() -- so a stopped-and-resumed run recovers
+      immediately (text AND image pipeline) without needing the scheduler
+      running at all.
 """
 from __future__ import annotations
 
@@ -130,6 +132,53 @@ def reclaim_stuck_jobs(jobs: "IJobQueue") -> int:
         _reclaim(jobs, ing_status, queued_status, min_age_seconds=0.0)
         for ing_status, (queued_status, _timeout_attr) in _STUCK_TRANSITIONS.items()
     )
+
+
+def reclaim_stuck_images(extracted_images: "ExtractedImagesQueue") -> int:
+    """Reset every extracted-image row stuck in 'analyzing_image' back to
+    'queued_analyze_image', unconditionally (no age check).
+
+    The image-pipeline half of ``reclaim_stuck_jobs``'s reasoning: a row can
+    only be 'analyzing_image' while an ImageWorker thread from a *currently
+    running* engine holds it, so at a fresh engine start() any row still there
+    is orphaned by a previous process that died mid-analysis -- not something
+    to wait out on the scheduler's timeout (which may not even be running).
+    Meant to be called once, right before a fresh TextIndexingEngine run
+    starts (see engine.py).
+
+    Returns the number of image rows reclaimed.
+    """
+    recovered = 0
+    for row in extracted_images.list_by_status(JobStatus.ANALYZING_IMAGE.value):
+        extracted_images.update_status(row["image_id"], JobStatus.QUEUED_ANALYZE_IMAGE.value)
+        recovered += 1
+        logger.warning(
+            "Reclaimed stuck image %s (job %s, %s -> %s)",
+            row["image_id"], row["job_id"],
+            JobStatus.ANALYZING_IMAGE.value, JobStatus.QUEUED_ANALYZE_IMAGE.value,
+        )
+    return recovered
+
+
+def release_ready_parents(jobs: "IJobQueue") -> int:
+    """Release every document parked at ANALYZING_IMAGES whose images had
+    already all reached a terminal state before a previous process died (see
+    JobsBuffer.release_parent_if_ready).
+
+    Normally the ImageWorker that finishes an image's *last* sibling performs
+    this release itself. This covers the narrow window where a process died
+    after that last image finished but before the release check ran -- without
+    this, such a document would sit at the barrier forever unless a
+    HousekeepingWorker sweep happened to be running. Meant to be called once,
+    right before a fresh TextIndexingEngine run starts (see engine.py).
+
+    Returns the number of documents released.
+    """
+    released = 0
+    for job in jobs.list_by_status(JobStatus.ANALYZING_IMAGES.value):
+        if jobs.release_parent_if_ready(job["job_id"]):
+            released += 1
+    return released
 
 
 class HousekeepingWorker:

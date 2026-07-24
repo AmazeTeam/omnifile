@@ -23,10 +23,14 @@ Resume:
     survives a process restart on its own. start() additionally reclaims any
     job left mid-stage ('extracting'/'embedding'/'storing') by a previous,
     now-dead process back to its 'queued_*' state before launching workers --
-    see housekeeping.reclaim_stuck_jobs(). Together this means stopping the
-    app (or having it killed) mid-index and calling start() again later, in a
-    brand new process, resumes exactly where it left off: no separate
-    scheduler process required.
+    see housekeeping.reclaim_stuck_jobs(). The image pipeline gets the same
+    treatment: any extracted-image row left mid-analysis is reclaimed too
+    (reclaim_stuck_images()), and any document parked at the image barrier
+    whose images had already all finished is released (release_ready_parents())
+    -- otherwise it would sit there until a HousekeepingWorker sweep happened
+    to run. Together this means stopping the app (or having it killed)
+    mid-index and calling start() again later, in a brand new process,
+    resumes exactly where it left off: no separate scheduler process required.
 
 Called by:
     - apps/worker/main.py (CLI, via run_blocking()).
@@ -45,7 +49,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from omnifile.config.worker import WorkerConfig
-    from omnifile.modules.buffer.contracts.buffer import IJobQueue
+    from omnifile.modules.buffer.contracts.buffer import IImageJobQueue, IJobQueue
     from omnifile.modules.text_indexing.application.discovery_producer import (
         DiscoveryProducer,
     )
@@ -77,11 +81,17 @@ class TextIndexingEngine(ITextIndexingEngine):
         orchestrator: "WorkerOrchestrator",
         jobs: "IJobQueue",
         config: "WorkerConfig",
+        extracted_images: "IImageJobQueue | None" = None,
     ) -> None:
         self._producer = producer
         self._orchestrator = orchestrator
         self._jobs = jobs
         self._config = config
+        # Optional so callers that never touch images (e.g. a fake-heavy unit
+        # test wiring the engine directly) don't need to supply one; the
+        # factory always does. Resume support for the image pipeline (below)
+        # is skipped when absent instead of raising.
+        self._extracted_images = extracted_images
 
         self._discovery_thread: threading.Thread | None = None
         self._discovery_done = threading.Event()
@@ -106,12 +116,32 @@ class TextIndexingEngine(ITextIndexingEngine):
         # than waiting on the scheduler's stuck-job timeout (which may not
         # even be running).
         from omnifile.modules.text_indexing.application.housekeeping import (
+            reclaim_stuck_images,
             reclaim_stuck_jobs,
+            release_ready_parents,
         )
 
         reclaimed = reclaim_stuck_jobs(self._jobs)
         if reclaimed:
             logger.info("Resuming: reclaimed %d job(s) left mid-stage by a previous run.", reclaimed)
+
+        # Same resume treatment for the image pipeline: a stuck extracted-image
+        # row is reclaimed to queued, and any document parked at the barrier
+        # whose images had already all finished (but never got the final
+        # release call, e.g. the process died right after) is released now.
+        if self._extracted_images is not None:
+            reclaimed_images = reclaim_stuck_images(self._extracted_images)
+            if reclaimed_images:
+                logger.info(
+                    "Resuming: reclaimed %d image(s) left mid-analysis by a previous run.",
+                    reclaimed_images,
+                )
+            released = release_ready_parents(self._jobs)
+            if released:
+                logger.info(
+                    "Resuming: released %d document(s) whose images had already finished.",
+                    released,
+                )
 
         # Workers start first so they are ready to claim jobs the moment discovery
         # enqueues them (concurrent processing, not a discovery pre-pass).
