@@ -125,6 +125,15 @@ def render(components: dict) -> None:
             queries = c1.slider("Queries (0 = all judged)", 0, 500, 50, 10)
             top_k = c2.slider("top_k", 1, 20, 10)
 
+            use_reranker = st.checkbox(
+                "🎯 Use cross-encoder reranker", value=False,
+                help="Retrieves a wider candidate pool, then re-scores it with a cross-encoder "
+                     "before truncating to top_k -- slower per query, usually more accurate.",
+            )
+            reranker_model = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+            if use_reranker:
+                reranker_model = st.text_input("Reranker model", value=reranker_model)
+
             if st.button("📈 Score selected", type="primary", disabled=not chosen):
                 out = {}
                 with st.spinner("Scoring…"):
@@ -132,7 +141,8 @@ def render(components: dict) -> None:
                         try:
                             out[name] = service.score_dataset(
                                 name, base_url=base_url, embedder=embedder,
-                                queries=queries, top_k=top_k)
+                                queries=queries, top_k=top_k,
+                                use_reranker=use_reranker, reranker_model=reranker_model)
                         except Exception as exc:  # noqa: BLE001
                             st.error(f"{name}: {type(exc).__name__}: {exc}")
                 st.session_state.bench_results = out
@@ -145,6 +155,7 @@ def render(components: dict) -> None:
                     f"**{name}** — {res['queries']} queries, {res['docs']} docs · "
                     f"model `{res.get('embedding_model', 'unknown')}`"
                     + (f" (dim {res['dimension']})" if res.get("dimension") else "")
+                    + (f" · 🎯 reranked with `{res['reranker_model']}`" if res.get("use_reranker") else "")
                 )
                 if res.get("indexed_at"):
                     st.caption(f"Indexed at {res['indexed_at']}")
@@ -157,7 +168,10 @@ def render(components: dict) -> None:
                 existing = service.load_runs(name)
                 with st.expander(f"🏷️ Save '{name}' run to comparison history ({len(existing)} saved so far)"):
                     label_key, notes_key = f"label-{name}", f"notes-{name}"
-                    default_label = st.session_state.get(label_key) or f"run-{len(existing) + 1}"
+                    suggested = f"run-{len(existing) + 1}"
+                    if res.get("use_reranker"):
+                        suggested += "-reranked"
+                    default_label = st.session_state.get(label_key) or suggested
                     label = st.text_input("Label (what's different about this run?)",
                                           value=default_label, key=label_key,
                                           placeholder="baseline, +reranker, bge-large, ...")
@@ -170,6 +184,10 @@ def render(components: dict) -> None:
                             dimension=res.get("dimension"),
                             top_k=res["top_k"], queries=res["queries"], docs=res["docs"],
                             notes=notes.strip(),
+                            config={
+                                "use_reranker": res.get("use_reranker", False),
+                                "reranker_model": res.get("reranker_model"),
+                            },
                         )
                         st.success(f"Saved as '{label.strip() or default_label}'. See the Compare tab.")
 
@@ -296,6 +314,7 @@ def _render_compare_tab() -> None:
         hist_df = pd.DataFrame([{
             "label": r["label"], "saved_at": r["saved_at"][:19],
             "embedding_model": r.get("embedding_model") or "—",
+            "reranker": (r.get("config") or {}).get("reranker_model") or "—",
             "top_k": r.get("top_k"), "queries": r.get("queries"), "docs": r.get("docs"),
             "notes": r.get("notes") or "—",
         } for r in runs])

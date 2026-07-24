@@ -19,6 +19,9 @@ from omnifile.modules.retrieval.application.dense_retriever import DenseRetrieve
 from omnifile.modules.retrieval.application.search_services import HybridSearchService
 from omnifile.modules.retrieval.application.sparse_retriever import BM25Retriever, tokenize
 from omnifile.modules.retrieval.contracts.search_interface import IRetriever
+from omnifile.modules.retrieval.infrastructure.cross_encoder_reranker import (
+    CrossEncoderReranker,
+)
 from omnifile.modules.shared.schemas import (
     ChunkRecord,
     EmbeddingResult,
@@ -295,3 +298,28 @@ def test_refresh_rebuilds_sparse_and_is_safe_for_dense(service, chunk_store):
 
     results = service.search(Query(text="kubernetes", top_k=3, strategy="sparse"))
     assert results[0].vector_id == 99
+
+
+# ── Reranker integration (real model, no mocks) ───────────────────────────
+
+
+def test_hybrid_search_applies_reranker_when_configured(vector_store, chunk_store):
+    """A rare, out-of-vocabulary-for-the-embedder token (like the sparse/hybrid
+    tests above) is exactly where a text-aware reranker should also win: the
+    cross-encoder reads the real chunk text, not the KeywordEmbedder's bag-of-
+    words vector, so it should still surface the invoice chunk correctly."""
+    reranking_service = HybridSearchService(
+        dense=DenseRetriever(KeywordEmbedder(), vector_store),
+        sparse=BM25Retriever(chunk_store),
+        chunk_store=chunk_store,
+        config=RetrievalConfig(use_reranker=True, rerank_candidates=10),
+        reranker=CrossEncoderReranker(),
+    )
+
+    results = reranking_service.search(Query(text="INV-2024-00917", top_k=3))
+
+    assert results[0].vector_id == 3
+    assert "rerank" in results[0].sources
+    # Reranking replaces `score`; the pre-rerank (fusion) score is preserved
+    # separately so the two can be compared/debugged.
+    assert results[0].retrieval_score is not None

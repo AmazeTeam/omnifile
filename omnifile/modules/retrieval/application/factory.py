@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from omnifile.modules.embedding.contracts.embedding_service import EmbeddingService
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.retrieval.application.search_services import HybridSearchService
+    from omnifile.modules.retrieval.contracts.reranker import IReranker
     from omnifile.modules.storage.contracts.vector_store import IVectorStore
 
 
@@ -19,6 +20,7 @@ def build_search_service(
     embedder: "Optional[EmbeddingService]" = None,
     chunk_store: "Optional[ChunkStore]" = None,
     vector_store: "Optional[IVectorStore]" = None,
+    reranker: "Optional[IReranker]" = None,
 ) -> "HybridSearchService":
     """Wire a HybridSearchService over the existing pgvector and PostgreSQL stores."""
     from omnifile.config.retrieval import RetrievalConfig
@@ -51,10 +53,20 @@ def build_search_service(
             database_url=worker_config.metadata_database_url,
             embedding_model=worker_config.embedding_model_name,
         )
+    if reranker is None and retrieval_config.use_reranker:
+        from omnifile.modules.retrieval.infrastructure.cross_encoder_reranker import (
+            CrossEncoderReranker,
+        )
+
+        reranker = CrossEncoderReranker(
+            model_name=retrieval_config.reranker_model,
+            batch_size=retrieval_config.reranker_batch_size,
+        )
 
     return HybridSearchService(
         dense=DenseRetriever(embedder, vector_store),
         sparse=BM25Retriever(chunk_store),
         chunk_store=chunk_store,
         config=retrieval_config,
+        reranker=reranker,
     )

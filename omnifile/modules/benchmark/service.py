@@ -409,6 +409,8 @@ def score_dataset(
     embedder,
     queries: int = 50,
     top_k: int = 10,
+    use_reranker: bool = False,
+    reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
 ) -> dict:
     """Score a previously-built index (read-only). Raises NotIndexedError if absent."""
     manifest = read_manifest(dataset)
@@ -423,7 +425,8 @@ def score_dataset(
         metadata_database_url=db_url,
         embedding_model_name=manifest["embedding_model"],
     )
-    service = build_search_service(config, RetrievalConfig(), embedder=embedder)
+    retrieval_config = RetrievalConfig(use_reranker=use_reranker, reranker_model=reranker_model)
+    service = build_search_service(config, retrieval_config, embedder=embedder)
 
     with psycopg.connect(db_url) as conn:
         job_to_doc = {
@@ -455,6 +458,8 @@ def score_dataset(
         "embedding_model": manifest["embedding_model"],
         "dimension": manifest.get("dimension"),
         "indexed_at": manifest.get("indexed_at"),
+        "use_reranker": use_reranker,
+        "reranker_model": reranker_model if use_reranker else None,
     }
 
 

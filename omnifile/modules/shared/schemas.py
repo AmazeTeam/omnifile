@@ -140,6 +140,11 @@ class SearchResult:
     end_offset: int | None = None
     page_number: int | None = None
     section_title: str | None = None
+    # Set only when a reranker ran: the pre-rerank (dense+BM25+RRF) score,
+    # preserved alongside `score` (which becomes the rerank score in that
+    # case) so you can see what the reranker changed, not just the end
+    # result -- useful for debugging/tuning the reranker itself.
+    retrieval_score: float | None = None
 
 
 # ── Generation ────────────────────────────────────────────────────────────
