@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import logging
 import os
+import weakref
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
 import psycopg
-from psycopg.rows import dict_row
 from pgvector.psycopg import register_vector
 
+from omnifile.modules.shared.db_pool import get_pool
 from omnifile.modules.shared.postgres_init import VECTOR_EXTENSION, vectors_table
 
 from ..contracts.vector_store import IVectorStore
@@ -76,6 +78,15 @@ class PgVectorStore(IVectorStore):
         self._dimension = dimension
         self._embedding_model = embedding_model
         self.database_url = database_url or os.environ["METADATA_DATABASE_URL"]
+        self._pool = get_pool(self.database_url)
+        # Which pooled connection objects already have the pgvector numpy
+        # adapter registered -- register_vector() itself queries pg_type for
+        # the 'vector' OID, so re-running it on every borrow of an
+        # already-registered connection would just re-add the per-call
+        # connection cost pooling is meant to remove. A WeakSet (rather than
+        # an id()-keyed set) means a replaced/closed connection's slot is
+        # never mistaken for the same identity if id() gets reused.
+        self._registered_conns: "weakref.WeakSet" = weakref.WeakSet()
 
         self._ensure_schema()
 
@@ -87,18 +98,21 @@ class PgVectorStore(IVectorStore):
     def embedding_model(self) -> str:
         return self._embedding_model
 
-    def _raw_conn(self) -> psycopg.Connection:
-        return psycopg.connect(self.database_url, row_factory=dict_row)
+    def _raw_conn(self):
+        return self._pool.connection()
 
-    def _connect(self) -> psycopg.Connection:
+    @contextmanager
+    def _connect(self):
         """A connection with the pgvector numpy adapter registered.
 
         Only usable once the ``vector`` extension exists, so schema creation
-        below uses ``_raw_conn`` instead (chicken-and-egg on a fresh database).
+        uses ``_raw_conn`` instead (chicken-and-egg on a fresh database).
         """
-        conn = self._raw_conn()
-        register_vector(conn)
-        return conn
+        with self._pool.connection() as conn:
+            if conn not in self._registered_conns:
+                register_vector(conn)
+                self._registered_conns.add(conn)
+            yield conn
 
     def _ensure_schema(self) -> None:
         with self._raw_conn() as conn:

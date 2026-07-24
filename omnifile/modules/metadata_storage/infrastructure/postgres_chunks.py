@@ -1,10 +1,8 @@
 import os
 from datetime import datetime, timezone
 
-import psycopg
-from psycopg.rows import dict_row
-
 from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
+from omnifile.modules.shared.db_pool import get_pool
 from omnifile.modules.shared.postgres_init import CHUNKS_TABLE, METADATA_TABLE
 from omnifile.modules.shared.schemas import ChunkRecord
 
@@ -31,10 +29,11 @@ class PostgresChunkStore(ChunkStore):
 
     def __init__(self, database_url: str | None = None):
         self.database_url = database_url or os.environ["METADATA_DATABASE_URL"]
+        self._pool = get_pool(self.database_url)
         self._ensure_schema()
 
-    def _connect(self) -> psycopg.Connection:
-        return psycopg.connect(self.database_url, row_factory=dict_row)
+    def _connect(self):
+        return self._pool.connection()
 
     def _ensure_schema(self) -> None:
         # chunks carries a foreign key to metadata, so the parent table must
