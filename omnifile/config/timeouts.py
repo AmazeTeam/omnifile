@@ -21,5 +21,8 @@ from __future__ import annotations
 # Per-stage budgets in seconds. Safe for local runs; production values are
 # supplied at startup and passed into the config objects.
 DEFAULT_EXTRACT_TIMEOUT_S: float = 300.0
+# Image analysis calls a (possibly remote) VLM, so it is allowed longer than a
+# local stage before a stuck job is recovered.
+DEFAULT_IMAGE_ANALYSIS_TIMEOUT_S: float = 600.0
 DEFAULT_EMBED_TIMEOUT_S: float = 300.0
 DEFAULT_STORE_TIMEOUT_S: float = 120.0

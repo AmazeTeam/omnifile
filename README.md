@@ -45,6 +45,44 @@ cp .env.example .env                # Windows: Copy-Item .env.example .env
 > **`createdb: command not found`?** On Windows, Postgres's installer often doesn't add its
 > `bin/` folder to PATH. Add it (e.g. `C:\Program Files\PostgreSQL\16\bin`), or create the
 > database with any client you already have: `CREATE DATABASE omnifile_test;`
+Pick only the extras you need — they combine:
+
+| Command | Adds | For |
+|---|---|---|
+| `pip install -e .` | runtime only | indexing, search, LLM answers |
+| `pip install -e ".[dev]"` | `pytest` | running the tests |
+| `pip install -e ".[demo]"` | `streamlit` | the browser UI |
+| `pip install -e ".[eval]"` | `datasets` | the BEIR benchmark |
+
+> Always run `python` / `pytest` through the virtualenv. A `ModuleNotFoundError` for
+> `sentence_transformers`, `pgvector`, etc. almost always means a different interpreter — check with
+> `python -c "import sys; print(sys.executable)"`.
+
+### GPU acceleration (optional)
+
+`pip install -e .` always resolves `torch` to the **CPU-only** build — PyPI doesn't host CUDA
+wheels, and pinning one here would break installs on machines with no NVIDIA GPU (or a different
+CUDA version). If you have a CUDA-capable GPU, install the matching build afterwards:
+
+```bash
+# check your driver's max supported CUDA version first
+nvidia-smi                           # look for "CUDA Version: X.Y" in the header
+
+# then install a torch build for a CUDA version <= that (cu126/cu130/cu132 etc.)
+pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0
+```
+
+`sentence-transformers` auto-detects CUDA — no code changes needed. Verify it took:
+
+```bash
+python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+```
+
+Confirmed working: `torch==2.13.0+cu130` on a GTX 1650 SUPER, ~6x embedding throughput vs CPU.
+
+---
+
+## Configuration (`.env`)
 
 Fill in `.env`:
 
@@ -121,3 +159,4 @@ the BEIR benchmark at the same time — they share the database.
 
 - [`docs/1.SYSTEM.md`](docs/1.SYSTEM.md) — high-level design · [`docs/2.DECISIONS.md`](docs/2.DECISIONS.md) — architectural decisions · [`docs/3.COMPONENTS.md`](docs/3.COMPONENTS.md) — subsystems · [`docs/indexing/`](docs/indexing/) — the indexing engine and pipeline stages.
 - [`docs/retrieval.md`](docs/retrieval.md) — the retrieval layer, chunk store, and benchmark **as built**. [`docs/retrieval_design.md`](docs/retrieval_design.md) is the earlier design draft (see the banner at its top).
+- [`docs/image_indexing.md`](docs/image_indexing.md) — how images (standalone or embedded in documents) are analysed by a VLM and indexed as searchable text, **as built**.

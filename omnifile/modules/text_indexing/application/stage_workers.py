@@ -44,7 +44,11 @@ from omnifile.modules.extractor.contracts.extractor import Extractor  # noqa: F4
 
 if TYPE_CHECKING:
     from omnifile.config.worker import WorkerConfig
-    from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
+    from omnifile.modules.buffer.contracts.buffer import (
+        IArtifactBuffer,
+        IImageJobQueue,
+        IJobQueue,
+    )
     from omnifile.modules.chunker.contracts.chunker import IChunker
     from omnifile.modules.embedding.contracts.embedding_service import EmbeddingService
     from omnifile.modules.extractor.domain.extraction_orchestrator import (
@@ -61,18 +65,31 @@ logger = logging.getLogger(__name__)
 _ID_MASK = (1 << 63) - 1
 
 
-def chunk_vector_id(job_id: str, chunk_index: int) -> int:
-    """Deterministic positive int64 id for a (job_id, chunk_index) pair.
+def chunk_vector_id(job_id: str, image_index: int, chunk_index: int) -> int:
+    """Deterministic positive int64 id for a (job_id, image_index, chunk_index).
 
     The vector store keys embeddings by stable int64 ids (see IVectorStore.add).
-    A blake2b digest of ``"{job_id}:{chunk_index}"`` masked to 63 bits gives a
-    reproducible id so re-indexing overwrites rather than duplicates, and so
-    search hits can be joined back to their chunk.
+    A blake2b digest of ``"{job_id}:{image_index}:{chunk_index}"`` masked to 63
+    bits gives a reproducible id so re-indexing overwrites rather than
+    duplicates, and so search hits can be joined back to their chunk.
+    ``image_index == -1`` is a document text chunk; ``>= 0`` is text from the
+    m-th image -- included in the digest so the two never collide.
     """
     digest = hashlib.blake2b(
-        f"{job_id}:{chunk_index}".encode("utf-8"), digest_size=8
+        f"{job_id}:{image_index}:{chunk_index}".encode("utf-8"), digest_size=8
     ).digest()
     return int.from_bytes(digest, "big") & _ID_MASK
+
+
+def _encode_chunk_id(image_index: int, chunk_index: int) -> str:
+    """Opaque handle passed through the EmbeddingService and back, so a returned
+    vector maps to exactly one (image_index, chunk_index) chunk."""
+    return f"{image_index}:{chunk_index}"
+
+
+def _decode_chunk_id(chunk_id) -> tuple[int, int]:
+    image_index, chunk_index = str(chunk_id).split(":")
+    return int(image_index), int(chunk_index)
 
 
 def _parse_dt(value):
@@ -105,16 +122,20 @@ class ExtractionWorker:
         jobs: "IJobQueue",
         chunks_buffer: "IArtifactBuffer",
         metadata_buffer: "IArtifactBuffer",
+        extracted_images: "IImageJobQueue",
         extractor: "ExtractionOrchestrator",
         chunker: "IChunker",
         config: "WorkerConfig",
+        image_scratch_dir: str = "data/images",
     ) -> None:
         self._jobs = jobs
         self._chunks_buffer = chunks_buffer
         self._metadata_buffer = metadata_buffer
+        self._extracted_images = extracted_images
         self._extractor = extractor
         self._chunker = chunker
         self._config = config
+        self._image_scratch_dir = Path(image_scratch_dir)
 
     def run_once(self) -> bool:
         """
@@ -134,49 +155,79 @@ class ExtractionWorker:
 
         try:
             documents = self._extractor.extract(path)
-            full_text = "\n\n".join(
-                doc.page_content for doc in documents if doc.page_content
-            ).strip()
+            non_empty_docs = [doc for doc in documents if doc.page_content]
 
-            if not full_text:
-                self._fail(job_id, codes.ERR_EXTRACT_EMPTY, "No text extracted.")
-                return True
+            # Embedded images become their own analysis jobs; the document then
+            # waits on them at the barrier before it can embed/store. Done
+            # before the "nothing extracted" check below: a scanned PDF has no
+            # text (non_empty_docs is empty) but may still carry images, and
+            # those alone are enough to index the file.
+            image_count = self._enqueue_images(job_id, path)
 
-            chunks = self._chunker.chunk(full_text, job_id)
-            if not chunks:
-                self._fail(job_id, codes.ERR_EXTRACT_EMPTY, "Chunker produced 0 chunks.")
-                return True
-
-            # One transaction for the whole document rather than one per chunk:
-            # each commit is a network round trip, so batching here is what keeps
-            # a 50-chunk file from taking 50 of them instead of one.
-            self._chunks_buffer.save_many(
-                [
-                    {
+            # Chunk each page/slide separately (not one joined string) so a
+            # chunk never straddles a page boundary and can be attributed to
+            # the page/slide it actually came from. DOCX/TXT extraction yields
+            # exactly one "page" (the whole file), so this degrades to the old
+            # joined-text behaviour for those formats. Text chunks default to
+            # image_index = -1 / source_kind = 'text' in the buffer.
+            chunk_rows = []
+            next_index = 0
+            for doc in non_empty_docs:
+                page_number = doc.metadata.get("page") or doc.metadata.get("slide")
+                for chunk in self._chunker.chunk(doc.page_content, job_id):
+                    chunk_rows.append({
                         "job_id": job_id,
-                        "chunk_index": chunk.chunk_index,
+                        "chunk_index": next_index,
                         "text": chunk.text,
                         "start_offset": chunk.start_offset,
                         "end_offset": chunk.end_offset,
-                    }
-                    for chunk in chunks
-                ]
-            )
+                        "page_number": page_number,
+                        "section_title": chunk.section_title,
+                    })
+                    next_index += 1
+
+            # A file with neither text nor images has nothing to index.
+            if not chunk_rows and image_count == 0:
+                self._fail(job_id, codes.ERR_EXTRACT_EMPTY, "No text or images extracted.")
+                return True
+
+            if chunk_rows:
+                # One transaction for the whole document rather than one per
+                # chunk: each commit is a network round trip, so batching here
+                # is what keeps a 50-chunk file from taking 50 of them instead
+                # of one.
+                self._chunks_buffer.save_many(chunk_rows)
 
             # Record what we can infer from extraction. update_fields() only
             # touches the columns we pass, preserving the basic metadata the
             # DiscoveryProducer already wrote.
+            summary_text = "\n\n".join(
+                doc.page_content for doc in non_empty_docs
+            ).strip()[:500]
             self._metadata_buffer.update_fields(
                 job_id,
                 title=path.stem,
                 page_count=len(documents),
-                summary=full_text[:500],
+                summary=summary_text or None,
             )
 
-            self._jobs.update_status(
-                job_id, JobStatus.QUEUED_EMBED.value, error_code=None, error_msg=None
-            )
-            logger.info("Extracted %s (%d chunks)", path.name, len(chunks))
+            if image_count > 0:
+                # Hold at the barrier: the last image to finish releases the job
+                # to embedding (JobsBuffer.release_parent_if_ready). Call it once
+                # now to cover the rare case where every image finished already.
+                self._jobs.update_status(
+                    job_id, JobStatus.ANALYZING_IMAGES.value, error_code=None, error_msg=None
+                )
+                self._jobs.release_parent_if_ready(job_id)
+                logger.info(
+                    "Extracted %s (%d text chunk(s), %d image(s) queued)",
+                    path.name, len(chunk_rows), image_count,
+                )
+            else:
+                self._jobs.update_status(
+                    job_id, JobStatus.QUEUED_EMBED.value, error_code=None, error_msg=None
+                )
+                logger.info("Extracted %s (%d chunk(s))", path.name, len(chunk_rows))
             return True
 
         except ValueError as exc:  # unknown extension from the orchestrator
@@ -189,6 +240,48 @@ class ExtractionWorker:
             logger.exception("Extraction failed for %s", path)
             self._fail(job_id, codes.ERR_EXTRACT_FAILED, str(exc))
             return True
+
+    def _enqueue_images(self, job_id: str, path: Path) -> int:
+        """Write each embedded image to the scratch dir and enqueue an
+        image-analysis row under the parent ``job_id``. Returns the count.
+
+        Image extraction is best-effort: a failure here logs and yields zero
+        images rather than failing the whole document, whose text is still
+        valuable on its own.
+        """
+        try:
+            extracted = self._extractor.extract_images(path)
+        except Exception:  # noqa: BLE001
+            logger.warning("Image extraction failed for %s; indexing text only.", path)
+            return 0
+        if not extracted:
+            return 0
+
+        job_dir = self._image_scratch_dir / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+
+        count = 0
+        for image in extracted:
+            image_path = job_dir / f"{image.image_index}.{image.ext}"
+            try:
+                image_path.write_bytes(image.data)
+            except OSError:
+                logger.warning("Could not write scratch image %s", image_path)
+                continue
+            self._extracted_images.save(
+                {
+                    # Stable id so a re-index overwrites rather than duplicates.
+                    "image_id": f"{job_id}:{image.image_index}",
+                    "job_id": job_id,
+                    "image_path": str(image_path),
+                    "page_number": image.page_number,
+                    "image_index": image.image_index,
+                    "bounding_box": image.bounding_box,
+                    "status": JobStatus.QUEUED_ANALYZE_IMAGE.value,
+                }
+            )
+            count += 1
+        return count
 
     def _fail(self, job_id: str, error_code: str, error_msg: str) -> None:
         self._jobs.update_status(
@@ -241,32 +334,47 @@ class EmbeddingWorker:
         try:
             rows = self._chunks_buffer.get_by_job_id(job_id)
             if not rows:
-                self._fail(job_id, codes.ERR_EMBED_FAILED, "No chunks to embed.")
+                # A job with nothing to embed is still valid: an all-decorative
+                # document, or a standalone image the VLM judged non-indexable.
+                # It must still reach storage so its metadata row is persisted
+                # (that is what records the file as seen, for dedup) -- so
+                # advance to storage rather than failing.
+                self._jobs.update_status(
+                    job_id, JobStatus.QUEUED_STORE.value, error_code=None, error_msg=None
+                )
+                logger.info("Embedded job %s (0 chunks; nothing to embed)", job_id)
                 return True
 
             batch_size = max(1, int(self._config.embed_batch_size))
             for start in range(0, len(rows), batch_size):
                 batch = rows[start : start + batch_size]
                 # The EmbeddingService contract takes dicts carrying "text" and
-                # "chunk_id"; we key chunk_id to the chunk_index so the returned
-                # vectors map straight back onto the chunk rows.
+                # an opaque "chunk_id"; we encode (image_index, chunk_index) into
+                # it so the returned vectors map straight back onto the chunk rows.
                 payload = [
-                    {"chunk_id": row["chunk_index"], "text": row["text"]}
+                    {
+                        "chunk_id": _encode_chunk_id(
+                            row.get("image_index", -1), row["chunk_index"]
+                        ),
+                        "text": row["text"],
+                    }
                     for row in batch
                 ]
                 results = self._embedder.embed(payload, job_id)
                 # One transaction per embed batch (not per vector): most of the
                 # batching win, with vector memory still bounded by batch size.
-                self._vector_buffer.save_many(
-                    [
+                vector_rows = []
+                for result in results:
+                    image_index, chunk_index = _decode_chunk_id(result.chunk_id)
+                    vector_rows.append(
                         {
                             "job_id": job_id,
-                            "chunk_index": int(result.chunk_id),
+                            "image_index": image_index,
+                            "chunk_index": chunk_index,
                             "vector": result.vector,
                         }
-                        for result in results
-                    ]
-                )
+                    )
+                self._vector_buffer.save_many(vector_rows)
 
             self._jobs.update_status(
                 job_id, JobStatus.QUEUED_STORE.value, error_code=None, error_msg=None
@@ -393,7 +501,9 @@ class StorageWorker:
 
         records = [
             ChunkRecord(
-                vector_id=chunk_vector_id(job_id, row["chunk_index"]),
+                vector_id=chunk_vector_id(
+                    job_id, row.get("image_index", -1), row["chunk_index"]
+                ),
                 job_id=job_id,
                 chunk_index=row["chunk_index"],
                 text=row["text"],
@@ -401,6 +511,8 @@ class StorageWorker:
                 section_title=row.get("section_title"),
                 start_offset=row.get("start_offset"),
                 end_offset=row.get("end_offset"),
+                image_index=row.get("image_index", -1),
+                source_kind=row.get("source_kind", "text"),
             )
             for row in rows
         ]
@@ -414,7 +526,10 @@ class StorageWorker:
             return
 
         ids = np.array(
-            [chunk_vector_id(job_id, row["chunk_index"]) for row in rows],
+            [
+                chunk_vector_id(job_id, row.get("image_index", -1), row["chunk_index"])
+                for row in rows
+            ],
             dtype=np.int64,
         )
         embeddings = np.array([row["vector"] for row in rows], dtype=np.float32)

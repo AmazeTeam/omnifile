@@ -1,0 +1,1 @@
+The storage layer was migrated from FAISS to pgvector so vectors and metadata share one PostgreSQL database. Cosine similarity uses the pgvector distance operator over L2-normalised embeddings.

@@ -1,10 +1,8 @@
 import os
 from datetime import datetime, timezone
 
-import psycopg
-from psycopg.rows import dict_row
-
 from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
+from omnifile.modules.shared.db_pool import get_pool
 from omnifile.modules.shared.postgres_init import CHUNKS_TABLE, METADATA_TABLE
 from omnifile.modules.shared.schemas import ChunkRecord
 
@@ -23,6 +21,8 @@ def _row_to_chunk(row: dict) -> ChunkRecord:
         section_title=row.get("section_title"),
         start_offset=row.get("start_offset"),
         end_offset=row.get("end_offset"),
+        image_index=row.get("image_index", -1),
+        source_kind=row.get("source_kind", "text"),
     )
 
 
@@ -31,10 +31,11 @@ class PostgresChunkStore(ChunkStore):
 
     def __init__(self, database_url: str | None = None):
         self.database_url = database_url or os.environ["METADATA_DATABASE_URL"]
+        self._pool = get_pool(self.database_url)
         self._ensure_schema()
 
-    def _connect(self) -> psycopg.Connection:
-        return psycopg.connect(self.database_url, row_factory=dict_row)
+    def _connect(self):
+        return self._pool.connection()
 
     def _ensure_schema(self) -> None:
         # chunks carries a foreign key to metadata, so the parent table must
@@ -53,15 +54,17 @@ class PostgresChunkStore(ChunkStore):
             cur.executemany(
                 """
                 INSERT INTO chunks (
-                    vector_id, job_id, chunk_index, text,
+                    vector_id, job_id, image_index, chunk_index, source_kind, text,
                     page_number, section_title, start_offset, end_offset, created_at
                 )
-                VALUES (%(vector_id)s, %(job_id)s, %(chunk_index)s, %(text)s,
-                        %(page_number)s, %(section_title)s, %(start_offset)s,
-                        %(end_offset)s, %(created_at)s)
+                VALUES (%(vector_id)s, %(job_id)s, %(image_index)s, %(chunk_index)s,
+                        %(source_kind)s, %(text)s, %(page_number)s, %(section_title)s,
+                        %(start_offset)s, %(end_offset)s, %(created_at)s)
                 ON CONFLICT (vector_id) DO UPDATE SET
                     job_id = EXCLUDED.job_id,
+                    image_index = EXCLUDED.image_index,
                     chunk_index = EXCLUDED.chunk_index,
+                    source_kind = EXCLUDED.source_kind,
                     text = EXCLUDED.text,
                     page_number = EXCLUDED.page_number,
                     section_title = EXCLUDED.section_title,
@@ -72,7 +75,9 @@ class PostgresChunkStore(ChunkStore):
                     {
                         "vector_id": r.vector_id,
                         "job_id": r.job_id,
+                        "image_index": r.image_index,
                         "chunk_index": r.chunk_index,
+                        "source_kind": r.source_kind,
                         "text": r.text,
                         "page_number": r.page_number,
                         "section_title": r.section_title,

@@ -33,19 +33,34 @@ dependencies = [
     # retrieval (sparse/BM25). rank_bm25 is the library LangChain's now-sunset
     # community BM25Retriever wraps; used directly to avoid that dependency.
     "rank_bm25",
+    # BM25 tokenizer stemming (Porter algorithm, no corpus download needed).
+    "nltk",
 
     # generation (LLM answering). The openai SDK talks to any OpenAI-compatible
     # chat endpoint -- Groq and Ollama both are -- so one client serves both.
     "openai",
 
     # embedding
+    # REVIEW FIX (#2): valid PEP 621 requirement strings (were invalid Poetry-style entries)
     "sentence-transformers",
+    # `pip install -e .` alone always resolves this to the CPU-only build --
+    # PyPI doesn't host CUDA wheels, and a plain dependency entry here can't
+    # pin a GPU build without breaking installs on machines with no NVIDIA
+    # GPU (or a different CUDA version). If you have a CUDA-capable GPU,
+    # install the matching build afterwards, e.g
+    # pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0
+    # SentenceTransformer auto-detects CUDA; no code changes needed.
     "torch",
     "transformers",
     "Pillow",
 
-    # Metadata storage
-    "psycopg[binary]",
+    # Metadata storage. [pool] adds psycopg_pool: every Postgres-backed store
+    # (buffers, metadata, chunks, vectors) shares one process-wide connection
+    # pool per database URL (see shared/db_pool.py) instead of opening a new
+    # connection per call -- ~7x faster indexing in practice, since a small
+    # document triggers ~15-20 of these calls and the connection handshake
+    # was dwarfing the actual work.
+    "psycopg[binary,pool]",
 
     # Config / secrets loading (.env)
     "python-dotenv",
@@ -60,9 +75,13 @@ dev = [
 demo = [
     "streamlit",
 ]
-# Retrieval benchmarking against BEIR (scripts/eval_beir.py). Eval-only.
+# Retrieval benchmarking against BEIR (scripts/eval_beir.py) and RAG answer
+# evaluation (omnifile.modules.evaluation, RAGAS). Eval-only.
 eval = [
     "datasets",
+    "ragas",
+    "langchain-openai",
+    "langchain-huggingface",
 ]
 
 [tool.setuptools.packages.find]

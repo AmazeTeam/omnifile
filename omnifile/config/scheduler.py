@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from omnifile.config.timeouts import (
     DEFAULT_EMBED_TIMEOUT_S,
     DEFAULT_EXTRACT_TIMEOUT_S,
+    DEFAULT_IMAGE_ANALYSIS_TIMEOUT_S,
     DEFAULT_STORE_TIMEOUT_S,
 )
 
@@ -48,6 +49,7 @@ class SchedulerConfig:
     # retries). Defaults come from omnifile.config.timeouts, shared with the
     # worker's per-stage timeouts so the two runtimes cannot drift apart.
     extract_timeout_s: float = DEFAULT_EXTRACT_TIMEOUT_S
+    image_analysis_timeout_s: float = DEFAULT_IMAGE_ANALYSIS_TIMEOUT_S
     embed_timeout_s: float = DEFAULT_EMBED_TIMEOUT_S
     store_timeout_s: float = DEFAULT_STORE_TIMEOUT_S
 

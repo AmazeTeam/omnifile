@@ -21,6 +21,7 @@ The Indexing Engine consists of three main parts:
   * Discovery
   * Extraction
   * Content Processing
+  * Image Analysis
   * Embedding
   * Persistence
 

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from omnifile.config.timeouts import (
     DEFAULT_EMBED_TIMEOUT_S,
     DEFAULT_EXTRACT_TIMEOUT_S,
+    DEFAULT_IMAGE_ANALYSIS_TIMEOUT_S,
     DEFAULT_STORE_TIMEOUT_S,
 )
 
@@ -60,6 +61,7 @@ class WorkerConfig:
 
     # Per-stage worker counts (how many concurrent run_once loops per stage).
     extract_workers: int = 1
+    image_analysis_workers: int = 2
     embed_workers: int = 1
     store_workers: int = 1
 
@@ -70,6 +72,7 @@ class WorkerConfig:
     # a '*-ing' state longer than these is considered stuck and recovered. Defaults
     # come from omnifile.config.timeouts so the worker and scheduler cannot drift.
     extract_timeout_s: float = DEFAULT_EXTRACT_TIMEOUT_S
+    image_analysis_timeout_s: float = DEFAULT_IMAGE_ANALYSIS_TIMEOUT_S
     embed_timeout_s: float = DEFAULT_EMBED_TIMEOUT_S
     store_timeout_s: float = DEFAULT_STORE_TIMEOUT_S
 
