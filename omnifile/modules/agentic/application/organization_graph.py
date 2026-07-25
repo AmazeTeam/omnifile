@@ -8,8 +8,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pathlib import Path
-import os
 from langgraph.graph import END, StateGraph
 
 from omnifile.modules.agentic.application import nodes
@@ -52,18 +50,14 @@ def build_graph(deps: "AgentDeps", checkpointer):
     })
     g.add_edge("execute_moves", "summarize")
     g.add_edge("summarize", END)
-    #save the workflow image as png
-    app = g.compile(checkpointer=checkpointer)
 
-    # Save workflow image
-    output_dir = Path("assets")
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    png_data = app.get_graph().draw_mermaid_png()
-
-    with open(output_dir / "workflow.png", "wb") as f:
-        f.write(png_data)
-
-    print("Workflow saved to assets/workflow.png")
-
-    return app
+    # Deliberately no draw_mermaid_png() here. It was debug scaffolding that
+    # ran on every build_graph() call -- i.e. on every OrganizationAgent
+    # construction, including every test. langgraph's draw_mermaid_png()
+    # defaults to MermaidDrawMethod.API, which POSTs the graph structure to
+    # the third-party mermaid.ink service: an outbound network call (slow,
+    # fails offline, flaky in CI) that also discloses the internal workflow
+    # shape externally, plus an unconditional file write and a print() from
+    # library code. The rendered diagram is committed at assets/workflow.png;
+    # regenerate it deliberately from a script if the graph changes.
+    return g.compile(checkpointer=checkpointer)

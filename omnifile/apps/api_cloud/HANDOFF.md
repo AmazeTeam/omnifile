@@ -600,6 +600,97 @@ tests.unit.test_retrieval import InMemoryChunkStore`, but `tests/` and
 pytest's default rootdir insertion. Confirmed present on `origin/main` too —
 not introduced by this merge, not in scope here.
 
+### Milestone 8 — Full local verification against real PostgreSQL (done)
+
+Milestone 7 merged `origin/main` but could only verify against a worktree
+whose `METADATA_DATABASE_URL` was still the `.env.example` placeholder. This
+milestone closed that gap: real database, real embeddings, real VLM, real
+LLM, everything end to end. **Cloud was deliberately not touched.**
+
+**The 45 "failures" from Milestone 7 were one configuration problem, not
+code.** The `omnifile_test` database on this machine was not created by this
+codebase. It carried a multi-tenant schema — `tenant_id NOT NULL` on
+`chunks`, `chunks_buffer`, `jobs`, `metadata`, `metadata_buffer`,
+`vector_buffer`, `vectors` — plus tables that exist nowhere in this repo
+(`users`, `user_settings`, `connector_sources`, `connector_source_files`,
+`google_connections`, `image_analysis_buffer`, and a `legacy_test_d481e42c`
+leftover). It's the sibling/advanced cloud implementation's database, the
+same one whose stray process fought us for port 8001 back in Milestone 1.
+`tenant_id` appears in **zero** `.py` files here, so the desktop code's
+`INSERT INTO vectors (vector_id, embedding)` could never satisfy it.
+
+That database was **left untouched** (not ours, may be another branch's
+working data). A clean `omnifile_desktop_test` was created instead:
+
+| Test run | Result |
+|---|---|
+| Against the pre-existing `omnifile_test` | 21 failed, 24 errors, 192 passed |
+| Against a clean `omnifile_desktop_test` | **237 passed, 0 failed, 0 errors** |
+
+Note the clean run also has **zero skips** — previously ~22 tests skipped
+themselves for want of a usable database, so this is the first run where the
+DB-backed suite has actually executed on this branch.
+
+**One real code defect found and fixed** (`modules/agentic/application/organization_graph.py`):
+`build_graph()` called `app.get_graph().draw_mermaid_png()` on every
+invocation. langgraph's `draw_mermaid_png()` defaults to
+`MermaidDrawMethod.API`, which **POSTs the graph structure to the
+third-party mermaid.ink service** — so every `OrganizationAgent()`
+construction, including every test, made an outbound network call that
+also disclosed the internal workflow shape externally, then wrote
+`assets/workflow.png` and `print()`ed from library code. Removed (along
+with a now-unused `import os`); the rendered diagram stays committed at
+`assets/workflow.png`. This is why the agent now builds offline.
+
+**End-to-end workflow verification** — a purpose-built script (not committed;
+it was throwaway scaffolding) exercised the full stack against a dedicated
+fresh database. The image test is the load-bearing one: the phrase
+`ZEPHYR CALIBRATION CODE 7734` was rendered **only as pixels inside a PNG**
+and existed in no document text anywhere, so finding it proves the real VLM
+actually transcribed the image.
+
+| Check | Result |
+|---|---|
+| Document indexing (`run_blocking`) | PASS — 3 files indexed |
+| VLM image indexing writes image chunks | PASS — 1 image chunk, 2 text chunks |
+| Search over document text | PASS — 3 hits |
+| **Search finds image-only phrase** | **PASS — VLM transcription is searchable** |
+| **Ask answers from image-derived text** | **PASS — answer contains `7734`** |
+| **Ask citation attributed to the image** | **PASS — 1/1 citations `source_kind=image`** |
+| Organization `plan()` moves nothing | PASS — 4 moves proposed, 2 folders, disk unchanged |
+| Rejection moves nothing | PASS — approval gate holds |
+| Approved execution moves files | PASS — 4 moved, 0 failed |
+| Undo restores original layout | PASS — 4 restored, byte-for-byte original listing |
+
+**Stale documentation corrected** (all verified against code first):
+- `docs/agentic/organization_agent_plan.md` and
+  `organization_agent_interfaces.md` both claimed *"Status: Plan only —
+  nothing implemented."* Flatly false: every proposed contract, entity, and
+  file exists, plus extras the docs never specified (`application/planner.py`,
+  `tools/file_open_tool.py`, `tools/tool_registry.py`). Both status lines
+  rewritten to "Implemented", with an explicit "where doc and code disagree,
+  the code wins" note.
+- `docs/retrieval_design.md` §2.3 "Not implemented" still listed the
+  retrieval module, the API layer, BM25, the reranker, `modules/agentic/`,
+  and image indexing as absent — all of which now exist. The file is an
+  explicitly-historical draft pinned to commit `e3d5e2d` and its top banner
+  says so, but someone searching straight into §2.3 would be misled, so an
+  inline stale-warning was added rather than rewriting a historical record.
+- `docs/image_indexing.md` was **checked and found accurate** — single VLM
+  call returning `caption`/`text`/`indexable`, `ImageAnalysis.searchable_text()`
+  joining the first two, `image_index == -1` for document text vs `>= 0` for
+  image-derived, `source_kind` riding along for citations. No changes needed.
+
+**Not a failure, worth knowing:** langgraph emits
+`Deserializing unregistered type ... FileProfile/SchemeFolder/Move from
+checkpoint` warnings when resuming a paused graph, and warns this will be
+blocked in a future version. Harmless today (the checkpointer round-trips
+our own dataclasses correctly), but it is a real forward-compatibility
+notice — registering those types with langgraph's msgpack allow-list is
+worth doing before a langgraph major upgrade. Similarly, a
+`PythonFinalizationError` from `psycopg_pool`'s `__del__` at interpreter
+shutdown is cosmetic teardown noise, not a leak.
+
 ### Known issues
 
 - **Running all four `tests/unit/test_cloud_*.py` files together in one

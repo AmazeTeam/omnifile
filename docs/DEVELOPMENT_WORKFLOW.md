@@ -63,6 +63,32 @@ config value isn't loading.
   this environment (see `HANDOFF.md`'s Known Issues). Not a code bug.
 - `tests/integration/` — real Postgres, full pipeline.
 
+**Point the tests at a database this codebase owns.** The desktop schema
+(`modules/shared/postgres_init.py`) is the only thing that should ever have
+created the tables the tests write to. Pointing `METADATA_DATABASE_URL` at a
+database some *other* implementation created produces a flood of failures
+that look like code regressions but are not — the observed case was a
+`omnifile_test` database carrying a multi-tenant schema (`tenant_id NOT
+NULL` on `chunks`/`jobs`/`metadata`/`vectors`/…, plus `users`,
+`user_settings`, `connector_sources`, `google_connections` tables). None of
+those names exist anywhere in this repo, so every insert failed with
+`NotNullViolation: null value in column "tenant_id"`. 45 failures, zero of
+them real.
+
+Sanity-check a database before trusting a red test run against it:
+```bash
+python -c "
+from omnifile.config.env import load_local_env; load_local_env()
+import os, psycopg
+with psycopg.connect(os.environ['METADATA_DATABASE_URL']) as c, c.cursor() as cur:
+    cur.execute(\"SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY 1\")
+    print([r[0] for r in cur.fetchall()])"
+```
+Anything beyond `chunks, chunks_buffer, extracted_images, jobs, metadata,
+metadata_buffer, vector_buffer, vectors` means the database is not ours —
+create a fresh one rather than adopting it (and don't drop the existing one;
+it may be another branch's working data).
+
 **Frontend** (`pnpm`, from `omnifile/apps/ui`):
 `pnpm build && pnpm lint && pnpm test` before considering any UI change
 done. `pnpm format:check` currently has pre-existing repo-wide drift (see

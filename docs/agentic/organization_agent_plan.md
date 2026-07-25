@@ -1,6 +1,14 @@
 # Folder-Organization Agent — Design Plan (LangGraph)
 
-**Status:** Plan only — nothing implemented. No source files change as a result of this document.
+**Status:** **Implemented and tested.** This began as a design plan, but the
+design below has been built: `omnifile/modules/agentic/` contains the full
+LangGraph workflow (all seven nodes, the human-approval interrupt, journaled
+undo), covered by `tests/unit/test_organization_agent.py` (graph/node logic,
+no DB required) and `tests/unit/test_organization_agent_e2e.py` (plan →
+approve → execute → undo against a real filesystem). Read this document as
+the architecture and rationale; read the code as the source of truth where
+the two ever disagree. See also
+[organization_agent_how_it_works.md](organization_agent_how_it_works.md).
 **Scope:** An agent that organizes a folder of files into a sensible structure, built on **LangGraph**, reusing OmniFile's existing components (LLM, retrieval, metadata) as tools.
 **Companion:** [organization_agent_interfaces.md](organization_agent_interfaces.md) — proposed ports, state schema, file layout, and required outside-module changes.
 
