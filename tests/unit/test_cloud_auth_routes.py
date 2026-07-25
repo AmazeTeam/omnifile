@@ -81,8 +81,10 @@ def test_callback_sets_session_and_me_returns_user(client: TestClient) -> None:
 
     callback_response = client.get("/auth/google/callback", follow_redirects=False)
     assert callback_response.status_code in (302, 307)
-    # Redirects to the minimal web UI (Milestone 3's web.py), not raw /me JSON.
-    assert callback_response.headers["location"] == "/"
+    # Redirects to the real frontend's Settings page (config.frontend_url,
+    # default the Vite dev server) -- not apps/api_cloud's own "/" (that's
+    # web.py's backend-debug page now, not a login destination).
+    assert callback_response.headers["location"] == "http://localhost:1420/#/settings"
     assert client.cookies.get("omnifile_cloud_session") is not None
 
     me_response = client.get("/me")

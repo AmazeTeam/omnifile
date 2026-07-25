@@ -467,6 +467,52 @@ combo, rendering blank or a flat silhouette). Regenerated icon files are
 left in place (a strict improvement over the placeholder) but **not
 further verified** in a Tauri build — deprioritized, not broken.
 
+### Milestone 6 — Consolidation: one product, not three tracks (done)
+
+Standing policy going forward, written up in full in the new
+[`docs/DESKTOP_CLOUD_INTEGRATION.md`](../../docs/DESKTOP_CLOUD_INTEGRATION.md):
+treat desktop, cloud, and the UI as one product. Concretely this milestone:
+
+- **Eliminated the two "temporary solution" items flagged in Milestone 4/5's
+  follow-ups**: the OAuth callback now redirects to `config.frontend_url`
+  (new `CloudConfig` field, `CLOUD_FRONTEND_URL`, defaults to the Vite dev
+  server) landing on `/#/settings`, instead of the Milestone 3 minimal
+  page's own `/`. The `TEMPORARY` diagnostic logging in `auth.py`
+  (`MismatchingStateError` investigation) was removed — the flow has had
+  multiple confirmed-clean live sign-ins since (Milestone 3's live pass and
+  later), no recurrence.
+- **Extracted duplicated API wire-contracts** into
+  `omnifile/apps/api_shared/wire.py` — `SearchResultOut`, `AskRequest`, and
+  the SSE frame helper were byte-identical, hand-duplicated between
+  `apps/api/routes/{search,ask}.py` and `apps/api_cloud/routes/{search,ask}.py`.
+  Both apps now import from this third, neutral package; neither imports
+  the other (isolation invariant unchanged, verified). Where the two apps'
+  needs genuinely differ (`IndexStatusOut`), nothing was forced together —
+  see `docs/DESKTOP_CLOUD_INTEGRATION.md`'s decision framework.
+- **Applied the Milestone 3 Ask error-message fix to desktop too** —
+  `apps/api/routes/ask.py` previously still returned the generic
+  "Couldn't generate a response. Try again." on failure; now surfaces the
+  real exception message like cloud's route does. Same bug class, same
+  fix, no reason for the two to diverge.
+- **Did not** `git merge` the sibling branch (`feature/omnifile-v1-ui`)
+  wholesale — deliberate, reviewed porting (as Milestone 5 did for
+  Settings) remains the policy; a blind merge would import a large amount
+  of unreviewed change against carefully-tested cloud work. Documented as
+  the standing approach in `docs/DESKTOP_CLOUD_INTEGRATION.md`.
+- **New architecture docs** under `docs/`: `UI_ARCHITECTURE.md`,
+  `CLOUD_ARCHITECTURE.md`, `DESKTOP_CLOUD_INTEGRATION.md`,
+  `SETTINGS_ARCHITECTURE.md`, `DEVELOPMENT_WORKFLOW.md` — meant to be
+  sufficient for a new developer without this conversation's history;
+  `HANDOFF.md` (this file) stays the milestone log and setup instructions,
+  the ADRs stay the "why," the new docs are the structural reference.
+
+**Verified:** all 42 fast/DB-backed cloud+Drive tests pass, the 3-test
+tenant isolation suite passes (real embeddings, ~3 min), desktop and cloud
+route registration both confirmed via `openapi()` schema inspection,
+desktop import isolation reconfirmed (`api_shared` loads on desktop import,
+`api_cloud` does not), frontend `pnpm build` unaffected (no frontend files
+changed this milestone).
+
 ### Known issues
 
 - **Running all four `tests/unit/test_cloud_*.py` files together in one
@@ -485,17 +531,18 @@ further verified** in a Tauri build — deprioritized, not broken.
 
 ## Next milestone
 
-Not yet planned/approved. Immediate open items before anything new starts:
+Not yet planned/approved. All of Milestone 4/5's open follow-ups were
+resolved in Milestone 6 (redirect target fixed, diagnostic logging
+removed). Remaining open items:
 
-1. ~~Resolve `MismatchingStateError`~~ / ~~live-verify the Drive flow~~ —
-   both done: sign-in → connect → index → search confirmed live; Ask's
-   `GROQ_API_KEY` bug found and fixed in the same pass (see Milestone 3).
-   Diagnostic logging in `auth.py` still marked `TEMPORARY`; remove once a
-   few more clean sign-ins confirm `MismatchingStateError` is truly gone.
-2. Decide and implement the OAuth callback's post-login redirect target now
-   that the React UI (port 1420 dev / Tauri custom protocol in a packaged
-   build) is primary, not the Milestone 3 minimal page (see Milestone 4's
-   known follow-up above).
-3. Remove the temporary per-stage `logger.info` calls in `routes/ask.py`
-   once Ask has been confirmed working live with a real `GROQ_API_KEY`
-   (added this session, not yet re-tested after the fix at time of writing).
+1. Cloud equivalent of desktop's `/settings` (per-user LLM configuration) —
+   `SETTINGS_ARCHITECTURE.md` has the extension notes for when this is
+   picked up.
+2. Remove the temporary per-stage `logger.info` calls in
+   `apps/api_cloud/routes/ask.py` once Ask's live behavior has settled
+   (they're diagnostic, not load-bearing — safe to trim once nobody's
+   actively debugging Ask issues).
+3. Decide whether to formally reconcile with `feature/omnifile-v1-ui`
+   (either by continuing to selectively port from it, per
+   `docs/DESKTOP_CLOUD_INTEGRATION.md`'s policy, or retiring it once
+   nothing worth porting remains) rather than leaving it open-ended.

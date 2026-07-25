@@ -1,12 +1,13 @@
-"""GET / -- the minimal web UI for the full MVP flow (Milestone 3):
-sign in -> select one Drive folder -> index -> search -> ask.
+"""GET / -- a minimal, self-contained backend debugging page. NOT the
+product frontend and not a login destination (the OAuth callback redirects
+to apps/ui, config.frontend_url -- see auth.py) as of Milestone 4/5, which
+made apps/ui the one real frontend for both desktop and cloud.
 
-Deliberately a single static HTML file with inline vanilla JS, served
-directly by this app (no build step, no frontend framework, no new
-toolchain) -- "minimal" per the approved Milestone 3 scope. Same-origin, so
-fetch() calls send the session cookie automatically; no CORS configuration
-needed. A polished frontend (matching apps/ui's design system) is future
-work, not this milestone's job.
+Kept, deliberately, as a zero-dependency way to exercise every cloud route
+(auth, Drive, index, search, ask) directly against this server, without
+apps/ui running -- useful for isolating whether a bug is backend-only.
+Single static HTML file with inline vanilla JS, no build step. Do not grow
+this into a second frontend; new user-facing features belong in apps/ui.
 """
 from __future__ import annotations
 

@@ -66,7 +66,7 @@ def build_oauth_client(config: "CloudConfig"):
 @router.get("/auth/google/login")
 async def login(request: Request, config: "CloudConfig" = Depends(get_config)):
     oauth = request.app.state.oauth
-    response = await oauth.google.authorize_redirect(
+    return await oauth.google.authorize_redirect(
         request,
         config.google_redirect_uri,
         # access_type=offline + prompt=consent: without both, Google only
@@ -76,18 +76,6 @@ async def login(request: Request, config: "CloudConfig" = Depends(get_config)):
         access_type="offline",
         prompt="consent",
     )
-    # TEMPORARY diagnostic logging -- remove once MismatchingStateError is
-    # resolved. request.session is the decoded Starlette "session" cookie
-    # (default name "session", NOT omnifile_cloud_session -- that one is our
-    # own app-session cookie, set later and irrelevant to this check).
-    state_keys = [k for k in request.session.keys() if k.startswith("_state_")]
-    logger.warning(
-        "DIAG /login host=%s session_keys=%r has_state_key=%s",
-        request.url.hostname,
-        list(request.session.keys()),
-        bool(state_keys),
-    )
-    return response
 
 
 @router.get("/auth/google/callback")
@@ -98,17 +86,6 @@ async def callback(
     drive_store: "DriveStore" = Depends(get_drive_store),
 ):
     oauth = request.app.state.oauth
-    # TEMPORARY diagnostic logging -- remove once MismatchingStateError is
-    # resolved. Same request.session check as /login, done BEFORE
-    # authorize_access_token() so it's captured even if that call raises.
-    state_keys = [k for k in request.session.keys() if k.startswith("_state_")]
-    logger.warning(
-        "DIAG /callback host=%s session_keys=%r has_state_key=%s cookie_header_present=%s",
-        request.url.hostname,
-        list(request.session.keys()),
-        bool(state_keys),
-        "cookie" in request.headers,
-    )
     try:
         token = await oauth.google.authorize_access_token(request)
     except Exception:
@@ -131,9 +108,12 @@ async def callback(
     if refresh_token:
         drive_store.save_refresh_token(user.id, refresh_token)
 
-    # Redirects to the minimal web UI (web.py) -- the whole point of this
-    # session cookie existing is for a browser to use it next.
-    response = RedirectResponse(url="/")
+    # Redirects to the real frontend (config.frontend_url, defaulting to the
+    # Vite dev server), landing on Settings -- that's where sign-in is
+    # always initiated from (connecting a Drive folder comes right after).
+    # Not apps/api_cloud's own "/" (web.py's minimal debug page) -- that
+    # page is a backend-only debugging tool now, not a login destination.
+    response = RedirectResponse(url=f"{config.frontend_url}/#/settings")
     response.set_cookie(
         config.session_cookie_name,
         session_token,

@@ -1,0 +1,128 @@
+# Development Workflow
+
+How to actually work on OmniFile day to day — running it, testing it,
+extending it, and the standing policies that keep desktop and cloud from
+drifting back into separate tracks.
+
+## Running the full stack locally
+
+You need up to three processes, depending on what you're working on:
+
+```bash
+# Desktop backend (port 8000) -- needs METADATA_DATABASE_URL configured
+python -m uvicorn omnifile.apps.api.main:app --reload
+
+# Cloud backend (port 8001) -- needs CLOUD_DATABASE_URL, Google OAuth
+# credentials, CLOUD_TOKEN_ENCRYPTION_KEY (see omnifile/apps/api_cloud/HANDOFF.md)
+python -m uvicorn omnifile.apps.api_cloud.main:app --host localhost --port 8001
+
+# The UI (port 1420) -- the one frontend for both
+cd omnifile/apps/ui && pnpm dev
+```
+
+You don't need all three at once — the UI's Settings page lets you switch
+between desktop and cloud mode at runtime, and each mode only needs its own
+backend running. Desktop mode without the desktop backend, or cloud mode
+without the cloud backend, shows a clean "Backend unavailable" state rather
+than crashing — verify that's still true after any change to either
+backend's `/health` endpoint or the frontend's health-check hook.
+
+`.env` must live at the repository root of whichever checkout/worktree
+you're actually running from — it does not carry across separate git
+worktrees of the same repo. This has caused real confusion multiple times;
+double-check `pwd` matches where you edited `.env` before assuming a
+config value isn't loading.
+
+## Which repo docs to read, and in what order
+
+1. **`README.md`** (root) — the whole project's entry point, desktop setup.
+2. **This `docs/` folder** — architecture, cross-cutting (this file and its
+   siblings: `UI_ARCHITECTURE.md`, `CLOUD_ARCHITECTURE.md`,
+   `DESKTOP_CLOUD_INTEGRATION.md`, `SETTINGS_ARCHITECTURE.md`), plus the
+   pre-existing `1.SYSTEM.md`/`2.DECISIONS.md`/`3.COMPONENTS.md`/
+   `indexing/` docs for the shared indexing core specifically.
+3. **`omnifile/apps/api_cloud/HANDOFF.md`** — cloud's setup instructions,
+   current state, and milestone-by-milestone history. The single most
+   up-to-date file for "what's actually built in cloud right now."
+4. **`omnifile/apps/api_cloud/adr/`** — why each major cloud architecture
+   decision was made, with rejected alternatives.
+5. **`omnifile/apps/ui/docs/`** — desktop UI's original scaffold decisions
+   (visual design, Tauri specifics); `HANDOFF.md` there is superseded, see
+   its banner.
+
+## Testing conventions
+
+**Python** (`pytest`, from repo root):
+- `tests/unit/` — most tests. DB-backed ones (`test_cloud_*`, `test_drive_*`
+  that touch Postgres, `test_metadata_storage.py`, etc.) self-skip when
+  their required `*_DATABASE_URL` env var is unset — a plain `pytest`
+  always passes on a machine with no database configured.
+- Run the four `test_cloud_*.py`/`test_drive_*.py` files as **separate
+  invocations**, not combined in one `pytest` command — combining them
+  currently trips a native `pyarrow` access-violation under Python 3.14 in
+  this environment (see `HANDOFF.md`'s Known Issues). Not a code bug.
+- `tests/integration/` — real Postgres, full pipeline.
+
+**Frontend** (`pnpm`, from `omnifile/apps/ui`):
+`pnpm build && pnpm lint && pnpm test` before considering any UI change
+done. `pnpm format:check` currently has pre-existing repo-wide drift (see
+`UI_ARCHITECTURE.md`) — don't treat its output as a signal for your change
+specifically unless you touched files it flags that you actually edited.
+
+**Both backends' import isolation** — run after any change touching either
+`apps/api` or `apps/api_cloud`:
+```bash
+python -c "import omnifile.apps.api.main as m; import sys; print('api_cloud loaded:', any('api_cloud' in mod for mod in sys.modules))"
+```
+Must print `False`. This is not optional — it's the enforcement mechanism
+for the isolation invariants in `DESKTOP_CLOUD_INTEGRATION.md`.
+
+## Before adding a new feature
+
+1. Decide desktop-only, cloud-only, or shared — use
+   `DESKTOP_CLOUD_INTEGRATION.md`'s decision framework.
+2. If shared: does it belong in `modules/` (pure business logic, must stay
+   platform-agnostic), `apps/api_shared/` (identical API wire-contracts), or
+   `apps/ui` (the UI is always shared; gate mode-specific parts, don't fork
+   the whole page)?
+3. If it needs a new backend route: mirror the existing pattern in the
+   relevant `apps/api(_cloud)/routes/` file rather than inventing a new
+   response-shape convention.
+4. Implement, test both modes if the change could affect both, update the
+   relevant `docs/` file if the architecture changed, update
+   `omnifile/apps/api_cloud/HANDOFF.md`'s milestone log if you completed a
+   cloud milestone.
+
+## Documentation-freshness policy
+
+After every milestone (cloud or otherwise): update `README.md`, the
+relevant `HANDOFF.md`, and any `docs/*.md` file whose content the change
+actually affects — so that a new developer can clone the repo and, using
+only the docs, understand current state and continue without needing this
+conversation history. Concretely check for: exact setup/run/test commands
+still being accurate; every required env var documented; known
+limitations/gotchas from live debugging written down (these are exactly
+the kind of thing that stays chat-only if not deliberately captured); next
+steps stated plainly. Prefer updating an existing doc in place over
+creating a new dated snapshot — one current source per topic, not a trail
+of history.
+
+## Git workflow
+
+- Local commits at logical checkpoints (a completed milestone, a
+  significant fix) are fine to make directly — clear commit messages,
+  reviewable diffs.
+- **Never** push, force-push, merge, rebase, or otherwise touch remote
+  state or rewrite history without being explicitly asked — that stays the
+  repository owner's call, always.
+- Do not `git merge` the sibling branch (`feature/omnifile-v1-ui`) or any
+  other branch wholesale — see `DESKTOP_CLOUD_INTEGRATION.md`'s note on
+  deliberate, reviewed porting instead.
+
+## Secrets
+
+Never commit real credentials. `.env` is gitignored; `.env.example`
+documents every variable's name and purpose with no real values. If a
+secret is ever accidentally pasted into a chat/log, rotate it — don't just
+remove it from the transcript, since a transcript isn't a secure store
+either.

@@ -67,3 +67,11 @@ class CloudConfig:
     token_encryption_key: str | None = field(
         default_factory=lambda: os.environ.get("CLOUD_TOKEN_ENCRYPTION_KEY")
     )
+
+    # Where the OAuth callback sends the browser after a successful sign-in
+    # (auth.py). Defaults to the Vite dev server -- the same origin the CORS
+    # allowlist already grants. Override for a packaged/production frontend
+    # (a deployed web build, or a Tauri custom-protocol origin) via env.
+    frontend_url: str = field(
+        default_factory=lambda: os.environ.get("CLOUD_FRONTEND_URL", "http://localhost:1420")
+    )

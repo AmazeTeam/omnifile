@@ -1,7 +1,10 @@
 """GET /search -- tenant-scoped, structurally identical to
 apps/api/routes/search.py's desktop endpoint. Only the dependency differs:
 TenantServices (resolved from the authenticated session) instead of one
-global app.state singleton.
+global app.state singleton. The wire shape (SearchResultOut) is shared from
+apps/api_shared/wire.py, not duplicated -- apps/api_cloud still never
+imports from apps/api (desktop) directly; both import this third, neutral
+module instead.
 """
 from __future__ import annotations
 
@@ -9,9 +12,9 @@ import logging
 from typing import TYPE_CHECKING, Optional
 
 from fastapi import APIRouter, Depends, Query as QueryParam
-from pydantic import BaseModel
 
 from omnifile.apps.api_cloud.dependencies import get_tenant_services
+from omnifile.apps.api_shared.wire import SearchResultOut
 from omnifile.modules.shared.schemas import Query, SearchStrategy
 
 if TYPE_CHECKING:
@@ -21,26 +24,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-class SearchResultOut(BaseModel):
-    """Deliberately duplicated from apps/api/routes/search.py's identically-
-    named class rather than imported -- apps/api_cloud never imports from
-    apps/api (desktop), by design (see HANDOFF.md's isolation rule). Keep
-    the two in sync by hand if the wire shape ever changes."""
-
-    vectorId: int
-    jobId: str
-    chunkIndex: int
-    text: str
-    score: float
-    rank: int
-    sources: list[str]
-    pageNumber: Optional[int] = None
-    sectionTitle: Optional[str] = None
-    path: str
-    modifiedAt: Optional[str] = None
-    indexedAt: Optional[str] = None
 
 
 @router.get("/search", response_model=list[SearchResultOut])
