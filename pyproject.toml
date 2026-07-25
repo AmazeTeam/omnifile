@@ -71,6 +71,15 @@ demo = [
 eval = [
     "datasets",
 ]
+# omnifile/apps/api_cloud only -- desktop (apps/api, apps/ui) never imports
+# this extra. httpx is authlib's runtime HTTP client for the real Google
+# token exchange, not just a test tool; it also happens to be what FastAPI's
+# TestClient needs, so it covers both.
+cloud = [
+    "authlib",
+    "itsdangerous",  # required by starlette.middleware.sessions.SessionMiddleware
+    "httpx",
+]
 
 [tool.setuptools.packages.find]
 include = ["omnifile", "omnifile.*"]
