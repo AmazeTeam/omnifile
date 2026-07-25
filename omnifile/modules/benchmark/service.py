@@ -34,6 +34,7 @@ from psycopg import sql
 
 from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
+from omnifile.modules.image_analysis.contracts.vision_client import IVisionClient
 from omnifile.modules.retrieval.application.factory import build_search_service
 from omnifile.modules.shared.schemas import Query, SearchStrategy
 from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
@@ -284,6 +285,33 @@ def evaluate(service, job_to_doc, queries, qrels, judged, strategy, top_k, scora
 # ── index / score ─────────────────────────────────────────────────────────
 
 
+class _NoVlmClient(IVisionClient):
+    """Explicit "no VLM" stub injected into every BEIR index run.
+
+    BEIR corpora are materialised as plain-text ``.txt`` files (see
+    ``materialise``), which route to ``TextExtractor`` --
+    ``TextExtractor.extract_images()`` always returns ``[]`` (the base
+    ``Extractor`` default), so no image ever reaches ``queued_analyze_image``
+    and the image-analysis stage is never functionally exercised.
+
+    That was already true before this class existed; injecting this stub
+    turns it from an implicit consequence of extractor behaviour into a
+    structural guarantee: ``build_text_indexing_engine`` would otherwise
+    default-construct a REAL ``OpenAICompatibleVisionClient`` (reading
+    GROQ_API_KEY/GROQ_API_KEYS, though never calling out). Passing this
+    instead means BEIR indexing needs no VLM provider configured at all, and
+    ``analyze()`` raises loudly rather than silently making a real (billed)
+    VLM call if a future bug ever did queue an image.
+    """
+
+    def analyze(self, image_path):  # noqa: D102 - see class docstring
+        raise RuntimeError(
+            "BEIR indexing must never analyse images -- BEIR corpora are "
+            f"text-only. Got an unexpected image-analysis request for "
+            f"{image_path}; this indicates a bug (an image was queued)."
+        )
+
+
 def index_dataset(
     dataset: str,
     *,
@@ -329,13 +357,29 @@ def index_dataset(
     embedding_model_name = getattr(embedder, "model_name", None) or config.embedding_model_name
     dimension = len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
 
-    # Reset only THIS dataset's own database. (force re-index or fresh index.)
-    # chunks FKs to metadata, so drop in that order; vectors has no FK (see
-    # shared/postgres_init.py) but is dropped too for a true fresh start.
+    # Reset THIS dataset's own database COMPLETELY -- both the permanent tables
+    # (metadata/chunks/vectors) and the transient buffer tables (jobs +
+    # metadata_buffer/chunks_buffer/vector_buffer/extracted_images).
+    #
+    # Dropping the buffers is what fixes the "indexes 0 vectors" bug. A
+    # per-dataset DB created by an OLDER build keeps its old buffer schema
+    # forever, because buffer init uses CREATE TABLE IF NOT EXISTS -- which
+    # never adds newly-introduced columns (e.g. chunks_buffer.image_index /
+    # source_kind, added with the image feature) to an already-existing table.
+    # Every chunk insert then fails with 'column "image_index" ... does not
+    # exist', so no chunk is stored, nothing is embedded, and the run ends with
+    # zero vectors. Dropping the buffers here lets the engine's store
+    # constructors (below) recreate them fresh at the CURRENT schema. This also
+    # subsumes the old "clear leftover jobs so progress isn't inflated" reset:
+    # jobs is recreated empty. CASCADE makes the drop order-independent (the
+    # buffer children FK to jobs).
     with psycopg.connect(db_url) as conn:
-        conn.execute("DROP TABLE IF EXISTS vectors")
-        conn.execute("DROP TABLE IF EXISTS chunks")
-        conn.execute("DROP TABLE IF EXISTS metadata")
+        for table in (
+            "vectors", "chunks", "metadata",
+            "chunks_buffer", "vector_buffer", "metadata_buffer", "extracted_images",
+            "jobs",
+        ):
+            conn.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
         conn.commit()
 
     def _permanent_doc_count() -> int:
@@ -343,22 +387,13 @@ def index_dataset(
             row = conn.execute("SELECT COUNT(DISTINCT job_id) FROM metadata").fetchone()
             return row[0] if row else 0
 
-    # Build the engine first: constructing its stores (PostgresMetadataDB etc.)
-    # is what recreates the schema just dropped above, so `metadata` must exist
-    # again before it can be counted.
-    engine = build_text_indexing_engine(config, embedder=embedder)
-
-    # Buffers (jobs, metadata_buffer, chunks_buffer, vector_buffer) are NOT
-    # dropped above (they have no FK to metadata/chunks/vectors), so a job row
-    # left over from a previous interrupted or superseded run of THIS dataset
-    # would otherwise still count towards progress -- inflating "done" past
-    # "total" (the exact bug this fixes: the progress bar reading e.g.
-    # 3839/3633). TRUNCATE ... CASCADE clears jobs and every buffer table FK'd
-    # to it in one statement, now that the engine build above guarantees the
-    # tables exist.
-    with psycopg.connect(db_url) as conn:
-        conn.execute("TRUNCATE TABLE jobs CASCADE")
-        conn.commit()
+    # Building the engine constructs every store (PostgresMetadataDB, the
+    # buffers, PgVectorStore, ...), and each store's schema init recreates its
+    # table -- so all tables just dropped above come back at the current schema
+    # before anything reads or writes them. vision_client is explicitly the
+    # no-op stub above -- BEIR is text-only and must never touch a real VLM (see
+    # _NoVlmClient's docstring).
+    engine = build_text_indexing_engine(config, embedder=embedder, vision_client=_NoVlmClient())
 
     before_docs = _permanent_doc_count()
     started = time.perf_counter()
@@ -461,6 +496,109 @@ def score_dataset(
         "use_reranker": use_reranker,
         "reranker_model": reranker_model if use_reranker else None,
     }
+
+
+# ── batch (index + score every dataset) ────────────────────────────────────
+
+
+def batch_run(
+    *,
+    base_url: str,
+    embedder,
+    datasets: list[str] | None = None,
+    docs: int = 0,
+    queries: int = 50,
+    top_k: int = 10,
+    force: bool = False,
+    use_reranker: bool = False,
+    reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
+    extract_workers: int = 1,
+    embed_workers: int = 8,
+    store_workers: int = 1,
+    index_progress_cb: ProgressCB | None = None,
+    on_dataset_start: Callable[[str], None] | None = None,
+    on_dataset_done: "Callable[[str, dict | None, str | None], None] | None" = None,
+) -> dict:
+    """Index (when needed or forced) then score every dataset, returning the
+    combined ``{dataset: score_dataset(...)}`` results dict -- the exact shape
+    the Score tab, ``results_to_json``/``results_to_csv``, and ``save_run`` all
+    consume, so the batch reuses that whole path unchanged.
+
+    Reuses ``index_dataset`` and ``score_dataset`` as-is (no duplicated
+    indexing/scoring logic). A dataset already indexed is scored without
+    re-indexing unless ``force`` is set. One dataset failing -- a download
+    error, an indexing error, a missing index -- is reported through
+    ``on_dataset_done`` (with the error string) and skipped, so the rest of the
+    batch still completes.
+
+    Callbacks (all optional, for UI progress):
+        on_dataset_start(name)
+        index_progress_cb(done, total, docs_per_sec)   -- forwarded to index_dataset
+        on_dataset_done(name, result_or_None, error_or_None)
+    """
+    names = datasets if datasets is not None else list(DATASETS.keys())
+    results: dict = {}
+    for name in names:
+        if on_dataset_start:
+            on_dataset_start(name)
+        try:
+            if force or not is_indexed(name):
+                index_dataset(
+                    name, base_url=base_url, embedder=embedder, docs=docs, force=force,
+                    extract_workers=extract_workers, embed_workers=embed_workers,
+                    store_workers=store_workers, progress_cb=index_progress_cb,
+                )
+            result = score_dataset(
+                name, base_url=base_url, embedder=embedder, queries=queries, top_k=top_k,
+                use_reranker=use_reranker, reranker_model=reranker_model,
+            )
+            results[name] = result
+            if on_dataset_done:
+                on_dataset_done(name, result, None)
+        except Exception as exc:  # noqa: BLE001 - one dataset must not sink the batch
+            if on_dataset_done:
+                on_dataset_done(name, None, f"{type(exc).__name__}: {exc}")
+    return results
+
+
+# ── export (JSON / CSV) ────────────────────────────────────────────────────
+# Mirrors the human-judged benchmark's export options
+# (omnifile.modules.benchmark.application.exporter): a Score/Batch results dict
+# ({dataset_name: score_dataset(...)}) serialised for download or archiving.
+# METRICS is the single source of truth for which columns appear, in what order,
+# so JSON and CSV never drift from what the UI renders.
+
+
+def results_to_json(results: dict) -> str:
+    """Pretty JSON of a results dict, with a saved_at stamp (self-describing:
+    each dataset already carries its embedding_model/dimension/indexed_at)."""
+    return json.dumps(
+        {"saved_at": datetime.now(timezone.utc).isoformat(), "results": results},
+        indent=2,
+    )
+
+
+def results_to_csv(results: dict) -> str:
+    """Tidy, spreadsheet-friendly CSV: one row per (dataset, strategy) with a
+    column per metric (in METRICS order). Reused by the Score and Batch tabs."""
+    import csv
+    import io
+
+    metric_keys = list(METRICS.keys())
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(
+        ["dataset", "strategy", "top_k", "queries", "docs", "embedding_model", *metric_keys]
+    )
+    for name, result in results.items():
+        for strategy, report in result.get("reports", {}).items():
+            writer.writerow([
+                name, strategy,
+                result.get("top_k"), result.get("queries"), result.get("docs"),
+                result.get("embedding_model") or "",
+                *[round(report.get(key, 0.0), 4) for key in metric_keys],
+            ])
+    return buffer.getvalue()
 
 
 # ── results persistence ────────────────────────────────────────────────────

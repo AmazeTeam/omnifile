@@ -26,6 +26,21 @@ EXTRACTORS = {
 }
 
 
+def _strip_nul(text: str) -> str:
+    """Remove NUL (0x00) bytes from extracted text.
+
+    PostgreSQL ``text`` columns cannot store a NUL byte -- an insert carrying one
+    raises ``psycopg.DataError`` and, because chunk inserts run via
+    ``executemany`` (psycopg pipeline mode), aborts the whole pipeline. Real
+    corpora contain stray NULs (e.g. BEIR/nfcorpus documents), so scrub them here
+    at the extraction boundary -- before chunking, so chunk offsets stay
+    consistent with the stored text -- rather than letting the document fail to
+    index. NUL carries no textual meaning; every other control character is left
+    untouched. This is a no-op string for the overwhelming majority of files.
+    """
+    return text.replace("\x00", "") if text and "\x00" in text else text
+
+
 class ExtractionOrchestrator:
 
     def _get_extractor(self, path: Path):
@@ -39,7 +54,11 @@ class ExtractionOrchestrator:
 
     def extract(self, path: Path):
         extractor = self._get_extractor(path)
-        return extractor.extract(path)
+        documents = extractor.extract(path)
+        for document in documents:
+            if document.page_content:
+                document.page_content = _strip_nul(document.page_content)
+        return documents
 
     def extract_images(self, path: Path):
         """Dispatch to the file's extractor for its embedded images (empty for

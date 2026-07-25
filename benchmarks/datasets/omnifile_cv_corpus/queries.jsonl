@@ -1,0 +1,65 @@
+{"id": "q001", "query": "How does the dying ReLU problem occur, and which activation variant fixes it?", "category": "text", "tags": ["semantic", "factual"]}
+{"id": "q002", "query": "Which document explains the architecture of the Lahza face-recognition backend?", "category": "text", "tags": ["enterprise", "architecture", "semantic"]}
+{"id": "q003", "query": "Which lecture explains building baseline ARIMA models with the Box-Jenkins methodology?", "category": "text", "tags": ["enterprise", "factual"]}
+{"id": "q004", "query": "Explain the Meeting Bot's multi-agent backend and show the system architecture slide.", "category": "hybrid", "tags": ["architecture", "diagram", "enterprise"]}
+{"id": "q005", "query": "Why are transformers replacing CNNs for computer vision tasks?", "category": "text", "tags": ["semantic"]}
+{"id": "q006", "query": "Find the ACF and PACF plots used to choose the AR and MA model orders.", "category": "image", "tags": ["chart", "diagram"]}
+{"id": "q007", "query": "What are the five models in the Lahza recognition pipeline and what does each one do?", "category": "text", "tags": ["factual", "enterprise"]}
+{"id": "q008", "query": "Show the illustration of a ResNet residual (skip) connection.", "category": "image", "tags": ["diagram"]}
+{"id": "q009", "query": "How does CLIP classify images zero-shot without training on ImageNet labels?", "category": "text", "tags": ["semantic"]}
+{"id": "q010", "query": "Describe Facebook Prophet's decomposable model and show its trend, seasonality, and holiday component plots.", "category": "hybrid", "tags": ["chart", "diagram", "semantic"]}
+{"id": "q011", "query": "Which summarization strategy produced the best results on large meeting transcripts?", "category": "text", "tags": ["semantic", "enterprise"]}
+{"id": "q012", "query": "Find the figure showing a high-pass edge-detection kernel applied to the panda image.", "category": "image", "tags": ["diagram"]}
+{"id": "q013", "query": "What is the explanatory gap between the physical brain and subjective experience?", "category": "text", "tags": ["semantic"]}
+{"id": "q014", "query": "Show the Inception module diagram.", "category": "image", "tags": ["diagram", "architecture"]}
+{"id": "q015", "query": "What is the difference between the ADF and KPSS tests for stationarity?", "category": "text", "tags": ["factual"]}
+{"id": "q016", "query": "Which slide contains the Meeting Bot multi-agent system architecture diagram?", "category": "image", "tags": ["architecture", "diagram"]}
+{"id": "q017", "query": "Explain how residual blocks make very deep networks trainable, and show the residual block figure.", "category": "hybrid", "tags": ["diagram", "semantic"]}
+{"id": "q018", "query": "How does batch normalization reduce internal covariate shift?", "category": "text", "tags": ["semantic"]}
+{"id": "q019", "query": "Find the diagram of the ViT process that splits an image into 16x16 patches.", "category": "image", "tags": ["diagram", "architecture"]}
+{"id": "q020", "query": "Which presentation discusses using a Redis Streams queue and Podman containers in its backend?", "category": "text", "tags": ["enterprise", "factual"]}
+{"id": "q021", "query": "Which document presents its technology stack as a layered table of tools such as FastAPI, pgvector, and Redis?", "category": "text", "tags": ["table", "enterprise"]}
+{"id": "q022", "query": "Why does a damped trend prevent unrealistic long-horizon forecasts in Holt's model?", "category": "text", "tags": ["semantic", "factual"]}
+{"id": "q023", "query": "Show the pinhole camera model illustration.", "category": "image", "tags": ["diagram"]}
+{"id": "q024", "query": "Explain the 'cluster once, match once' idea and show the Lahza core-engine pipeline figure.", "category": "hybrid", "tags": ["diagram", "architecture", "semantic"]}
+{"id": "q025", "query": "What steps does the Canny edge detector perform, in order?", "category": "text", "tags": ["factual"]}
+{"id": "q026", "query": "Find the LeNet-5 architecture diagram.", "category": "image", "tags": ["diagram", "architecture"]}
+{"id": "q027", "query": "What does the Sally-Anne test reveal about theory of mind in children?", "category": "text", "tags": ["semantic"]}
+{"id": "q028", "query": "Show the chart contrasting a high alpha versus a low alpha in exponential smoothing.", "category": "image", "tags": ["chart"]}
+{"id": "q029", "query": "How does CLAHE avoid amplifying noise compared to global histogram equalization?", "category": "text", "tags": ["semantic", "factual"]}
+{"id": "q030", "query": "Which slide shows the CLIP training pseudocode with np.dot and the symmetric cross-entropy loss?", "category": "image", "tags": ["ocr", "screenshot", "code"]}
+{"id": "q031", "query": "Which document covers face detection with SCRFD and face embeddings with ArcFace?", "category": "text", "tags": ["enterprise", "factual"]}
+{"id": "q032", "query": "Show the erosion and dilation morphological-operation figures.", "category": "image", "tags": ["diagram"]}
+{"id": "q033", "query": "Explain the Lahza backend architecture and show its system-architecture figure.", "category": "hybrid", "tags": ["architecture", "diagram", "enterprise"]}
+{"id": "q034", "query": "What is the difference between same padding and valid padding in convolutions?", "category": "text", "tags": ["factual"]}
+{"id": "q035", "query": "Find the self-attention diagram showing queries, keys, and values across multiple heads.", "category": "image", "tags": ["diagram"]}
+{"id": "q036", "query": "How does Facebook Prophet incorporate holidays and their halo (window) effect?", "category": "text", "tags": ["semantic", "factual"]}
+{"id": "q037", "query": "Find the picture of the raven that pretends to hide its food.", "category": "image", "tags": ["diagram"]}
+{"id": "q038", "query": "Explain how 1x1 convolutions reduce the computational cost of an inception network.", "category": "text", "tags": ["semantic"]}
+{"id": "q039", "query": "Where is a non-stationary versus stationary time-series comparison plotted?", "category": "image", "tags": ["chart"]}
+{"id": "q040", "query": "Explain the Vision Transformer patch embedding and show the patch-splitting diagram.", "category": "hybrid", "tags": ["diagram", "architecture", "semantic"]}
+{"id": "q041", "query": "Describe Mary's Room and what it argues about physical facts versus experience.", "category": "text", "tags": ["semantic"]}
+{"id": "q042", "query": "Show the max-pooling worked example that reduces a 4x4 map to a 2x2 output.", "category": "image", "tags": ["diagram"]}
+{"id": "q043", "query": "Which tools does the Meeting Bot use to create and assign tasks and to search the web?", "category": "text", "tags": ["enterprise", "factual"]}
+{"id": "q044", "query": "Find the HSV color-space diagram.", "category": "image", "tags": ["diagram"]}
+{"id": "q045", "query": "How do skip connections shorten the gradient path in a very deep network?", "category": "text", "tags": ["semantic"]}
+{"id": "q046", "query": "Explain stationarity and show a plot of a series whose mean changes over time.", "category": "hybrid", "tags": ["chart", "semantic"]}
+{"id": "q047", "query": "Which slide diagrams the Meeting Bot demo flow from join, to transcript, to summary, to tasks?", "category": "image", "tags": ["diagram", "architecture"]}
+{"id": "q048", "query": "What are the four steps of image digitization?", "category": "text", "tags": ["factual"]}
+{"id": "q049", "query": "Find the figure that maps convolution notation onto self-attention notation.", "category": "image", "tags": ["diagram"]}
+{"id": "q050", "query": "Explain how the Sobel operator detects edges and show its two directional kernels.", "category": "hybrid", "tags": ["diagram", "semantic"]}
+{"id": "q051", "query": "What privacy guarantees does the Lahza photo-access model provide?", "category": "text", "tags": ["semantic", "enterprise"]}
+{"id": "q052", "query": "Show the illustration of the megaphone effect in multiplicative seasonality.", "category": "image", "tags": ["chart", "diagram"]}
+{"id": "q053", "query": "Which lecture compares ARIMA, ETS, and Prophet and explains when to use each?", "category": "text", "tags": ["enterprise", "factual"]}
+{"id": "q054", "query": "Find the CLIP contrastive pre-training figure showing the image-text similarity matrix.", "category": "image", "tags": ["diagram", "architecture"]}
+{"id": "q055", "query": "Why do the sigmoid and tanh activation functions cause vanishing gradients?", "category": "text", "tags": ["semantic", "factual"]}
+{"id": "q056", "query": "Explain HDBSCAN identity clustering and show the Lahza clustering pipeline.", "category": "hybrid", "tags": ["diagram", "semantic"]}
+{"id": "q057", "query": "Show the diagram comparing convolution's local receptive field with self-attention's global reach.", "category": "image", "tags": ["diagram"]}
+{"id": "q058", "query": "What is the inverted spectrum problem and who first raised it?", "category": "text", "tags": ["semantic", "factual"]}
+{"id": "q059", "query": "Find the figure of a convolution kernel sliding over a grayscale image with element-wise multiply and sum.", "category": "image", "tags": ["diagram"]}
+{"id": "q060", "query": "Explain morphological opening and closing and show the structuring-element figures.", "category": "hybrid", "tags": ["diagram", "semantic"]}
+{"id": "q061", "query": "How does transfer learning let you reuse a pretrained network on a small dataset?", "category": "text", "tags": ["semantic"]}
+{"id": "q062", "query": "Find the Gaussian blur example showing a smoothed version of an image.", "category": "image", "tags": ["diagram"]}
+{"id": "q063", "query": "What is the vanishing gradient problem and which strategies mitigate it?", "category": "text", "tags": ["semantic", "factual"]}
+{"id": "q064", "query": "Show the figure illustrating how zero-padding frames an image before convolution.", "category": "image", "tags": ["diagram"]}
+{"id": "q065", "query": "Which document argues that self-attention is a strict superset of convolution?", "category": "text", "tags": ["semantic", "enterprise"]}

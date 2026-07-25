@@ -1,0 +1,9 @@
+{
+  "dataset_id": "omnifile_cv_corpus",
+  "retrieval_config": {
+    "strategy": "hybrid",
+    "top_k": 5
+  },
+  "created_at": "2026-07-25T10:23:36.229216+00:00",
+  "updated_at": "2026-07-25T11:37:10.695632+00:00"
+}

@@ -1,0 +1,26 @@
+{
+  "id": "omnifile_cv_corpus",
+  "name": "OmniFile CV Corpus (v1)",
+  "description": "Retrieval benchmark over a 7-document corpus: two Computer Vision courses, two ITI time-series lectures, the Lahza CV capstone overview, and the Meeting Bot and Explanatory Gap decks. Evaluates whether OmniFile retrieves the correct text chunks and/or embedded-image evidence. Queries only -- relevance is judged by a human in the Benchmark tab, never auto-scored.",
+  "corpus_path": "D:\\Desktop\\corpus",
+  "num_documents": 7,
+  "num_queries": 65,
+  "categories": ["text", "image", "hybrid"],
+  "corpus_stats": {
+    "total_text_chars": 200744,
+    "total_embedded_images": 431,
+    "standalone_images": 0,
+    "docx_files": 0,
+    "documents": [
+      {"file": "Computer Vision 1.pdf", "text_units": 133, "images": 217, "topics": "classical CV: image formation, color spaces, Fourier, Sobel/Canny edges, histogram equalization, CLAHE, morphology"},
+      {"file": "Computer Vision 2.pdf", "text_units": 193, "images": 136, "topics": "deep CV: activations, conv/pooling, batchnorm, LeNet/AlexNet/VGG, ResNet, Inception, MobileNet, transfer learning, transformers, ViT, CLIP"},
+      {"file": "Lahza-Overview.pdf", "text_units": 6, "images": 1, "topics": "face-recognition photo gallery capstone: SCRFD, ArcFace, HDBSCAN, SigLIP-2, LaMa; FastAPI + pgvector + Redis"},
+      {"file": "Lecture 1 (ITI): Statistical Foundations.pdf", "text_units": 27, "images": 21, "topics": "time series: ARIMA, Box-Jenkins, stationarity, ADF/KPSS, AR/MA, ACF/PACF plots"},
+      {"file": "Lecture 2 (ITI): ETS & Facebook Prophet.pdf", "text_units": 31, "images": 4, "topics": "ETS, Holt-Winters, Facebook Prophet, changepoints, seasonality"},
+      {"file": "Meeting Bot Agent Overview.pptx", "text_units": 14, "images": 22, "topics": "AI meeting assistant: MS Teams, LangGraph multi-agent, Redis Streams, ChromaDB, Notion/Jira MCP, map-reduce summarization"},
+      {"file": "The Explanatory Gap.pptx.pptx", "text_units": 14, "images": 30, "topics": "philosophy of consciousness: qualia, Mary's Room, inverted spectrum, Sally-Anne test, theory of mind"}
+    ]
+  },
+  "notes": "This corpus contains no standalone image files and no DOCX; all 431 images are embedded in PDFs/PPTX. The 'standalone_image' category is supported by the evaluation framework but is not exercised by this dataset. A few conceptual 'diagrams' (e.g. Lahza's Figure 1, the ITI comparison tables) are vector/text rather than raster images, so they are indexed as text, not analysed by the VLM -- image-retrieval queries are grounded in the raster-heavy sources (CV1, CV2, Explanatory Gap, Meeting Bot, Lecture 1).",
+  "created_at": "2026-07-25"
+}

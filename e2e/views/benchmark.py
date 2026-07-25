@@ -5,7 +5,6 @@ Reuses the same PostgreSQL/pgvector pipeline but against isolated per-dataset st
 """
 from __future__ import annotations
 
-import json
 import os
 
 import pandas as pd
@@ -15,6 +14,7 @@ from omnifile.modules.benchmark import service
 
 from e2e.lib import components as C
 from e2e.lib import runstate
+from e2e.views import retrieval_eval
 
 
 def _base_url() -> str | None:
@@ -61,7 +61,9 @@ def render(components: dict) -> None:
 
     indexed_names = [r["name"] for r in rows if r["indexed"]]
 
-    tab_index, tab_score, tab_compare = st.tabs(["① Index", "② Score", "③ Compare"])
+    tab_index, tab_score, tab_compare, tab_eval, tab_batch = st.tabs(
+        ["① Index", "② Score", "③ Compare", "④ Retrieval Eval", "⑤ Batch"]
+    )
 
     # ── Index ─────────────────────────────────────────────────────────────
     with tab_index:
@@ -201,18 +203,128 @@ def render(components: dict) -> None:
                 st.dataframe(pd.DataFrame(means, index=["mean nDCG@10"]).T.style.format("{:.4f}"),
                              use_container_width=True)
 
-            col_dl, col_save = st.columns(2)
-            col_dl.download_button("⬇️ Download results (JSON)",
-                                   data=json.dumps(results, indent=2),
-                                   file_name="beir_results.json", mime="application/json",
-                                   use_container_width=True)
-            if col_save.button("💾 Save results (raw JSON snapshot)", use_container_width=True):
+            col_json, col_csv, col_save = st.columns(3)
+            col_json.download_button("⬇️ Results (JSON)",
+                                     data=service.results_to_json(results),
+                                     file_name="beir_results.json", mime="application/json",
+                                     use_container_width=True)
+            col_csv.download_button("⬇️ Results (CSV)",
+                                    data=service.results_to_csv(results),
+                                    file_name="beir_results.csv", mime="text/csv",
+                                    use_container_width=True)
+            if col_save.button("💾 Save snapshot", use_container_width=True):
                 path = service.save_results(results)
                 st.success(f"Saved to {path}")
 
     # ── Compare ───────────────────────────────────────────────────────────
     with tab_compare:
         _render_compare_tab()
+
+    # ── Retrieval Eval (human-judged, over YOUR indexed corpus) ────────────
+    with tab_eval:
+        retrieval_eval.render(components)
+
+    # ── Batch (index + score every dataset in one run) ─────────────────────
+    with tab_batch:
+        _render_batch_tab(components, base_url, rows)
+
+
+def _render_batch_tab(components: dict, base_url: str, rows: list[dict]) -> None:
+    """Index (if needed) + score EVERY known dataset in one run, then export all
+    metrics together. Reuses service.batch_run (which reuses index_dataset /
+    score_dataset) and the same _metrics_dataframe + export helpers as the Score
+    tab, so batch output is identical in shape to a single-dataset run."""
+    st.caption(
+        "One click: index every selected dataset (skipping ones already indexed "
+        "unless you force a rebuild), score each, and export all metrics together "
+        "as JSON or CSV. Long-running — full corpora download from HuggingFace on "
+        "first index."
+    )
+
+    embedder = components["embedder"]
+    all_names = [r["name"] for r in rows]
+    chosen = st.multiselect("Datasets", all_names, default=all_names, key="batch_datasets")
+
+    c1, c2, c3, c4 = st.columns(4)
+    docs = c1.number_input("Docs/dataset (0 = full)", 0, 200000, 0, 100, key="batch_docs")
+    queries = c2.slider("Queries (0 = all judged)", 0, 500, 50, 10, key="batch_queries")
+    top_k = c3.slider("top_k", 1, 20, 10, key="batch_top_k")
+    embed_w = c4.number_input("Embed workers", 1, 16, 8, key="batch_embed_w")
+
+    c5, c6 = st.columns(2)
+    force = c5.checkbox("Force re-index already-indexed datasets", value=False, key="batch_force")
+    use_reranker = c6.checkbox("🎯 Use cross-encoder reranker", value=False, key="batch_reranker")
+
+    if st.button("🚀 Run batch", type="primary", disabled=not chosen or runstate.is_indexing()):
+        progress = st.progress(0.0, text="Starting…")
+        status_line = st.empty()
+        event_log = st.container()
+        current = [""]  # mutable so the index callback knows which dataset it's on
+
+        def on_start(name: str) -> None:
+            current[0] = name
+            status_line.info(f"▶️ {name}: indexing / scoring…")
+
+        def on_index(done: int, total: int, dps: float) -> None:
+            frac = (done / total) if total else 0.0
+            progress.progress(min(frac, 1.0), text=f"{current[0]}: {done}/{total} docs · {dps:.1f}/s")
+
+        def on_done(name: str, result: dict | None, error: str | None) -> None:
+            if error is not None:
+                event_log.error(f"❌ {name}: {error}")
+            else:
+                event_log.success(
+                    f"✅ {name}: {result['queries']} queries, {result['docs']} docs — "
+                    f"hybrid nDCG@{result['top_k']} = {result['reports']['hybrid']['ndcg']:.4f}"
+                )
+
+        try:
+            with runstate.indexing("BEIR batch"):
+                with st.spinner("Running batch over all selected datasets…"):
+                    results = service.batch_run(
+                        base_url=base_url, embedder=embedder, datasets=chosen,
+                        docs=int(docs), queries=int(queries), top_k=int(top_k), force=force,
+                        use_reranker=use_reranker, embed_workers=int(embed_w),
+                        index_progress_cb=on_index, on_dataset_start=on_start,
+                        on_dataset_done=on_done,
+                    )
+            progress.progress(1.0, text="Batch complete")
+            st.session_state.batch_results = results
+        except RuntimeError as exc:
+            st.warning(str(exc))
+
+    results = st.session_state.get("batch_results")
+    if results:
+        st.divider()
+        st.markdown(f"### Batch results · {len(results)} dataset(s)")
+        for name, res in results.items():
+            st.markdown(
+                f"**{name}** — {res['queries']} queries, {res['docs']} docs · "
+                f"model `{res.get('embedding_model', 'unknown')}`"
+                + (f" · 🎯 reranked" if res.get("use_reranker") else "")
+            )
+            df = _metrics_dataframe(res["reports"], res["top_k"])
+            st.dataframe(df.style.format("{:.4f}"), use_container_width=True)
+
+        if len(results) > 1:
+            st.markdown("**Mean nDCG@10 across datasets**")
+            means = {s: sum(r["reports"][s]["ndcg"] for r in results.values()) / len(results)
+                     for s in ("dense", "sparse", "hybrid")}
+            st.dataframe(pd.DataFrame(means, index=["mean nDCG@10"]).T.style.format("{:.4f}"),
+                         use_container_width=True)
+
+        col_json, col_csv, col_save = st.columns(3)
+        col_json.download_button("⬇️ All results (JSON)",
+                                 data=service.results_to_json(results),
+                                 file_name="beir_batch_results.json", mime="application/json",
+                                 use_container_width=True)
+        col_csv.download_button("⬇️ All results (CSV)",
+                                data=service.results_to_csv(results),
+                                file_name="beir_batch_results.csv", mime="text/csv",
+                                use_container_width=True)
+        if col_save.button("💾 Save snapshot", use_container_width=True, key="batch_save"):
+            path = service.save_results(results)
+            st.success(f"Saved to {path}")
 
 
 def _render_compare_tab() -> None:

@@ -143,6 +143,26 @@ def get_answer_service(components: dict):
     return st.session_state.answer_service
 
 
+def get_retrieval_eval_service(components: dict):
+    """Human-judged retrieval benchmark (omnifile.modules.benchmark.application),
+    over the PRODUCT search service + metadata store -- so it evaluates exactly
+    what Search/Ask would retrieve. Separate from the BEIR benchmark in
+    omnifile.modules.benchmark.service (public-dataset, auto-scored); this one
+    scores a human's own corpus against human relevance judgments. Cached per
+    session so a rebuilt search_service (after re-index) is picked up.
+    """
+    search_service = get_search_service(components)
+    if (st.session_state.get("retrieval_eval_service") is None
+            or st.session_state.get("retrieval_eval_search_service") is not search_service):
+        from omnifile.modules.benchmark.application.factory import build_benchmark_service
+
+        st.session_state.retrieval_eval_service = build_benchmark_service(
+            search_service, components["metadata_db"]
+        )
+        st.session_state.retrieval_eval_search_service = search_service
+    return st.session_state.retrieval_eval_service
+
+
 def get_organization_agent(components: dict):
     """Folder-organization agent over the PRODUCT stores + current LLM settings.
 

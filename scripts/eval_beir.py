@@ -128,6 +128,61 @@ def cmd_run(args) -> None:
     cmd_score(args)
 
 
+def cmd_batch(args) -> None:
+    """Index (if needed) + score EVERY known dataset in one go, then optionally
+    export all metrics as JSON/CSV. Reuses service.batch_run."""
+    base_url = _require_base_url()
+    embedder = _build_embedder()
+    names = _datasets_arg(args) if args.dataset else None  # None -> all known datasets
+
+    current = [""]
+
+    def on_start(name):
+        current[0] = name
+        print(f"\n{'=' * 70}\nBATCH {name}\n{'=' * 70}")
+
+    def on_index(done, total, dps):
+        print(f"\r  index {current[0]}: {done}/{total} docs ({dps:.2f}/s)", end="", flush=True)
+
+    def on_done(name, result, error):
+        if error is not None:
+            print(f"\n  !! {name} failed: {error}")
+        else:
+            print(f"\n  scored {name}: {result['queries']} queries, {result['docs']} docs")
+
+    results = service.batch_run(
+        base_url=base_url, embedder=embedder, datasets=names,
+        docs=args.docs, queries=args.queries, top_k=args.top_k, force=args.force,
+        extract_workers=args.extract_workers, embed_workers=args.embed_workers,
+        store_workers=args.store_workers,
+        index_progress_cb=on_index, on_dataset_start=on_start, on_dataset_done=on_done,
+    )
+
+    if not results:
+        print("\nNo datasets scored.")
+        return
+
+    print(f"\n{'=' * 70}\nBATCH RESULTS\n{'=' * 70}")
+    for result in results.values():
+        _print_table(result)
+
+    if len(results) > 1:
+        print(f"\nMean nDCG@{args.top_k} across {len(results)} datasets:\n")
+        for strategy in ("dense", "sparse", "hybrid"):
+            mean = statistics.fmean(r["reports"][strategy]["ndcg"] for r in results.values())
+            print(f"  {strategy:<10}{mean:.4f}")
+
+    if args.export:
+        from pathlib import Path
+
+        out = Path(args.export)
+        text = service.results_to_csv(results) if out.suffix.lower() == ".csv" \
+            else service.results_to_json(results)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+        print(f"\nExported all metrics -> {out}")
+
+
 def cmd_list(_args) -> None:
     print(f"{'dataset':<12}{'~docs':>8}{'~index time':>14}  indexed  note")
     print("-" * 82)
@@ -172,6 +227,17 @@ def main() -> None:
     add_index_args(p_run)
     add_score_args(p_run)
     p_run.set_defaults(func=cmd_run)
+
+    p_batch = sub.add_parser(
+        "batch", help="index (if needed) + score EVERY known dataset, then export"
+    )
+    # --dataset optional here: omit it to run all known datasets.
+    p_batch.add_argument("--dataset", default="", help="comma-separated subset (default: all known)")
+    add_index_args(p_batch)
+    add_score_args(p_batch)
+    p_batch.add_argument("--export", default="", metavar="PATH",
+                         help="write all metrics to PATH (.csv -> CSV, else JSON)")
+    p_batch.set_defaults(func=cmd_batch)
 
     sub.add_parser("list", help="list known datasets").set_defaults(func=cmd_list)
 
