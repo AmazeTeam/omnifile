@@ -413,6 +413,60 @@ just requires that one manual step.
 Prettier-version or CRLF/LF mismatch from the Windows checkout). Not
 chased down as part of this milestone.
 
+### Milestone 5 — Cross-branch Settings port: theme + AI provider (done)
+
+**Investigation first.** A user reported missing theme/LLM-provider/Ollama
+settings they remembered from "the UI." Checked git history across **all**
+branches (`git log --all`), not just this one — `SettingsPage.tsx` on this
+branch had exactly two versions ever (the original one-line placeholder, and
+Milestone 4's Cloud/Connections addition). The richer settings existed, but
+on a **sibling branch**, `feature/omnifile-v1-ui` (commits `7fa2881` "OmniFile
+V1 UX implementation" and `cabaf5b` "Polish Settings for V1 and ship real
+OmniFile branding"), diverged from the same ancestor
+(`6fc4998`/`dd0c963`) this branch also starts from — parallel desktop-focused
+work, not something removed from this branch's own history. That branch has
+zero cloud work (`apps/api_cloud` doesn't exist there at all).
+
+**Ported and merged, not replaced:** `apps/api/routes/settings.py`
+(desktop-only — `GET/POST /settings`, `POST /settings/test-connection`;
+actually rebuilds the running `AnswerService` in place, not just recording a
+value nobody reads), `apps/api/main.py`'s wiring
+(`GenerationConfig`/`RetrievalConfig` on `app.state`, `provider` tracked
+explicitly, `settings_router` registered, CORS gains the `vite preview`
+origin `:4173`), and the frontend's `real-settings.ts` (adapted to use
+`backend-mode.ts`'s `getApiBaseUrl()` instead of the source branch's
+hardcoded `API_BASE_URL`, consistent with Milestone 4's centralization).
+
+`SettingsPage.tsx` now has four sections on one page: **General** (theme —
+mode-agnostic, works offline), **Cloud / Connections** (Milestone 4,
+unchanged), **AI** (provider/model/temperature/test-connection) and
+**Advanced** (max tokens/context budget/default results) — the latter two
+gated on **desktop mode only** (`!cloudModeEnabled`), since
+`apps/api_cloud` has no `/settings` route; showing them in cloud mode would
+just 404. Cloud mode's Settings page is unaffected by any of this.
+
+**Not live-verified against a running desktop backend in this
+environment** — `METADATA_DATABASE_URL` was never configured in this
+worktree (pre-existing gap, not introduced here; same category as other
+credentials this repo doesn't script around). What *was* verified live:
+mode-switching correctly toggles which sections render, and desktop mode's
+"Backend unavailable" state degrades gracefully (confirmed: General and
+Cloud/Connections keep working, AI/Advanced correctly hide). The AI
+section's actual save/rebuild/test-connection behavior matches the source
+branch's code exactly and was reportedly live-verified there (a lowered
+max-tokens visibly truncated a real Ask answer, per that branch's own code
+comment) — re-verify here once a real `METADATA_DATABASE_URL` is set up.
+
+**Icon/favicon work explicitly dropped mid-session** (user's call) — the
+web favicon was already correct (a real OmniFile brand SVG, not a Vite
+default, confirmed by inspection); the Tauri desktop icon set was still
+Tauri's own scaffold placeholder and was regenerated from the real brand
+mark (rendered correctly via a real browser engine — `resvg`/ImageMagick
+both failed on the SVG's `color(display-p3 ...)` values and mask/filter
+combo, rendering blank or a flat silhouette). Regenerated icon files are
+left in place (a strict improvement over the placeholder) but **not
+further verified** in a Tauri build — deprioritized, not broken.
+
 ### Known issues
 
 - **Running all four `tests/unit/test_cloud_*.py` files together in one

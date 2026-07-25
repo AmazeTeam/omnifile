@@ -1,34 +1,461 @@
+import { useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useTheme } from "next-themes";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  CircleAlertIcon,
+  CheckCircle2Icon,
+  Loader2Icon,
+  XCircleIcon,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import { ErrorState } from "@/components/shared/error-state";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { StatusBadge } from "@/components/shared/status-badge";
 import { AccountStatus } from "@/features/settings/components/AccountStatus";
 import { CloudModeToggle } from "@/features/settings/components/CloudModeToggle";
 import { DriveConnectionCard } from "@/features/settings/components/DriveConnectionCard";
+import {
+  getSettings,
+  testConnection,
+  updateSettings,
+  type Provider,
+  type Settings,
+} from "@/lib/api/real-settings";
 import { useBackendModeStore } from "@/lib/api/backend-mode";
+import { useBackendHealth } from "@/lib/api/use-backend-health";
+import { cn } from "@/lib/utils";
 
+const OLLAMA_DEFAULT_MODEL = "llama3.1";
+const OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434/v1";
+const GROQ_MODEL_PRESETS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+
+type FieldKey =
+  "provider" | "baseUrl" | "model" | "temperature" | "maxTokens" | "contextTokens" | "defaultTopK";
+
+type FieldSaveStatus = "saving" | "success" | "error";
+
+const FIELD_LABELS: Record<FieldKey, string> = {
+  provider: "Provider",
+  baseUrl: "Base URL",
+  model: "Model",
+  temperature: "Temperature",
+  maxTokens: "Max answer tokens",
+  contextTokens: "Context budget",
+  defaultTopK: "Default results",
+};
+
+/** Tiny inline per-field save indicator -- deliberately not a badge and not
+ * plain color, so it reads as a distinct signal from both the API-key
+ * StatusBadge (persistent state) and the Test Connection result (action
+ * outcome). Icon-only + aria-hidden; the actual announcement goes through
+ * the shared live region below so screen readers hear it once, not twice. */
+function FieldStatusIcon({ status }: { status?: FieldSaveStatus }) {
+  if (status === "saving") {
+    return (
+      <Loader2Icon
+        className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+        aria-hidden="true"
+      />
+    );
+  }
+  if (status === "success") {
+    return <CheckIcon className="size-3.5 shrink-0 text-success" aria-hidden="true" />;
+  }
+  if (status === "error") {
+    return <CircleAlertIcon className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />;
+  }
+  return null;
+}
+
+function Field({
+  label,
+  htmlFor,
+  helper,
+  status,
+  children,
+}: {
+  label: string;
+  htmlFor?: string;
+  helper?: string;
+  status?: FieldSaveStatus;
+  children: ReactNode;
+}) {
+  return (
+    <div className="grid grid-cols-[140px_1fr] items-start gap-3">
+      <Label htmlFor={htmlFor} className="pt-1.5 text-xs text-muted-foreground">
+        {label}
+      </Label>
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center gap-1.5">
+          {children}
+          <FieldStatusIcon status={status} />
+        </div>
+        {helper && <p className="text-[11px] leading-snug text-muted-foreground">{helper}</p>}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Settings for both modes, one page:
+ *   - General (theme): mode-agnostic, works offline, no backend needed.
+ *   - Cloud / Connections: cloud mode only (sign-in, Drive folder).
+ *   - AI + Advanced (provider/model/temperature/tokens/default results):
+ *     desktop mode only -- apps/api_cloud has no /settings route yet (its
+ *     AI configuration is process-wide, not exposed as a per-user toggle).
+ * Ported from feature/omnifile-v1-ui (General/AI/Advanced sections existed
+ * there, never on this branch) and merged with this branch's Cloud/
+ * Connections section rather than replacing either.
+ *
+ * Grounded the same way Library is: GenerationConfig and
+ * RetrievalConfig.default_top_k are the only values cheap to change live
+ * (no embedding-model reload) -- POST /settings actually rebuilds the
+ * running AnswerService (confirmed on the source branch: a lowered
+ * max-tokens visibly truncated a real Ask answer). Embedding model,
+ * language, and a Developer tier are all deliberately absent: none are
+ * backed by anything real today.
+ */
 export function SettingsPage() {
   const cloudModeEnabled = useBackendModeStore((s) => s.cloudModeEnabled);
+  const health = useBackendHealth();
+  const backendDown = !health.isLoading && !health.data?.reachable;
+  const { theme, setTheme } = useTheme();
+
+  const { data, isLoading, refetch } = useQuery({
+    queryKey: ["settings"],
+    queryFn: getSettings,
+    enabled: !backendDown && !cloudModeEnabled,
+  });
+
+  // Adjusted during render (React's documented pattern for state derived
+  // from a changing external value), not in an effect -- draft only needs
+  // to reset when the query's `data` reference actually changes (initial
+  // load, or a refetch after a failed save), never on every render.
+  const [draft, setDraft] = useState<Settings | null>(null);
+  const [lastSeenData, setLastSeenData] = useState<Settings | null | undefined>(undefined);
+  if (data !== lastSeenData) {
+    setLastSeenData(data);
+    if (data) setDraft(data);
+  }
+
+  const [fieldStatus, setFieldStatus] = useState<Partial<Record<FieldKey, FieldSaveStatus>>>({});
+  const [liveMessage, setLiveMessage] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+
+  // Switching provider resets model/baseUrl server-side, so editing those
+  // fields (or re-submitting a provider change) mid-flight could race the
+  // in-flight request -- the AI section's provider-dependent controls stay
+  // disabled until this settles.
+  const switchingProvider = fieldStatus.provider === "saving";
+
+  async function save(field: FieldKey, partial: Partial<Settings>) {
+    if (!draft) return;
+    const next = { ...draft, ...partial };
+    setDraft(next);
+    setFieldStatus((s) => ({ ...s, [field]: "saving" }));
+    try {
+      const saved = await updateSettings(partial);
+      setDraft(saved);
+      setTestResult(null);
+      setFieldStatus((s) => ({ ...s, [field]: "success" }));
+      setLiveMessage(`${FIELD_LABELS[field]} saved.`);
+      window.setTimeout(() => {
+        setFieldStatus((s) => (s[field] === "success" ? { ...s, [field]: undefined } : s));
+      }, 2000);
+    } catch (err) {
+      setFieldStatus((s) => ({ ...s, [field]: "error" }));
+      setLiveMessage(`Couldn't save ${FIELD_LABELS[field]}.`);
+      toast.error("Couldn't save settings", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+      void refetch();
+    }
+  }
+
+  function switchProvider(provider: Provider) {
+    void save(
+      "provider",
+      provider === "ollama"
+        ? { provider, model: OLLAMA_DEFAULT_MODEL, baseUrl: OLLAMA_DEFAULT_BASE_URL }
+        : { provider, model: GROQ_MODEL_PRESETS[0], baseUrl: "https://api.groq.com/openai/v1" }
+    );
+  }
+
+  async function runTestConnection() {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const result = await testConnection();
+      setTestResult(result);
+    } catch (err) {
+      setTestResult({
+        success: false,
+        message: err instanceof Error ? err.message : "Test failed.",
+      });
+    } finally {
+      setTesting(false);
+    }
+  }
 
   return (
-    <div className="mx-auto max-w-2xl space-y-8 p-6">
-      <div>
+    <div className="flex h-full flex-col">
+      <div className="border-b border-border/60 px-6 py-3">
         <h1 className="text-sm font-medium text-foreground">Settings</h1>
       </div>
 
-      <section className="space-y-3">
-        <h2 className="text-sm font-medium text-foreground">Cloud / Connections</h2>
-        <CloudModeToggle />
-        {cloudModeEnabled && (
-          <>
-            <AccountStatus />
-            <DriveConnectionCard />
-          </>
-        )}
-      </section>
+      {/* One shared live region for every per-field save outcome -- announced
+          once, not per-field, so rapid edits across fields don't queue up a
+          screen reader announcement backlog. */}
+      <div role="status" aria-live="polite" className="sr-only">
+        {liveMessage}
+      </div>
 
-      <section className="space-y-1 border-t border-border/60 pt-6">
-        <h2 className="text-sm font-medium text-foreground">Provider / model configuration</h2>
-        <p className="text-sm text-muted-foreground">
-          Awaiting approved wireframes for provider/model configuration and retrieval defaults.
-        </p>
-      </section>
+      <div className="flex-1 overflow-y-auto p-6">
+        <section className="max-w-lg">
+          <h2 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            General
+          </h2>
+          <Field label="Theme" htmlFor="theme-select">
+            <Select value={theme} onValueChange={setTheme}>
+              <SelectTrigger id="theme-select" className="w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="light">Light</SelectItem>
+                <SelectItem value="dark">Dark</SelectItem>
+                <SelectItem value="system">System</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+        </section>
+
+        <section className="mt-8 max-w-lg">
+          <h2 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            Cloud / Connections
+          </h2>
+          <div className="flex flex-col gap-3">
+            <CloudModeToggle />
+            {cloudModeEnabled && (
+              <>
+                <AccountStatus />
+                <DriveConnectionCard />
+              </>
+            )}
+          </div>
+        </section>
+
+        {!cloudModeEnabled && backendDown && (
+          <ErrorState
+            className="mt-8 max-w-md"
+            title="Backend unavailable"
+            description="AI and retrieval settings need the desktop backend -- appearance and Cloud/Connections above still work offline."
+          />
+        )}
+
+        {!cloudModeEnabled && !backendDown && (
+          <section className="mt-8 max-w-lg">
+            <h2 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              AI
+            </h2>
+
+            {isLoading || !draft ? (
+              <p className="text-sm text-muted-foreground">Loading current configuration…</p>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <Field label="Provider" htmlFor="provider-select" status={fieldStatus.provider}>
+                  <Select
+                    value={draft.provider}
+                    onValueChange={switchProvider}
+                    disabled={switchingProvider}
+                  >
+                    <SelectTrigger id="provider-select" className="w-40">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="groq">Groq (cloud)</SelectItem>
+                      <SelectItem value="ollama">Ollama (local)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+
+                {draft.provider === "groq" && (
+                  <Field label="API key">
+                    <StatusBadge tone={draft.apiKeyPresent ? "success" : "danger"}>
+                      {draft.apiKeyPresent ? "GROQ_API_KEY loaded" : "GROQ_API_KEY missing"}
+                    </StatusBadge>
+                  </Field>
+                )}
+
+                {draft.provider === "ollama" && (
+                  <Field label="Base URL" htmlFor="base-url-input" status={fieldStatus.baseUrl}>
+                    <Input
+                      id="base-url-input"
+                      key={draft.baseUrl}
+                      defaultValue={draft.baseUrl}
+                      onBlur={(e) => void save("baseUrl", { baseUrl: e.target.value })}
+                      disabled={switchingProvider}
+                      className="h-8 text-sm"
+                    />
+                  </Field>
+                )}
+
+                <Field label="Model" htmlFor="model-input" status={fieldStatus.model}>
+                  <Input
+                    id="model-input"
+                    key={draft.model}
+                    defaultValue={draft.model}
+                    onBlur={(e) => void save("model", { model: e.target.value })}
+                    list={draft.provider === "groq" ? "groq-model-presets" : undefined}
+                    disabled={switchingProvider}
+                    className="h-8 text-sm"
+                  />
+                  {draft.provider === "groq" && (
+                    <datalist id="groq-model-presets">
+                      {GROQ_MODEL_PRESETS.map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  )}
+                </Field>
+
+                <Field
+                  label="Temperature"
+                  htmlFor="temperature-input"
+                  status={fieldStatus.temperature}
+                  helper="Lower is more focused and consistent; higher is more varied. Range 0–2."
+                >
+                  <Input
+                    id="temperature-input"
+                    type="number"
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    defaultValue={draft.temperature}
+                    onBlur={(e) =>
+                      void save("temperature", { temperature: Number(e.target.value) })
+                    }
+                    disabled={switchingProvider}
+                    className="h-8 w-24 text-sm"
+                  />
+                </Field>
+
+                <div className="mt-1 flex items-center gap-3">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void runTestConnection()}
+                    disabled={testing || switchingProvider}
+                  >
+                    {testing ? "Testing…" : "Test connection"}
+                  </Button>
+                  {testResult && (
+                    <span
+                      role="status"
+                      aria-live="polite"
+                      className={cn(
+                        "flex items-center gap-1.5 text-xs",
+                        testResult.success ? "text-success" : "text-destructive"
+                      )}
+                    >
+                      {testResult.success ? (
+                        <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      {testResult.message}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {!cloudModeEnabled && !backendDown && draft && (
+          <section className="mt-8 max-w-lg">
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              aria-expanded={advancedOpen}
+              aria-controls="advanced-settings-panel"
+              className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+            >
+              <ChevronDownIcon
+                className={cn("size-3.5 transition-transform", advancedOpen && "rotate-180")}
+                aria-hidden="true"
+              />
+              Advanced
+            </button>
+            {advancedOpen && (
+              <div id="advanced-settings-panel" className="mt-3 flex flex-col gap-3">
+                <Field
+                  label="Max answer tokens"
+                  htmlFor="max-tokens-input"
+                  status={fieldStatus.maxTokens}
+                >
+                  <Input
+                    id="max-tokens-input"
+                    type="number"
+                    min={1}
+                    defaultValue={draft.maxTokens}
+                    onBlur={(e) => void save("maxTokens", { maxTokens: Number(e.target.value) })}
+                    className="h-8 w-28 text-sm"
+                  />
+                </Field>
+                <Field
+                  label="Context budget"
+                  htmlFor="context-tokens-input"
+                  status={fieldStatus.contextTokens}
+                  helper="Maximum tokens of retrieved context sent to the model per answer."
+                >
+                  <Input
+                    id="context-tokens-input"
+                    type="number"
+                    min={1}
+                    defaultValue={draft.contextTokens}
+                    onBlur={(e) =>
+                      void save("contextTokens", { contextTokens: Number(e.target.value) })
+                    }
+                    className="h-8 w-28 text-sm"
+                  />
+                </Field>
+                <Field
+                  label="Default results"
+                  htmlFor="default-top-k-input"
+                  status={fieldStatus.defaultTopK}
+                  helper="Number of results returned when a search doesn't specify a count."
+                >
+                  <Input
+                    id="default-top-k-input"
+                    type="number"
+                    min={1}
+                    max={100}
+                    defaultValue={draft.defaultTopK}
+                    onBlur={(e) =>
+                      void save("defaultTopK", { defaultTopK: Number(e.target.value) })
+                    }
+                    className="h-8 w-28 text-sm"
+                  />
+                </Field>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
     </div>
   );
 }
