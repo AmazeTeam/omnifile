@@ -4,10 +4,12 @@ import { FolderPlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
+import { CloudIndexPanel } from "@/features/library/components/CloudIndexPanel";
 import { LibrarySourceRow } from "@/features/library/components/LibrarySourceRow";
 import { RemoveFolderDialog } from "@/features/library/components/RemoveFolderDialog";
 import { useLibrary } from "@/features/library/hooks/use-library";
 import type { LibrarySource } from "@/lib/api";
+import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
 
 /**
@@ -16,13 +18,40 @@ import { useBackendHealth } from "@/lib/api/use-backend-health";
  * See the Library UX & IA discovery doc for the full reasoning, including
  * why "Source" here is a frontend-only v1 concept layered over a backend
  * that only tracks a flat, permanent file index.
+ *
+ * Cloud mode renders a completely different body (CloudIndexPanel): no
+ * multi-source list, no folder picker -- cloud only ever has the one Drive
+ * folder connected in Settings (Milestone 3 scope). Desktop's Source-list
+ * flow below is otherwise unchanged.
  */
 export function LibraryPage() {
+  const cloudModeEnabled = useBackendModeStore((s) => s.cloudModeEnabled);
   const health = useBackendHealth();
   const { sources, addFolder, sync, removeFolder, announcement } = useLibrary();
   const [pendingRemoval, setPendingRemoval] = useState<LibrarySource | null>(null);
 
   const backendDown = !health.isLoading && !health.data?.reachable;
+
+  if (cloudModeEnabled) {
+    return (
+      <div className="flex h-full flex-col">
+        <div className="flex items-center justify-between border-b border-border/60 px-6 py-3">
+          <h1 className="text-sm font-medium text-foreground">Library</h1>
+        </div>
+        {backendDown ? (
+          <div className="flex flex-1 items-center justify-center">
+            <ErrorState
+              className="max-w-md"
+              title="Backend unavailable"
+              description="OmniFile can't reach the cloud backend right now. Library will resume automatically once it's back."
+            />
+          </div>
+        ) : (
+          <CloudIndexPanel />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full flex-col">

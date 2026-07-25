@@ -1,5 +1,14 @@
 # Session handoff — Search implemented, Ask not started
 
+> **Superseded — kept as history, not current state.** As of the cloud
+> Milestone 4, this app is also the cloud frontend: Ask, Library, and a
+> real Settings page (Cloud / Connections) all now exist, and a backend-mode
+> toggle switches the whole app between desktop's `apps/api` and cloud's
+> `apps/api_cloud`. For current state, see
+> [`omnifile/apps/api_cloud/HANDOFF.md`](../../api_cloud/HANDOFF.md)'s
+> Milestone 4 section. This file's original content (below) is left as-is
+> for historical context on Search's original implementation session.
+
 Written at the end of the session that scaffolded `apps/ui` and shipped
 Search. Read this first if you're picking up the work cold — it's meant
 to be self-contained.

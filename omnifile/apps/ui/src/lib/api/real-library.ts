@@ -1,10 +1,15 @@
+import { getApiBaseUrl } from "./backend-mode";
+
 /**
  * apps/api/routes/indexing.py's real surface: start/poll/remove. No "list
  * sources" call here on purpose -- per the approved Library discovery,
  * Source is a frontend-only v1 concept (features/library/state), not
  * something the backend tracks. This module only talks to what's real.
+ *
+ * Desktop-only: cloud mode's indexing has no folder-path argument and no
+ * "sources" list at all (one Drive folder per user, selected in Settings)
+ * -- see real-cloud-index.ts and features/library/hooks/use-cloud-index.ts.
  */
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
 
 export interface IndexStatusFailedFile {
   path: string;
@@ -38,7 +43,7 @@ async function asJson<T>(response: Response): Promise<T> {
 /** Starts an indexing run. Throws (with the real detail message) if one is
  * already active -- the caller's queue is what waits on that. */
 export async function startIndexing(path: string): Promise<IndexStatus> {
-  const response = await fetch(new URL("/index", API_BASE_URL), {
+  const response = await fetch(new URL("/index", getApiBaseUrl()), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path }),
@@ -47,12 +52,12 @@ export async function startIndexing(path: string): Promise<IndexStatus> {
 }
 
 export async function getIndexStatus(): Promise<IndexStatus> {
-  const response = await fetch(new URL("/index/status", API_BASE_URL));
+  const response = await fetch(new URL("/index/status", getApiBaseUrl()));
   return asJson<IndexStatus>(response);
 }
 
 export async function removeFolder(path: string): Promise<{ deletedCount: number }> {
-  const url = new URL("/index", API_BASE_URL);
+  const url = new URL("/index", getApiBaseUrl());
   url.searchParams.set("path", path);
   const response = await fetch(url, { method: "DELETE" });
   return asJson<{ deletedCount: number }>(response);

@@ -95,15 +95,17 @@ this; a restricted role needs it granted explicitly
 
 1. [console.cloud.google.com](https://console.cloud.google.com) → select
    or create a project.
-2. **APIs & Services → OAuth consent screen** → choose **External** → fill
-   in an app name and support email → under **Test users**, add every
-   Google account that needs to sign in during development (the consent
-   screen can stay in "Testing" mode — no Google review needed for that).
-3. **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
+2. **APIs & Services → Library** → enable **Google Drive API**.
+3. **APIs & Services → OAuth consent screen** → choose **External** → fill
+   in an app name and support email → under **Data Access**, add the scope
+   `.../auth/drive.readonly` → under **Test users**, add every Google
+   account that needs to sign in during development (the consent screen can
+   stay in "Testing" mode — no Google review needed for that).
+4. **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
    - Application type: **Web application**
    - Authorized redirect URI: `http://localhost:8001/auth/google/callback`
      (must match `GOOGLE_REDIRECT_URI` below **exactly**)
-4. Copy the generated **Client ID** and **Client Secret** into `.env`.
+5. Copy the generated **Client ID** and **Client Secret** into `.env`.
 
 ### 4. `.env`
 
@@ -127,28 +129,42 @@ the same repo (each has its own working files).
 uvicorn omnifile.apps.api_cloud.main:app --reload --port 8001
 ```
 
-### 6. Manually verify sign-in works
+### 6. Run the real UI against it (Milestone 4 — the primary way to use this)
 
-1. Open `http://localhost:8001/auth/google/login`.
-2. Sign in with a Google account added as a test user → approve consent.
-3. You should land on `http://localhost:8001/me` showing your profile as
-   JSON.
-4. `curl -X POST http://localhost:8001/auth/logout` then reload `/me` →
-   should now 401.
+```bash
+cd omnifile/apps/ui
+pnpm install
+pnpm dev            # http://localhost:1420
+```
+
+Open `http://localhost:1420/#/settings` → **Switch to Cloud** → **Sign in
+with Google** → approve consent → back in Settings, paste a Drive folder
+link/ID → **Connect folder** → go to **Library** → **Index Drive folder** →
+poll to completion → **Search**/**Ask** work exactly as they do in desktop
+mode, now against your Drive content.
+
+There is also a minimal standalone HTML page at `http://localhost:8001/`
+(Milestone 3's `web.py`) that exercises the same backend without the React
+app — useful for isolating a backend-only bug, not the primary way to use
+this anymore. See the Milestone 4 note below on why its OAuth-callback
+redirect target hasn't been changed.
 
 ### 7. Run the tests
 
 ```bash
 # Fast, no database needed:
 pytest tests/unit/test_cloud_config_loading.py -v
+pytest tests/unit/test_drive_client.py tests/unit/test_drive_ingest.py -v
 
 # Needs CLOUD_DATABASE_URL set (real PostgreSQL):
 pytest tests/unit/test_cloud_store.py tests/unit/test_cloud_auth_routes.py -v
+pytest tests/unit/test_drive_store.py tests/unit/test_drive_routes.py -v
 pytest tests/unit/test_cloud_tenant_isolation.py -v
 ```
 
-Run the last two groups as **separate `pytest` invocations**, not combined
-in one command — see [Known issues](#known-issues) below.
+Run these as **separate `pytest` invocations**, not all combined in one
+command — see [Known issues](#known-issues) below. UI-side:
+`cd omnifile/apps/ui && pnpm build && pnpm lint && pnpm test`.
 
 ---
 
@@ -166,6 +182,7 @@ own gitignored `.env`.**
 | `GOOGLE_REDIRECT_URI` | `auth.py` | Must exactly match the URI registered on the OAuth client in Console. |
 | `CLOUD_OAUTH_STATE_SECRET` | `main.py` (`SessionMiddleware`) | Signs the *transient* OAuth login-flow CSRF cookie only — not the app's own session (that's an opaque, database-backed token, never a signed/JWT cookie). Any random string; rotate to invalidate logins currently in flight. |
 | `GROQ_API_KEY` | shared `GenerationConfig` (desktop **and** cloud) | Cloud's Ask feature reuses the exact same key desktop/the demo UI use — there is no separate cloud-specific LLM key today. Only needed for real LLM answers; without it, `TenantServiceRegistry` still builds successfully but Ask calls will fail when they actually reach the LLM. |
+| `CLOUD_TOKEN_ENCRYPTION_KEY` | `drive_store.py` (Fernet) | Encrypts each user's Drive refresh token at rest. Generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. |
 
 ---
 
@@ -185,10 +202,11 @@ replayed as a live session. Cookie: `HttpOnly`, `Secure` (derived from
 `CLOUD_DATABASE_URL` — not part of `modules/metadata_storage`, since auth
 is a cloud-only concern.
 
-**Not built (by design):** Drive scope/connector, indexing/search/ask HTTP
-wiring, a cloud frontend (login redirects to `/me`, a JSON response, since
-no UI exists yet), orgs/teams, CORS (no browser frontend to configure it for
-yet).
+**Not built in this milestone (by design; built in later ones — see below):**
+Drive scope/connector (Milestone 3), indexing/search/ask HTTP wiring
+(Milestone 3), a cloud frontend (Milestone 3's minimal page, then
+Milestone 4's real React UI), CORS (Milestone 4). Orgs/teams remain out of
+scope entirely (see ADR 0002 — per-user tenants, not per-organization).
 
 **Live-verified:** login → consent → callback → `/me` → logout → `/me`-401
 confirmed end-to-end against a real Google OAuth client and a real database.
@@ -266,6 +284,125 @@ same pattern per tenant rather than fixing a pre-existing inefficiency out
 of scope for this milestone. Cost observed: roughly 1-2 minutes per tenant
 on first use in this environment.
 
+### Milestone 3 — Drive ingestion, cloud routes, minimal web UI (done)
+
+**What exists:** `drive_client.py` (Drive API v3 REST wrapper — token
+refresh, folder metadata lookup, file listing, download/export),
+`drive_ingest.py` (downloads a connected folder into a temp local dir, then
+hands it to the **unchanged** `TenantServices.indexing_engine` — no Drive
+awareness anywhere in the indexing pipeline itself), `drive_store.py`
+(`DriveStore` — encrypted-at-rest refresh token + one selected folder per
+user, `CLOUD_TOKEN_ENCRYPTION_KEY`/Fernet). Routes: `GET /drive/status`,
+`POST /drive/folder` (paste a Drive folder URL or raw ID — validated and
+resolved server-side via one Drive API call that proves both existence and
+access), `POST /index` (rebuilds the tenant's index from the connected
+folder — only on this call, never on folder selection), `GET
+/index/status`, `GET /search`, `POST /ask` (both tenant-scoped, structurally
+identical to desktop's `apps/api` routes). Drive scope added to the same
+login consent as Milestone 1 (`openid email profile drive.readonly`) rather
+than a separate incremental-auth step.
+
+**Revised from the original plan mid-milestone:** folder selection was
+originally going to be a "list my Drive folders" picker; changed to
+paste-a-link/ID instead (simpler, no folder-tree UI needed) — `list_folders`
+was removed from `drive_client.py` before ever shipping.
+
+**Unresolved at time of writing:** a live sign-in attempt with the Drive
+scope added hit `MismatchingStateError` again (Authlib's CSRF state check —
+different symptom from Milestone 1's `invalid_client`, not yet root-caused).
+Diagnostic logging was added to `/auth/google/login` and
+`/auth/google/callback` (session keys, whether Authlib's `_state_google_*`
+key is present, at both points) and the server was restarted without
+`--reload` on `--host localhost` to rule out a reload-related or
+`127.0.0.1`-vs-`localhost` cookie-scoping cause. **Not yet confirmed
+resolved** — work moved to Milestone 4 before this was re-tested live. The
+diagnostic logging is still in `auth.py`, marked `TEMPORARY` in comments;
+remove once this is confirmed fixed.
+
+**Verification status — not fully live-confirmed yet.** All automated
+Drive-related tests pass (`test_drive_client.py`, `test_drive_ingest.py`,
+`test_drive_store.py`, `test_drive_routes.py` — Drive API mocked in all of
+them). A live sign-in was hit mid-milestone by a `MismatchingStateError`
+during debugging (session-cookie/CSRF-state issue, actively being
+diagnosed) that was **not confirmed resolved** before work moved to
+Milestone 4's UI integration. **The real end-to-end path — connect a real
+Drive folder, index it, search/ask against real Drive content — has not yet
+been proven live.** Do this before relying on Milestone 3 in production:
+sign in via the UI (Milestone 4), connect a real folder, index, search/ask,
+and confirm results actually come from Drive content.
+
+### Milestone 4 — React UI becomes the primary OmniFile website (done)
+
+The existing desktop UI (`omnifile/apps/ui`) — previously demoed only
+against desktop's `apps/api` — is now the single frontend for **both**
+backends. Discovery phase (what already existed, live-verified by running
+the app) confirmed: 4 routes (Search/Ask/Library/Settings), Settings was a
+bare placeholder with nothing to preserve, Search/Ask/Library were already
+real against `apps/api`, and — important — no Benchmark or Logs pages exist
+in this app at all (those live only in the separate Streamlit demo tool,
+`e2e/`); adding them was explicitly out of this milestone's scope.
+
+**What changed:**
+- `lib/api/backend-mode.ts` — **new**, the one place that resolves which
+  backend origin every `real-*.ts` file talks to (`http://127.0.0.1:8000`
+  desktop / `http://localhost:8001` cloud), persisted via Zustand so the
+  choice survives a reload. Replaced each `real-*.ts` file's own hardcoded
+  `API_BASE_URL` fallback.
+- `real-cloud-account.ts`, `real-cloud-index.ts` — **new**: `/me`,
+  `/auth/logout`, `/drive/status`, `/drive/folder`, cloud `/index` +
+  `/index/status`. Desktop has no equivalents; these are only ever called
+  in cloud mode.
+- **Settings → Cloud / Connections** (`features/settings/`): cloud-mode
+  toggle, Google sign-in/out + current account, paste-a-link Drive folder
+  connection with loading/error states — the placeholder had nothing to
+  preserve, so this is new UI built in the existing feature-folder pattern
+  (`components/`, `hooks/`), not a redesign of anything real.
+- **Library, cloud mode** (`features/library/components/CloudIndexPanel.tsx`,
+  `hooks/use-cloud-index.ts`): a completely different body when cloud mode
+  is on — no multi-source list, no folder picker (cloud only ever has the
+  one folder connected in Settings), one "Index Drive folder" action,
+  live-polled status (running/completed/failed, done/failed/enqueued
+  counts, elapsed time). Desktop mode's existing Source-list flow is
+  **unchanged** — same component, same hook, same behavior as before this
+  milestone.
+- **Search and Ask pages: zero changes.** They only ever depended on
+  `apiClient.search`/`apiClient.ask`, which now resolve through
+  `backend-mode.ts` — the entire payoff of that boundary having existed
+  already.
+- **apps/api_cloud gets CORS** (`main.py`) — didn't exist before this
+  milestone since no browser frontend needed it. `allow_credentials=True`
+  (which desktop's `apps/api` CORS config doesn't set) plus every
+  `real-*.ts` cloud call now passes `credentials: "include"` — both
+  required for the session cookie to ride along on the UI's cross-origin
+  requests to port 8001.
+
+**Not changed:** `modules/`, desktop mode's behavior/UI, `apps/api`.
+
+**Verified:** `pnpm build` (clean), `pnpm lint` (0 errors, the same 4
+pre-existing warnings as before, none new), `pnpm test` (20/20, unchanged
+from before this milestone — no regressions), and live in the running dev
+server: mode toggle switches Settings/Library bodies correctly, cloud mode
+with the backend down degrades cleanly (no console errors, "not signed in"
+rather than a crash), cloud mode with the backend up shows real sign-in
+links and correct empty/connected states.
+
+**Known follow-up, not fixed now:** the OAuth callback (`auth.py`) still
+redirects to `/` on port 8001 (Milestone 3's minimal page), not back to the
+React UI on port 1420. Left alone deliberately — hardcoding a dev-server
+port would break the packaged Tauri build, and the right fix (probably a
+configurable post-login redirect, or the Tauri shell opening the system
+browser for login and deep-linking back) wasn't in this milestone's
+approved scope. Today: after signing in via the React UI's link, the
+browser lands on the old minimal page; navigating back to
+`http://localhost:1420/#/settings` shows the now-signed-in state correctly,
+just requires that one manual step.
+
+`pnpm format:check` reports issues in 105 files, effectively the whole
+`src/` tree including files this milestone never touched (`vite.config.ts`,
+`tsconfig.json`, etc.) — pre-existing drift, not introduced here (likely a
+Prettier-version or CRLF/LF mismatch from the Windows checkout). Not
+chased down as part of this milestone.
+
 ### Known issues
 
 - **Running all four `tests/unit/test_cloud_*.py` files together in one
@@ -284,8 +421,16 @@ on first use in this environment.
 
 ## Next milestone
 
-Google Drive ingestion: swap the discovery source from local-folder
-traversal to the Drive API, add the Drive OAuth scope (currently
-deliberately excluded — see ADR 0001), and add the first real cloud HTTP
-routes (index/search/ask) on top of Milestone 2's tenant-scoped service
-wiring.
+Not yet planned/approved. Immediate open items before anything new starts:
+
+1. **Resolve the `MismatchingStateError`** left open at the end of
+   Milestone 3 (see that section above) — the diagnostic logging is in
+   place; needs a live retest to read the `DIAG` log lines and confirm the
+   root cause.
+2. **Live-verify Milestone 3's actual Drive flow end-to-end** — connect a
+   real folder, index it, confirm Search/Ask return real Drive content.
+   Not yet done (see Milestone 3's verification-status note above).
+3. Decide and implement the OAuth callback's post-login redirect target now
+   that the React UI (port 1420 dev / Tauri custom protocol in a packaged
+   build) is primary, not the Milestone 3 minimal page (see Milestone 4's
+   known follow-up above).
