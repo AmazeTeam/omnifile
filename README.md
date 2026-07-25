@@ -69,7 +69,10 @@ CUDA version). If you have a CUDA-capable GPU, install the matching build afterw
 nvidia-smi                           # look for "CUDA Version: X.Y" in the header
 
 # then install a torch build for a CUDA version <= that (cu126/cu130/cu132 etc.)
-pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0
+# --force-reinstall is required: `pip install -e .` already satisfied "torch==2.13.0"
+# with the CPU build, and pip matches on version number only (ignoring the +cpu/+cu130
+# local suffix), so without this flag it reports "already satisfied" and installs nothing
+pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 --force-reinstall
 ```
 
 `sentence-transformers` auto-detects CUDA — no code changes needed. Verify it took:
@@ -105,10 +108,17 @@ In a second terminal:
 
 ```bash
 cd omnifile/apps/ui
-pnpm tauri dev     # desktop app window, full functionality
-# or
 pnpm dev           # http://localhost:1420 in a browser — see the note below
+# or, for the desktop app window (needs the Rust toolchain prerequisite above):
+pnpm tauri dev
 ```
+
+> **`pnpm tauri dev` fails with `cargo metadata ... program not found` (or `'cargo' is not
+> recognized`)?** The Rust toolchain isn't installed, or your terminal was opened before
+> installing it. Install it from [rustup.rs](https://rustup.rs) (Windows also needs the "Desktop
+> development with C++" workload from
+> [VS Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)), then open a new
+> terminal and retry. If you don't need the desktop window, `pnpm dev` needs none of this.
 
 ## Use the website
 
