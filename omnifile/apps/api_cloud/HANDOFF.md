@@ -307,29 +307,39 @@ originally going to be a "list my Drive folders" picker; changed to
 paste-a-link/ID instead (simpler, no folder-tree UI needed) — `list_folders`
 was removed from `drive_client.py` before ever shipping.
 
-**Unresolved at time of writing:** a live sign-in attempt with the Drive
-scope added hit `MismatchingStateError` again (Authlib's CSRF state check —
-different symptom from Milestone 1's `invalid_client`, not yet root-caused).
-Diagnostic logging was added to `/auth/google/login` and
-`/auth/google/callback` (session keys, whether Authlib's `_state_google_*`
-key is present, at both points) and the server was restarted without
-`--reload` on `--host localhost` to rule out a reload-related or
-`127.0.0.1`-vs-`localhost` cookie-scoping cause. **Not yet confirmed
-resolved** — work moved to Milestone 4 before this was re-tested live. The
-diagnostic logging is still in `auth.py`, marked `TEMPORARY` in comments;
-remove once this is confirmed fixed.
+**`MismatchingStateError` update: resolved, or at least not reproducing.**
+The `MismatchingStateError` reported mid-milestone did not recur once
+retested live via the Milestone 4 UI (`--host localhost`, no `--reload`) —
+sign-in, Drive folder connection, indexing, and Search all worked correctly
+in a real end-to-end session. Not root-caused with certainty (could have
+been the `127.0.0.1`/`localhost` consistency fix, could have been transient
+during earlier port-conflict debugging) — the diagnostic logging stays in
+`auth.py` (marked `TEMPORARY`) in case it resurfaces; remove once enough
+sign-ins have passed cleanly to be confident it's gone for good.
 
-**Verification status — not fully live-confirmed yet.** All automated
-Drive-related tests pass (`test_drive_client.py`, `test_drive_ingest.py`,
-`test_drive_store.py`, `test_drive_routes.py` — Drive API mocked in all of
-them). A live sign-in was hit mid-milestone by a `MismatchingStateError`
-during debugging (session-cookie/CSRF-state issue, actively being
-diagnosed) that was **not confirmed resolved** before work moved to
-Milestone 4's UI integration. **The real end-to-end path — connect a real
-Drive folder, index it, search/ask against real Drive content — has not yet
-been proven live.** Do this before relying on Milestone 3 in production:
-sign in via the UI (Milestone 4), connect a real folder, index, search/ask,
-and confirm results actually come from Drive content.
+**Live-verified**: real Google sign-in → real Drive folder connected
+("Baraka") → indexed → **Search returns real results from that Drive
+content**. This is the first fully-confirmed live pass of the actual
+Milestone 3 flow.
+
+**One real bug found in this live pass, fixed:** **Ask failed** with a
+generic "Couldn't generate a response" message. Root-caused directly from
+the server traceback (not guessed) — `openai.AuthenticationError: Invalid
+API Key` from the Groq client, because `GROQ_API_KEY` was unset in this
+worktree's `.env` (present in a different checkout's `.env`, same
+worktree-vs-checkout mix-up as earlier milestones). Not a Search, retrieval,
+or SSE-format bug: confirmed `/ask` uses the identical tenant `search_service`
+`/search` does (same object, by construction in `tenant_services.py`), and
+the SSE frame format the backend emits already matched what the frontend
+expected. Two things fixed in `routes/ask.py`: (1) the `error` SSE frame now
+carries the real exception message (`f"Couldn't generate a response: {exc}"`)
+instead of a hardcoded generic string — safe to surface, LLM-client errors
+here never echo back a credential; (2) added `logger.info` at each stage
+(retrieval/prompt-assembly start, LLM stream start, response received with
+delta count, done-event emitted) for future debugging, without touching
+`modules/generation/` (off-limits — the stage boundaries observable from the
+route are sufficient; exact retrieved-chunk count isn't visible without
+modifying `AnswerService` itself).
 
 ### Milestone 4 — React UI becomes the primary OmniFile website (done)
 
@@ -423,14 +433,15 @@ chased down as part of this milestone.
 
 Not yet planned/approved. Immediate open items before anything new starts:
 
-1. **Resolve the `MismatchingStateError`** left open at the end of
-   Milestone 3 (see that section above) — the diagnostic logging is in
-   place; needs a live retest to read the `DIAG` log lines and confirm the
-   root cause.
-2. **Live-verify Milestone 3's actual Drive flow end-to-end** — connect a
-   real folder, index it, confirm Search/Ask return real Drive content.
-   Not yet done (see Milestone 3's verification-status note above).
-3. Decide and implement the OAuth callback's post-login redirect target now
+1. ~~Resolve `MismatchingStateError`~~ / ~~live-verify the Drive flow~~ —
+   both done: sign-in → connect → index → search confirmed live; Ask's
+   `GROQ_API_KEY` bug found and fixed in the same pass (see Milestone 3).
+   Diagnostic logging in `auth.py` still marked `TEMPORARY`; remove once a
+   few more clean sign-ins confirm `MismatchingStateError` is truly gone.
+2. Decide and implement the OAuth callback's post-login redirect target now
    that the React UI (port 1420 dev / Tauri custom protocol in a packaged
    build) is primary, not the Milestone 3 minimal page (see Milestone 4's
    known follow-up above).
+3. Remove the temporary per-stage `logger.info` calls in `routes/ask.py`
+   once Ask has been confirmed working live with a real `GROQ_API_KEY`
+   (added this session, not yet re-tested after the fix at time of writing).

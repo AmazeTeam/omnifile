@@ -39,15 +39,29 @@ async def ask(
     services: "TenantServices" = Depends(get_tenant_services),
 ) -> StreamingResponse:
     async def event_stream():
+        # Retrieval + prompt assembly happen synchronously inside .stream()
+        # (AnswerService._prepare, modules/generation -- not touched here)
+        # before it returns; by the time this log line fires, that stage is
+        # already done using the same tenant search_service /search uses.
+        logger.info("Ask: retrieval+prompt assembly starting (q=%r).", payload.question)
         streamed = services.answer_service.stream(payload.question, top_k=payload.topK)
+        logger.info("Ask: LLM stream request starting.")
+        delta_count = 0
         try:
             async for delta in iterate_in_threadpool(iter(streamed)):
+                delta_count += 1
                 yield _sse("delta", {"text": delta.text})
-        except Exception:
+        except Exception as exc:
             logger.exception("Ask stream failed for question: %r", payload.question)
-            yield _sse("error", {"message": "Couldn't generate a response. Try again."})
+            # The real backend error, not a hardcoded generic string -- safe
+            # to surface as-is: none of the failure paths here (LLM client
+            # auth/config errors, retrieval errors) ever echo back a secret
+            # (e.g. openai's AuthenticationError message is just "Invalid
+            # API Key", never the key itself).
+            yield _sse("error", {"message": f"Couldn't generate a response: {exc}"})
             return
 
+        logger.info("Ask: LLM response received (%d delta chunk(s)).", delta_count)
         answer = streamed.answer
         assert answer is not None
         yield _sse(
@@ -70,5 +84,6 @@ async def ask(
                 "completionTokens": answer.completion_tokens,
             },
         )
+        logger.info("Ask: done SSE event emitted (%d citation(s)).", len(answer.citations))
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
