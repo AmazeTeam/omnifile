@@ -27,6 +27,8 @@ class FileProfile:
     title: str | None = None            # from metadata (inferred)
     summary: str | None = None
     language: str | None = None
+    author: str | None = None           # from metadata (inferred), when available
+    page_count: int | None = None       # from metadata (inferred), when available
     topic_hint: str | None = None       # optional, from retrieval clustering
     source_kind: str = "text"           # "text" | "image"
 
