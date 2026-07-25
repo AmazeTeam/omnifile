@@ -1,9 +1,6 @@
 import os
 from datetime import datetime, timezone
 
-import psycopg
-from psycopg.rows import dict_row
-
 from omnifile.modules.shared.schemas import (
     BasicMetadata,
     InferredMetadata,
@@ -15,6 +12,7 @@ from omnifile.modules.metadata_storage.domain.mappers import (
     inferred_to_columns,
     row_to_record,
 )
+from omnifile.modules.shared.db_pool import get_pool
 from omnifile.modules.shared.postgres_init import METADATA_TABLE
 
 
@@ -27,10 +25,11 @@ class PostgresMetadataDB(MetadataDB):
 
     def __init__(self, database_url: str | None = None):
         self.database_url = database_url or os.environ["METADATA_DATABASE_URL"]
+        self._pool = get_pool(self.database_url)
         self._ensure_schema()
 
-    def _connect(self) -> psycopg.Connection:
-        return psycopg.connect(self.database_url, row_factory=dict_row)
+    def _connect(self):
+        return self._pool.connection()
 
     def _ensure_schema(self) -> None:
         with self._connect() as conn:
@@ -112,6 +111,15 @@ class PostgresMetadataDB(MetadataDB):
             )
             conn.commit()
             return cursor.rowcount > 0
+
+    def update_path(self, job_id: str, new_path: str) -> None:
+        """Persist a file's new path after the organization agent moved it."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE metadata SET path = %s, updated_at = %s WHERE job_id = %s",
+                (str(new_path), _utc_now(), job_id),
+            )
+            conn.commit()
 
     def list_job_ids_by_path_prefix(self, prefix: str) -> list[str]:
         # starts_with(), not LIKE + '%' -- prefix is a filesystem path, which

@@ -34,6 +34,8 @@ CSS = """
   .of-pill.dense  { background:#e8f0fe; color:#0d419d; }
   .of-pill.sparse { background:#e6f7ed; color:#0f6a3d; }
   .of-pill.hybrid { background:#f3e8ff; color:#5b21b6; }
+  .of-pill.image  { background:#fff2d9; color:#8a5a00; }
+  .of-pill.text   { background:#eef1f5; color:#43506b; }
   .of-path { font-family:ui-monospace,Consolas,monospace; font-size:.79rem; color:#6b7a90;
              word-break:break-all; }
   .of-cite { border-left:3px solid var(--of-blue); padding:.3rem .7rem; margin:.3rem 0;
@@ -59,11 +61,20 @@ def mode_pill(sources: list[str]) -> str:
     return '<span class="of-pill dense">DENSE</span>'
 
 
+def kind_badge(source_kind: str) -> str:
+    """A pill marking whether a chunk/result/citation is document text or came
+    from an image (via the VLM)."""
+    if source_kind == "image":
+        return '<span class="of-pill image">🖼 IMAGE</span>'
+    return '<span class="of-pill text">TEXT</span>'
+
+
 # Display stages for the folder-index progress panel.
 STAGES = [
     ("Discovery", "Walking the folder and enqueuing jobs"),
-    ("Extraction", "Reading file content"),
+    ("Extraction", "Reading file content + pulling out embedded images"),
     ("Chunking", "Splitting text (runs inside Extraction)"),
+    ("Image Analysis", "Describing & transcribing images with the VLM"),
     ("Embedding", "Generating vectors"),
     ("Storage", "Writing to PostgreSQL"),
 ]
@@ -82,9 +93,11 @@ def stage_state(status: dict) -> dict[str, str]:
     finished = counts.get("done", 0)
     state = {"Discovery": "done" if done_flag else "running"}
     extracting = any_of("queued_extract", "extracting")
+    analyzing = any_of("queued_analyze_image", "analyzing_image", "analyzing_images")
     embedding = any_of("queued_embed", "embedding")
     storing = any_of("queued_store", "storing")
     for name, pending in (("Extraction", extracting), ("Chunking", extracting),
+                          ("Image Analysis", analyzing),
                           ("Embedding", embedding), ("Storage", storing)):
         if pending:
             state[name] = "running"

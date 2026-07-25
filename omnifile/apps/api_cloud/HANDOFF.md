@@ -513,6 +513,93 @@ desktop import isolation reconfirmed (`api_shared` loads on desktop import,
 `api_cloud` does not), frontend `pnpm build` unaffected (no frontend files
 changed this milestone).
 
+### Milestone 7 — Merge `origin/main`, verify docs against code (done)
+
+`origin/main` had diverged substantially (85 files, ~5000 lines) since this
+branch split off: VLM image indexing, a LangGraph-based organization agent,
+connection pooling, a cross-encoder reranker, RAGAS eval, structure-aware
+chunking, and housekeeping resume logic. Per direct instruction this turn,
+merged it in wholesale (`git merge origin/main`) rather than selectively
+porting — a deliberate reversal of Milestone 6's "did not merge the sibling
+branch" policy, which was specifically about `feature/omnifile-v1-ui`, not
+about ever integrating upstream `origin/main` history.
+
+**Feature inventory — verified against code, not the docs' own claims:**
+
+| Feature | Status | Evidence |
+|---|---|---|
+| VLM image indexing (caption/text/indexable JSON, one call per image) | **Implemented, tested** | `modules/image_analysis/` (`IVisionClient`, `OpenAICompatibleVisionClient`, `ImageWorker`, `KeyRotator` for `GROQ_API_KEYS` round-robin); wired into `build_text_indexing_engine` factory (`modules/text_indexing/application/factory.py`), so both `apps/api` and `apps/worker` get it for free — no `main.py` changes needed. Matches `docs/image_indexing.md`. |
+| Image chunks searchable via composite `(job_id, image_index, chunk_index)` key, fan-in barrier for parent-job completion | **Implemented, tested** | Same factory; `JobStatus.ANALYZING_IMAGES`, `release_parent_if_ready()`, `reclaim_stuck_images` present and covered by `tests/integration/test_image_pipeline.py`. |
+| Search/Ask over image-derived text | **Implemented** | Image chunks land in the same `chunks`/`vectors` tables as document text (`image_index=-1` marks doc text) — retrieval/answer layers need no image-awareness, they just see more chunks. |
+| LangGraph organization agent (scan → profile → propose → plan → **human approval (interrupt)** → execute → summarize) | **Implemented, tested — but had 2 real installability bugs, now fixed** | `modules/agentic/application/organization_graph.py` builds a real `StateGraph`; propose-then-approve safety model, journaled/undoable moves via `IFileOps`; covered by `tests/unit/test_organization_agent.py` (passes without a DB) and `test_organization_agent_e2e.py` (DB-gated, errors in this worktree only because `.env`'s `METADATA_DATABASE_URL` is a placeholder, not a code defect). **`docs/agentic/organization_agent_plan.md` claims "Status: Plan only — nothing implemented" — that line is stale/wrong; do not trust it.** |
+| File organization rules (propose folder scheme, safe moves) | **Implemented** | Read-only tools (`LLMClient`, `MetadataDB`, `HybridSearchService`) feed the plan; the only mutating capability is the new `IFileOps` port, confined to the target folder and always behind the approval gate. |
+
+**Two real bugs found and fixed as part of this verification (not present in
+any doc, found by trying to import the merged code):**
+1. `organization_graph.py` used `langgraph.graph.StateGraph`/`END` with no
+   `langgraph` dependency declared anywhere in `pyproject.toml` — the module
+   was unimportable on a clean install. Fixed: added an `agentic` extra
+   (`pip install -e ".[agentic]"`).
+2. Same file had a stray top-level `from IPython.display import Image,
+   display` — unused (not referenced anywhere in the file) and an
+   undeclared dependency on top of that. Removed; not needed for anything.
+
+**Merge conflicts (5 files, all content-level, none semantic surprises) —
+resolved by keeping this branch's cloud/UI-consolidation architecture while
+taking origin/main's real behavioral fixes:**
+- `omnifile/apps/api/routes/search.py` — kept origin/main's fix (search's
+  `top_k` now falls back to the live, Settings-editable
+  `RetrievalConfig.default_top_k` instead of a hardcoded value disconnected
+  from Settings), combined with this branch's `api_shared.wire.SearchResultOut`
+  import (removes a duplicate local Pydantic model).
+- `omnifile/apps/api/routes/settings.py` (add/add — both branches ported it
+  from `feature/omnifile-v1-ui` independently) — kept this branch's docstring;
+  origin/main's copy carried an unused `HTTPException` import and 3 unused
+  `_GROQ_BASE_URL`/`_OLLAMA_DEFAULT_*` constants (dead code, dropped).
+- `omnifile/apps/ui/src/lib/api/real-settings.ts` (add/add) — kept this
+  branch's `getApiBaseUrl()` (backend-mode-aware) over origin/main's
+  hardcoded `VITE_API_BASE_URL` fallback; strict superset.
+- `omnifile/apps/ui/src/features/settings/routes/SettingsPage.tsx` — kept
+  this branch's Cloud/Connections section and `!cloudModeEnabled` gating on
+  AI/Advanced; origin/main had no cloud concept to reconcile against, so its
+  side of every conflicting hunk was the pre-Cloud-gating version of the same
+  code, not a real behavioral addition.
+- `README.md` — kept both: origin/main's rewritten desktop quick-start plus
+  this branch's cloud/architecture-docs pointers, and added the missing
+  `docs/image_indexing.md` link.
+
+**Verified locally (desktop + shared core + UI only, per instruction — cloud
+not touched this milestone):**
+- `pip install -e ".[dev,cloud,agentic]"` succeeds from a clean merge state.
+- `python -c "import omnifile.apps.api.main; import omnifile.apps.api_cloud.main"`
+  — both apps still import cleanly.
+- Desktop/cloud import isolation reconfirmed via AST inspection (no real
+  `import` of `apps.api_cloud` from `apps/api`, or `apps.api` from
+  `apps/api_cloud` — one comment mentions `api_cloud` by name, not an import).
+- `pytest tests` (`tests/unit/test_storage_worker_chunks.py` excluded — see
+  below): **182 passed, 22 skipped, 10 failed, 31 errors.** Every failure/error
+  traces to the same cause: this worktree's `.env` has
+  `METADATA_DATABASE_URL=postgresql://USER:PASSWORD@...` (the literal
+  placeholder from `.env.example`, never filled in here — the documented
+  worktree-vs-main-checkout `.env` split), so DB-backed tests attempt a real
+  connection and get `password authentication failed` instead of
+  self-skipping. Zero failures are attributable to the merge itself.
+- `pnpm tsc --noEmit` and `pnpm build` (apps/ui) both pass clean, no new
+  errors from the merge.
+- `e2e/` (Streamlit) received real changes (image-analysis demo view,
+  organize view, eval panel) — all from `origin/main`'s own history via the
+  merge, auto-applied with zero conflicts. No manual edits were made to
+  `e2e/` this milestone, consistent with "keep Streamlit untouched" applying
+  to this consolidation's own work, not to upstream history landing via merge.
+
+**Known issue carried forward, not fixed this milestone:**
+`tests/unit/test_storage_worker_chunks.py` does `from
+tests.unit.test_retrieval import InMemoryChunkStore`, but `tests/` and
+`tests/unit/` have had no `__init__.py` since a pre-fork ancestor commit
+(`fcd5276`, both branches), so `tests.unit` isn't an importable package under
+pytest's default rootdir insertion. Confirmed present on `origin/main` too —
+not introduced by this merge, not in scope here.
+
 ### Known issues
 
 - **Running all four `tests/unit/test_cloud_*.py` files together in one

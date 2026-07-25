@@ -1,0 +1,441 @@
+"""The graph node functions.
+
+Each is a higher-order function closed over :class:`AgentDeps`, returning the
+actual LangGraph node ``(state) -> state-update``. Only ``execute_moves`` (via
+IFileOps) mutates anything, and only after ``human_approval``.
+
+Per the design (§7): the ONLY LLM node is ``propose_scheme``. Everything else is
+deterministic. propose_scheme degrades to a group-by-kind fallback when no LLM
+is configured or its output is unusable, so the pipeline never breaks.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable
+
+from langgraph.types import interrupt
+
+from omnifile.modules.agentic.domain.entities import (
+    FileProfile,
+    Move,
+    SchemeFolder,
+)
+from omnifile.modules.agentic.domain.state import OrganizationState
+
+if TYPE_CHECKING:
+    from omnifile.modules.agentic.application.deps import AgentDeps
+
+logger = logging.getLogger(__name__)
+
+Node = Callable[[OrganizationState], dict]
+
+_INVALID_FOLDER = re.compile(r'[<>:"/\\|?*]')
+
+
+def _norm(path) -> str:
+    """Normalised absolute path key for matching scanned files to metadata."""
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _sanitize_folder(name: str) -> str:
+    """Make an LLM-proposed folder name a safe single path segment."""
+    cleaned = _INVALID_FOLDER.sub("_", (name or "").strip()).strip(". ")
+    return cleaned or "Uncategorized"
+
+
+# ── scan_folder ─────────────────────────────────────────────────────────────
+
+
+def scan_folder(deps: "AgentDeps") -> Node:
+    """List the files in the target folder (filesystem only; no indexing)."""
+
+    def _node(state: OrganizationState) -> dict:
+        folder = Path(state["folder_path"])
+        recursive = state.get("recursive", deps.config.recursive)
+        if not folder.exists() or not folder.is_dir():
+            return {"discovered_files": [], "errors": [f"Folder not found: {folder}"]}
+
+        walker = folder.rglob("*") if recursive else folder.iterdir()
+        files = [str(p) for p in walker if p.is_file()][: deps.config.max_files]
+        logger.info("scan_folder: %d file(s) under %s", len(files), folder)
+        return {"discovered_files": files}
+
+    return _node
+
+
+# ── profile_files (deterministic: reads existing metadata, no LLM) ──────────
+
+
+def profile_files(deps: "AgentDeps") -> Node:
+    """Build a FileProfile per file, reusing already-indexed metadata."""
+
+    def _node(state: OrganizationState) -> dict:
+        folder = state["folder_path"]
+        by_path = _index_metadata(deps, folder)
+
+        profiles: list[FileProfile] = []
+        warnings: list[str] = []
+        for raw in state.get("discovered_files", []):
+            path = Path(raw)
+            record = by_path.get(_norm(path))
+            ext = path.suffix.lower()
+            if record is not None:
+                profiles.append(FileProfile(
+                    path=path, name=path.name, extension=ext,
+                    size_bytes=record.basic.size_bytes or _size(path),
+                    indexed=True, job_id=record.job_id,
+                    title=record.inferred.title, summary=record.inferred.summary,
+                    language=record.inferred.language,
+                    author=record.inferred.author, page_count=record.inferred.page_count,
+                    source_kind=_source_kind(deps, ext),
+                ))
+            else:
+                profiles.append(FileProfile(
+                    path=path, name=path.name, extension=ext,
+                    size_bytes=_size(path), indexed=False,
+                    source_kind=_source_kind(deps, ext),
+                ))
+
+        unindexed = sum(1 for p in profiles if not p.indexed)
+        if unindexed:
+            warnings.append(
+                f"{unindexed} file(s) are not indexed; grouped by name/type only."
+            )
+        return {"file_profiles": profiles, "warnings": warnings}
+
+    return _node
+
+
+def _index_metadata(deps: "AgentDeps", folder: str) -> dict:
+    """Map normalised path -> MetadataRecord for every indexed file under folder."""
+    if deps.metadata_db is None:
+        return {}
+    try:
+        job_ids = deps.metadata_db.list_job_ids_by_path_prefix(str(folder))
+    except Exception:  # noqa: BLE001 - profiling degrades to filesystem-only
+        logger.warning("Metadata lookup failed; profiling from filesystem only.", exc_info=True)
+        return {}
+    out = {}
+    for job_id in job_ids:
+        record = deps.metadata_db.get_by_job_id(job_id)
+        if record is not None and record.basic.path is not None:
+            out[_norm(record.basic.path)] = record
+    return out
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _source_kind(deps: "AgentDeps", ext: str) -> str:
+    return "image" if ext in deps.config.image_extensions else "text"
+
+
+# ── propose_scheme (the ONE LLM node) ───────────────────────────────────────
+
+
+def propose_scheme(deps: "AgentDeps") -> Node:
+    """Ask the LLM for a taxonomy; fall back to group-by-kind if unavailable."""
+
+    def _node(state: OrganizationState) -> dict:
+        profiles: list[FileProfile] = state.get("file_profiles", [])
+        if not profiles:
+            return {"scheme": []}
+
+        feedback = (state.get("approval") or {}).get("feedback")
+        scheme = _llm_scheme(deps, state, profiles, feedback) if deps.llm_client else None
+        if not scheme:
+            scheme = _fallback_scheme(profiles)
+        return {"scheme": scheme}
+
+    return _node
+
+
+def _llm_scheme(deps, state, profiles, feedback) -> list[SchemeFolder] | None:
+    from omnifile.modules.shared.schemas import Message, Role, TextContent
+
+    listing = [_listing_entry(p) for p in profiles]
+    goal = state.get("goal") or "Organize these files into clear topic/type folders."
+    user = json.dumps({"goal": goal, "feedback": feedback, "files": listing}, ensure_ascii=False)
+    messages = [
+        Message(role=Role.SYSTEM, content=[TextContent(text=_SYSTEM_PROMPT)]),
+        Message(role=Role.USER, content=[TextContent(text=user)]),
+    ]
+    try:
+        raw = (deps.llm_client.generate(messages).text or "").strip()
+        return _parse_scheme(raw, profiles)
+    except Exception:  # noqa: BLE001 - LLM/parse failure -> deterministic fallback
+        logger.warning("propose_scheme LLM step failed; using fallback.", exc_info=True)
+        return None
+
+
+def _listing_entry(p: FileProfile) -> dict:
+    """One file's entry for the LLM prompt: always the basics, plus whatever
+    stored metadata (title/summary/language/author/page count) is available.
+    Fields with nothing to say are simply omitted, so an unindexed file still
+    gets a usable (if thinner) entry instead of a wall of nulls.
+
+    Key order roughly follows the signal-strength ranking the prompt asks the
+    model to weight by (summary, title, filename, author, ... extension last).
+    """
+    entry: dict = {"path": str(p.path)}
+    if p.summary:
+        entry["summary"] = p.summary[:300]
+    if p.title:
+        entry["title"] = p.title
+    entry["filename"] = p.name
+    extra = {k: v for k, v in {"author": p.author, "language": p.language,
+                                "page_count": p.page_count}.items() if v}
+    if extra:
+        entry["metadata"] = extra
+    entry["ext"] = p.extension
+    entry["kind"] = p.source_kind
+    return entry
+
+
+_SYSTEM_PROMPT = (
+    "You are an expert digital librarian organising a user's files by MEANING, "
+    "not by file type. You receive a JSON list of files; each entry has a path "
+    "and filename, and — when available from a prior indexing step — a summary, "
+    "title, and other metadata (author, language, page count). Weigh the signals "
+    "in this order, strongest first: (1) summary, (2) title, (3) filename, "
+    "(4) author, (5) extension — the summary should dominate your decision "
+    "whenever it is present, since it best captures what the file is actually "
+    "about. Extension is a last-resort fallback, never a first choice.\n\n"
+    "For each file, briefly reason to yourself about its semantic topic, its "
+    "purpose (e.g. invoice, paper, photo, contract, textbook), and which other "
+    "files in the list it belongs with — even if their filenames look nothing "
+    "alike — then decide its folder. Do not show this reasoning in your output; "
+    "only the final JSON.\n\n"
+    "Folder naming rules:\n"
+    "- Name folders after the topic/subject/theme, e.g. 'Finance', 'Research', "
+    "'University', 'Personal', 'Medical', 'Legal', 'Books', 'Work', 'Photos'. "
+    "Reuse a name like this whenever it fits instead of inventing a new one.\n"
+    "- Prefer the MOST SPECIFIC subfield the summary/title actually names over "
+    "a broad parent category — e.g. a file specifically about recommender "
+    "systems belongs in 'Recommender Systems', a file specifically about large "
+    "language models belongs in 'Large Language Models', not the broader "
+    "'Artificial Intelligence'. Recognize common subfields like 'Computer "
+    "Vision', 'Natural Language Processing', 'Large Language Models', "
+    "'Recommender Systems', 'Machine Learning', 'Deep Learning', and "
+    "'Reinforcement Learning' as distinct siblings — do not merge them into "
+    "each other or into one umbrella folder. Only use a broad umbrella folder "
+    "(e.g. 'Artificial Intelligence') for files whose content is general or "
+    "introductory and doesn't focus on one specific subfield.\n"
+    "- Never use generic, meaningless folder names such as 'PDF', 'PDFs', "
+    "'Documents', 'Files', 'Misc', or 'Folder1' when any semantic signal "
+    "(summary or title) is available for the files in question.\n"
+    "- Normalize near-duplicate NAMES for the SAME topic into ONE canonical "
+    "folder — e.g. 'Recommender System', 'Recommender Systems', and "
+    "'Recommendation Systems' should all become one 'Recommender Systems' "
+    "folder; 'LLM', 'LLMs', and 'Large Language Model' should all become one "
+    "'Large Language Models' folder; 'Invoices', 'Bills', and 'Receipts' "
+    "should become one 'Finance' folder; 'Vacation', 'Family', and 'Personal "
+    "Photos' should become one 'Personal' folder; 'Research Papers' and "
+    "'Papers' should become one 'Research' folder. This only merges "
+    "different NAMES for the same topic — it does not merge distinct "
+    "subfields together (see the specificity rule above). Never create two "
+    "folders whose meaning is essentially the same.\n"
+    "- Keep names short and human-friendly (1-4 words), Title Case.\n\n"
+    "Confidence: only use a semantic topic name when the summary/title actually "
+    "support it. If a file has no summary or title, or they are too vague to "
+    "indicate a topic, do not guess — group it by its file type/extension "
+    "instead (e.g. 'Images', 'PDF Files'). Never invent a narrow, speculative "
+    "category from weak evidence.\n\n"
+    "Return ONLY a JSON object: "
+    '{"folders": [{"name": "<folder>", "rationale": "<why>", "files": ["<path>", ...]}]}. '
+    "Assign every file to exactly one folder. rationale should briefly name the "
+    "shared topic/purpose the files have in common. No prose, no markdown "
+    "outside the JSON — just the JSON object."
+)
+
+
+def _parse_scheme(raw: str, profiles) -> list[SchemeFolder] | None:
+    """Parse the LLM's JSON (tolerating ``` fences) into SchemeFolders."""
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        text = text[text.find("{"):]
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+
+    known = {str(p.path) for p in profiles}
+    folders: list[SchemeFolder] = []
+    for entry in data.get("folders", []):
+        paths = [Path(f) for f in entry.get("files", []) if f in known]
+        if paths:
+            folders.append(SchemeFolder(
+                name=_sanitize_folder(entry.get("name", "")),
+                rationale=str(entry.get("rationale", "")),
+                file_paths=paths,
+            ))
+    return folders or None
+
+
+def _fallback_scheme(profiles) -> list[SchemeFolder]:
+    """Deterministic backup: group by source kind then extension."""
+    buckets: dict[str, list[Path]] = {}
+    for p in profiles:
+        label = "Images" if p.source_kind == "image" else (
+            p.extension.lstrip(".").upper() + " files" if p.extension else "Other"
+        )
+        buckets.setdefault(label, []).append(p.path)
+    return [
+        SchemeFolder(name=_sanitize_folder(name), rationale="Grouped by file type.",
+                     file_paths=paths)
+        for name, paths in sorted(buckets.items())
+    ]
+
+
+# ── plan_moves (deterministic) ──────────────────────────────────────────────
+
+
+def plan_moves(deps: "AgentDeps") -> Node:
+    """Turn the scheme into concrete, scope-confined, collision-free moves."""
+
+    def _node(state: OrganizationState) -> dict:
+        folder = Path(state["folder_path"]).resolve()
+        # path -> job_id, so each move can carry the id metadata.path updates key on.
+        job_by_path = {
+            _norm(p.path): p.job_id for p in state.get("file_profiles", []) if p.job_id
+        }
+        moves: list[Move] = []
+        warnings: list[str] = list(state.get("warnings", []))
+        planned_dsts: set[str] = set()
+
+        for sf in state.get("scheme", []):
+            target_dir = folder / sf.name
+            for src in sf.file_paths:
+                src = Path(src)
+                dst = target_dir / src.name
+                # Scope confinement: destination MUST stay inside the folder.
+                if not _within(folder, dst):
+                    warnings.append(f"Skipped out-of-scope target for {src.name}.")
+                    continue
+                if _norm(src) == _norm(dst):
+                    continue  # already in place
+                dst = _dedupe(deps, dst, planned_dsts)
+                planned_dsts.add(_norm(dst))
+                moves.append(Move(src=src, dst=dst, reason=sf.rationale or f"-> {sf.name}",
+                                  job_id=job_by_path.get(_norm(src))))
+
+        # Writability pre-check: warn BEFORE approval so a read-only folder is
+        # caught here, not as a failure on every move after the user approves.
+        if moves and not deps.file_ops.is_writable(folder):
+            warnings.insert(0, (
+                f"'{folder}' is read-only — approving will fail every move. "
+                "Grant your user Modify permission on the folder, or organize a "
+                "folder you own."
+            ))
+
+        logger.info("plan_moves: %d move(s) planned", len(moves))
+        return {"moves": moves, "warnings": warnings}
+
+    return _node
+
+
+def _within(folder: Path, dst: Path) -> bool:
+    try:
+        dst.resolve().relative_to(folder)
+        return True
+    except ValueError:
+        return False
+
+
+def _dedupe(deps, dst: Path, planned: set[str]) -> Path:
+    """Resolve against both on-disk and already-planned destinations."""
+    dst = deps.file_ops.unique_destination(dst)
+    while _norm(dst) in planned:
+        dst = dst.parent / f"{dst.stem} (dup){dst.suffix}"
+        dst = deps.file_ops.unique_destination(dst)
+    return dst
+
+
+# ── human_approval (the interrupt gate) ─────────────────────────────────────
+
+
+def human_approval(deps: "AgentDeps") -> Node:
+    """Pause the graph and surface the plan; resume carries the human's decision."""
+
+    def _node(state: OrganizationState) -> dict:
+        payload = {
+            "moves": [{"src": str(m.src), "dst": str(m.dst), "reason": m.reason}
+                      for m in state.get("moves", [])],
+            "warnings": state.get("warnings", []),
+        }
+        decision = interrupt(payload)  # returns whatever execute() resumes with
+        return {"approval": decision if isinstance(decision, dict) else {"status": "rejected"}}
+
+    return _node
+
+
+# ── execute_moves (mutating; best-effort; journaled) ────────────────────────
+
+
+def execute_moves(deps: "AgentDeps") -> Node:
+    """Apply approved moves, journaling each BEFORE it happens (for undo)."""
+
+    def _node(state: OrganizationState) -> dict:
+        journal: list[Move] = []
+        log: list[str] = []
+        for move in state.get("moves", []):
+            try:
+                deps.file_ops.ensure_dir(move.dst.parent)
+                deps.file_ops.move(move.src, move.dst)
+                move.status = "done"
+                # Journal the REVERSE move so undo just replays it.
+                journal.append(Move(src=move.dst, dst=move.src, reason="undo",
+                                    job_id=move.job_id))
+                _sync_metadata_path(deps, move)
+                log.append(f"moved {move.src.name} -> {move.dst}")
+            except Exception as exc:  # noqa: BLE001 - one failure never aborts the run
+                move.status = "failed"
+                move.error = f"{type(exc).__name__}: {exc}"
+                log.append(f"FAILED {move.src.name}: {move.error}")
+                logger.warning("Move failed: %s -> %s (%s)", move.src, move.dst, exc)
+        # Return the mutated moves so the checkpointed state carries their final
+        # status (LangGraph persists only what a node returns, not in-place edits).
+        return {"moves": state.get("moves", []), "undo_journal": journal,
+                "execution_log": log}
+
+    return _node
+
+
+def _sync_metadata_path(deps: "AgentDeps", move: Move) -> None:
+    """Phase 7: keep metadata.path correct after a move. Best-effort."""
+    if deps.metadata_db is None or not move.job_id:
+        return
+    try:
+        deps.metadata_db.update_path(move.job_id, str(move.dst))
+    except Exception:  # noqa: BLE001 - path sync must never fail a completed move
+        logger.warning("metadata.path update failed for %s", move.job_id, exc_info=True)
+
+
+# ── summarize ───────────────────────────────────────────────────────────────
+
+
+def summarize(deps: "AgentDeps") -> Node:
+    """Human-readable wrap-up of the run."""
+
+    def _node(state: OrganizationState) -> dict:
+        moves = state.get("moves", [])
+        done = sum(1 for m in moves if m.status == "done")
+        failed = sum(1 for m in moves if m.status == "failed")
+        approval = (state.get("approval") or {}).get("status", "n/a")
+        text = (f"Organization {approval}: {done} moved, {failed} failed, "
+                f"{len(state.get('warnings', []))} warning(s).")
+        return {"execution_log": [*state.get("execution_log", []), text]}
+
+    return _node

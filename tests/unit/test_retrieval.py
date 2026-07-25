@@ -19,6 +19,9 @@ from omnifile.modules.retrieval.application.dense_retriever import DenseRetrieve
 from omnifile.modules.retrieval.application.search_services import HybridSearchService
 from omnifile.modules.retrieval.application.sparse_retriever import BM25Retriever, tokenize
 from omnifile.modules.retrieval.contracts.search_interface import IRetriever
+from omnifile.modules.retrieval.infrastructure.cross_encoder_reranker import (
+    CrossEncoderReranker,
+)
 from omnifile.modules.shared.schemas import (
     ChunkRecord,
     EmbeddingResult,
@@ -73,7 +76,10 @@ class KeywordEmbedder(EmbeddingService):
     other test module's embeddings.
     """
 
-    VOCAB = ["retrieval", "search", "invoice", "cat", "dog", "postgres", "faiss", "index"]
+    # Stemmed forms (see tokenize()): "retrieval"->"retriev", "invoice"->"invoic",
+    # "postgres"->"postgr". Matched against tokenize() output below, so these
+    # must already be post-stem or they'd never match.
+    VOCAB = ["retriev", "search", "invoic", "cat", "dog", "postgr", "faiss", "index"]
 
     def embed(self, chunks: list[dict], job_id: str) -> list[EmbeddingResult]:
         results = []
@@ -163,7 +169,27 @@ def test_bm25_refresh_picks_up_new_chunks(chunk_store):
 
 
 def test_tokenizer_is_case_insensitive():
-    assert tokenize("Retrieval ENGINE") == ["retrieval", "engine"]
+    assert tokenize("Retrieval ENGINE") == ["retriev", "engin"]
+
+
+def test_tokenizer_stems_morphological_variants_to_the_same_term():
+    assert tokenize("running") == tokenize("runs") == ["run"]
+
+
+def test_tokenizer_drops_stopwords():
+    assert tokenize("the a of in") == []
+
+
+def test_bm25_stemming_matches_query_variant_to_indexed_variant(chunk_store):
+    # "search" query should still find a chunk that only contains "searches"/
+    # "searching" once both are stemmed to the same BM25 term.
+    chunk_store.save_many(
+        [ChunkRecord(vector_id=98, job_id="job-d", chunk_index=0,
+                     text="The system supports searching large document sets.")]
+    )
+    retriever = BM25Retriever(chunk_store)
+    hits = retriever.retrieve("search", top_k=5)
+    assert 98 in [h.vector_id for h in hits]
 
 
 # ── Dense + vector_id resolution ──────────────────────────────────────────
@@ -295,3 +321,28 @@ def test_refresh_rebuilds_sparse_and_is_safe_for_dense(service, chunk_store):
 
     results = service.search(Query(text="kubernetes", top_k=3, strategy="sparse"))
     assert results[0].vector_id == 99
+
+
+# ── Reranker integration (real model, no mocks) ───────────────────────────
+
+
+def test_hybrid_search_applies_reranker_when_configured(vector_store, chunk_store):
+    """A rare, out-of-vocabulary-for-the-embedder token (like the sparse/hybrid
+    tests above) is exactly where a text-aware reranker should also win: the
+    cross-encoder reads the real chunk text, not the KeywordEmbedder's bag-of-
+    words vector, so it should still surface the invoice chunk correctly."""
+    reranking_service = HybridSearchService(
+        dense=DenseRetriever(KeywordEmbedder(), vector_store),
+        sparse=BM25Retriever(chunk_store),
+        chunk_store=chunk_store,
+        config=RetrievalConfig(use_reranker=True, rerank_candidates=10),
+        reranker=CrossEncoderReranker(),
+    )
+
+    results = reranking_service.search(Query(text="INV-2024-00917", top_k=3))
+
+    assert results[0].vector_id == 3
+    assert "rerank" in results[0].sources
+    # Reranking replaces `score`; the pre-rerank (fusion) score is preserved
+    # separately so the two can be compared/debugged.
+    assert results[0].retrieval_score is not None

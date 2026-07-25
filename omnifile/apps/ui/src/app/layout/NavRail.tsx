@@ -1,7 +1,8 @@
 import { NavLink } from "react-router-dom";
 import { PanelLeftIcon } from "lucide-react";
 
-import { AskIcon, BrandMarkIcon, LibraryIcon, SearchIcon, SettingsIcon } from "@/app/nav-icons";
+import { AskIcon, LibraryIcon, SearchIcon, SettingsIcon } from "@/app/nav-icons";
+import omnifileLogo from "@/assets/branding/omnifile-logo-horizontal.png";
 import { IconButton } from "@/components/shared/icon-button";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -33,14 +34,8 @@ export function NavRail() {
       )}
     >
       <div className="flex items-center justify-between px-1">
-        <div
-          className={cn(
-            "flex items-center gap-2 overflow-hidden text-sm font-semibold tracking-tight text-foreground",
-            collapsed && "w-0 opacity-0"
-          )}
-        >
-          <BrandMarkIcon className="size-4 shrink-0 text-primary" aria-hidden="true" />
-          <span className="truncate">OmniFile</span>
+        <div className={cn("flex items-center overflow-hidden", collapsed && "w-0 opacity-0")}>
+          <img src={omnifileLogo} alt="OmniFile" className="h-6 w-auto shrink-0" />
         </div>
         <IconButton
           label={collapsed ? "Expand navigation" : "Collapse navigation"}

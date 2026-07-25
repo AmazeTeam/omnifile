@@ -90,6 +90,9 @@ class FakeMetadataDB(MetadataDB):
         return MetadataRecord(job_id=job_id, basic=basic, inferred=None,
                               created_at=None, updated_at=None)
 
+    def list_job_ids_by_path_prefix(self, prefix: str) -> list[str]:
+        return [job_id for job_id, path in self._paths.items() if path.startswith(prefix)]
+
 
 def _result(vector_id: int, job_id: str, text: str, rank: int,
             page: int | None = None) -> SearchResult:

@@ -96,6 +96,12 @@ new work on that branch either — this branch is the one unified path now;
 treat the sibling branch as a reference to selectively pull from, not a
 parallel track to keep extending.
 
+This policy is specifically about `feature/omnifile-v1-ui` — a UI-only
+branch with no independent review/test history of its own. It does not
+apply to `origin/main`: that's this project's actual mainline, so pulling
+and merging it (as Milestone 7 in `HANDOFF.md` did) is normal, expected
+integration, not the kind of blind merge this section warns against.
+
 ## Where to look next
 
 - `UI_ARCHITECTURE.md` — the frontend in detail

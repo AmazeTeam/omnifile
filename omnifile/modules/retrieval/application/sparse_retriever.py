@@ -9,6 +9,7 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from nltk.stem import PorterStemmer
 from rank_bm25 import BM25Okapi
 
 from omnifile.modules.retrieval.contracts.search_interface import IRetriever
@@ -20,11 +21,31 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _TOKEN = re.compile(r"\w+")
+_STEMMER = PorterStemmer()
+
+# Hardcoded rather than nltk.corpus.stopwords: that corpus needs an
+# nltk.download() at runtime (a network call), which we don't want as an
+# indexing-time dependency. Covers common English function words that add
+# noise to BM25 without carrying retrieval signal.
+_STOPWORDS = frozenset({
+    "a", "an", "the", "and", "or", "but", "if", "so", "of", "in", "on", "at",
+    "to", "for", "with", "by", "from", "as", "is", "are", "was", "were", "be",
+    "been", "being", "this", "that", "these", "those", "it", "its", "into",
+    "than", "then", "there", "here", "not", "no", "do", "does", "did", "can",
+    "could", "will", "would", "should", "may", "might", "have", "has", "had",
+    "i", "you", "he", "she", "we", "they", "them", "his", "her", "their",
+})
 
 
 def tokenize(text: str) -> list[str]:
-    """Shared tokenizer. Index and query MUST use this same function."""
-    return _TOKEN.findall(text.lower())
+    """Shared tokenizer. Index and query MUST use this same function.
+
+    Lowercases, splits on word boundaries, drops stopwords, then stems what's
+    left (Porter) so morphological variants ("running"/"runs"/"run") collapse
+    to the same BM25 term instead of scoring as unrelated tokens.
+    """
+    words = _TOKEN.findall(text.lower())
+    return [_STEMMER.stem(w) for w in words if w not in _STOPWORDS]
 
 
 class BM25Retriever(IRetriever):

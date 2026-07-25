@@ -20,6 +20,7 @@ from omnifile.modules.shared.schemas import (
 if TYPE_CHECKING:
     from omnifile.config.retrieval import RetrievalConfig
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
+    from omnifile.modules.retrieval.contracts.reranker import IReranker
 
 logger = logging.getLogger(__name__)
 
@@ -33,11 +34,13 @@ class HybridSearchService(ISearchService):
         sparse: IRetriever,
         chunk_store: "ChunkStore",
         config: "RetrievalConfig",
+        reranker: "IReranker | None" = None,
     ) -> None:
         self._dense = dense
         self._sparse = sparse
         self._chunk_store = chunk_store
         self._config = config
+        self._reranker = reranker
 
     def refresh(self) -> None:
         """Rebuild retriever caches. Call after an ingestion run.
@@ -51,8 +54,18 @@ class HybridSearchService(ISearchService):
     def search(self, query: Query) -> list[SearchResult]:
         top_k = min(query.top_k, self._config.max_top_k)
         candidate_k = top_k * self._config.candidate_multiplier
+        if self._reranker is not None:
+            # The reranker's whole job is picking the best top_k out of a
+            # wider pool than top_k alone would see -- make sure fusion
+            # actually has that many candidates to hand it.
+            candidate_k = max(candidate_k, self._config.rerank_candidates)
 
         fused = self._retrieve_and_fuse(query, candidate_k)
+
+        if self._reranker is not None:
+            resolved = self._resolve(fused[: self._config.rerank_candidates])
+            return self._reranker.rerank(query.text, resolved, top_k)
+
         return self._resolve(fused[:top_k])
 
     def _retrieve_and_fuse(self, query: Query, candidate_k: int) -> list[RetrievalCandidate]:
@@ -116,6 +129,8 @@ class HybridSearchService(ISearchService):
                     end_offset=chunk.end_offset,
                     page_number=chunk.page_number,
                     section_title=chunk.section_title,
+                    source_kind=chunk.source_kind,
+                    image_index=chunk.image_index,
                 )
             )
         return results
