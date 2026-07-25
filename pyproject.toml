@@ -79,6 +79,7 @@ cloud = [
     "authlib",
     "itsdangerous",  # required by starlette.middleware.sessions.SessionMiddleware
     "httpx",
+    "cryptography",  # Fernet encryption for stored Drive refresh tokens (drive_store.py)
 ]
 
 [tool.setuptools.packages.find]

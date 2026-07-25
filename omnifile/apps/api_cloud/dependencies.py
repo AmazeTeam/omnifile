@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from fastapi import Depends, HTTPException, Request
 
 if TYPE_CHECKING:
+    from omnifile.apps.api_cloud.drive_store import DriveStore
     from omnifile.apps.api_cloud.store import CloudUser, CloudUserStore
     from omnifile.apps.api_cloud.tenant_services import TenantServiceRegistry, TenantServices
     from omnifile.config.cloud import CloudConfig
@@ -41,3 +42,7 @@ def get_tenant_services(
     session (get_current_user) -- never from a client-supplied id."""
     registry: "TenantServiceRegistry" = request.app.state.tenant_registry
     return registry.get(user.id)
+
+
+def get_drive_store(request: Request) -> "DriveStore":
+    return request.app.state.drive_store

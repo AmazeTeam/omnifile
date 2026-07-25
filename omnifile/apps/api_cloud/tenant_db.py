@@ -39,6 +39,33 @@ def _swap_db(url: str, dbname: str) -> str:
     return urlunsplit(urlsplit(url)._replace(path=f"/{dbname}"))
 
 
+# Every table an indexing run writes to, permanent and transient alike
+# (modules/shared/postgres_init.py + buffers_init.py). Truncated together,
+# not dropped -- schema stays exactly as each store's own _ensure_schema()
+# already created it, only the rows are cleared.
+_TENANT_INDEX_TABLES = (
+    "jobs",
+    "metadata_buffer",
+    "chunks_buffer",
+    "vector_buffer",
+    "metadata",
+    "chunks",
+    "vectors",
+)
+
+
+def clear_tenant_index(database_url: str) -> None:
+    """Empty every indexing table in a tenant's database -- called only when
+    a new indexing run actually starts (routes/index.py), never on folder
+    selection alone. By the time this runs, TenantServices has already been
+    built for this user at least once, so every table here is guaranteed to
+    already exist (each store's own _ensure_schema() created it)."""
+    tables = ", ".join(_TENANT_INDEX_TABLES)
+    with psycopg.connect(database_url) as conn:
+        conn.execute(f"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE")
+        conn.commit()
+
+
 def ensure_tenant_database(base_url: str, user_id: str) -> str:
     """Return ``user_id``'s tenant database URL, creating the database (on
     the same PostgreSQL server as ``base_url``) if it doesn't exist yet.

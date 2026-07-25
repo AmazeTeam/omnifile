@@ -28,6 +28,7 @@ from omnifile.config.worker import WorkerConfig
 
 if TYPE_CHECKING:
     from omnifile.modules.generation.application.answer_service import AnswerService
+    from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.retrieval.contracts.search_interface import ISearchService
     from omnifile.modules.text_indexing.contracts.engine import ITextIndexingEngine
 
@@ -41,6 +42,7 @@ class TenantServices:
     indexing_engine: "ITextIndexingEngine"
     search_service: "ISearchService"
     answer_service: "AnswerService"
+    metadata_db: "MetadataDB"
 
 
 class TenantServiceRegistry:
@@ -70,6 +72,9 @@ class TenantServiceRegistry:
 
     def _build(self, user_id: str) -> TenantServices:
         from omnifile.modules.generation.application.factory import build_answer_service
+        from omnifile.modules.metadata_storage.infrastructure.postgres import (
+            PostgresMetadataDB,
+        )
         from omnifile.modules.retrieval.application.factory import build_search_service
         from omnifile.modules.text_indexing.application.factory import (
             build_text_indexing_engine,
@@ -78,16 +83,24 @@ class TenantServiceRegistry:
         tenant_db_url = ensure_tenant_database(self._cloud_database_url, user_id)
         worker_config = WorkerConfig(metadata_database_url=tenant_db_url)
 
+        # Built once, passed into both factories below -- same pattern
+        # apps/api/main.py's lifespan uses, one metadata connection object
+        # shared rather than each factory building its own.
+        metadata_db = PostgresMetadataDB(tenant_db_url)
+
         search_service = build_search_service(worker_config)
-        indexing_engine = build_text_indexing_engine(worker_config)
+        indexing_engine = build_text_indexing_engine(worker_config, metadata_db=metadata_db)
         # Reuses the search_service just built rather than letting
         # build_answer_service construct its own -- one embedding model load,
         # not two, matching apps/api/main.py's existing lifespan pattern.
-        answer_service = build_answer_service(worker_config, search_service=search_service)
+        answer_service = build_answer_service(
+            worker_config, search_service=search_service, metadata_db=metadata_db
+        )
 
         return TenantServices(
             worker_config=worker_config,
             indexing_engine=indexing_engine,
             search_service=search_service,
             answer_service=answer_service,
+            metadata_db=metadata_db,
         )

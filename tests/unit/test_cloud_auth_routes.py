@@ -33,11 +33,16 @@ def _fake_userinfo() -> dict:
 
 @pytest.fixture
 def client() -> TestClient:
+    from cryptography.fernet import Fernet
+
     config = CloudConfig(
         cloud_database_url=os.environ["CLOUD_DATABASE_URL"],
         google_client_id="test-client-id",
         google_client_secret="test-client-secret",
         oauth_state_secret="test-oauth-state-secret",
+        # Required since Milestone 3: lifespan always builds a DriveStore now,
+        # which always needs a Fernet key, even for tests that only touch auth.
+        token_encryption_key=Fernet.generate_key().decode(),
     )
     app = create_app(config)
     # https base_url (not http): a Secure cookie (set in auth.py) is only
@@ -76,7 +81,8 @@ def test_callback_sets_session_and_me_returns_user(client: TestClient) -> None:
 
     callback_response = client.get("/auth/google/callback", follow_redirects=False)
     assert callback_response.status_code in (302, 307)
-    assert callback_response.headers["location"] == "/me"
+    # Redirects to the minimal web UI (Milestone 3's web.py), not raw /me JSON.
+    assert callback_response.headers["location"] == "/"
     assert client.cookies.get("omnifile_cloud_session") is not None
 
     me_response = client.get("/me")

@@ -59,3 +59,11 @@ class CloudConfig:
 
     session_cookie_name: str = "omnifile_cloud_session"
     session_ttl_seconds: int = 60 * 60 * 24 * 7  # 7 days
+
+    # Fernet key encrypting each user's Google Drive refresh token at rest
+    # (see drive_store.py) -- a long-lived credential granting ongoing Drive
+    # access, unlike the short-lived session token above. Generate with:
+    #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    token_encryption_key: str | None = field(
+        default_factory=lambda: os.environ.get("CLOUD_TOKEN_ENCRYPTION_KEY")
+    )
