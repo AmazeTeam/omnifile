@@ -51,21 +51,47 @@ Google profile as JSON. `POST /auth/logout` (e.g. via `curl -X POST`) then
 
 **Tests:** `tests/unit/test_cloud_store.py` (DB adapter),
 `tests/unit/test_cloud_auth_routes.py` (route smoke tests, Google OAuth
-exchange mocked — no real network/credentials needed to run them). Both
-skip without `CLOUD_DATABASE_URL` set, same convention as the existing
-`METADATA_DATABASE_URL`-gated tests. The route tests additionally
+exchange mocked), `tests/unit/test_cloud_config_loading.py` (regression test,
+see below). All skip without `CLOUD_DATABASE_URL` set (config-loading test
+excepted — it needs no DB), same convention as the existing
+`METADATA_DATABASE_URL`-gated tests. The route/DB tests additionally
 `importorskip` on `authlib`/`httpx` so a desktop-only install's plain
 `pytest` never breaks on missing the `cloud` extra.
+
+**Live-verified** (real `omnifile_cloud` database, real Google OAuth client,
+real browser consent flow): login → consent → callback → `/me` → logout →
+`/me`-401 all confirmed working end-to-end. `users`/`sessions` schema
+confirmed correct via direct inspection; `google_sub` UNIQUE constraint
+confirmed preventing duplicate users on repeat sign-in. Session cookie's raw
+`Set-Cookie` header confirmed carrying `HttpOnly; Secure; SameSite=lax;
+Max-Age=604800`.
+
+**Three bugs found and fixed during live verification** (all covered by the
+existing or a new automated test):
+1. **`Missing "jwks_uri" in metadata`** — the `openid` scope requires
+   Authlib to validate the ID token's signature against Google's JWKS.
+   Fixed by adding `jwks_uri="https://www.googleapis.com/oauth2/v3/certs"`
+   to the explicit OAuth registration (kept explicit endpoints rather than
+   switching to `server_metadata_url` discovery, to avoid adding a network
+   call to every login and to every test run).
+2. **Session cookie never sent back over local `http://localhost`** — the
+   `Secure` flag was hardcoded `True`. Fixed: derived from the live request
+   instead (`secure=request.url.scheme == "https"`) — correct automatically
+   in both plain-http local dev and https production, no new config knob.
+3. **`invalid_client` — the actual root cause**: `create_app()`'s default
+   `CloudConfig()` reads `os.environ` at construction time, but `.env` was
+   only loaded inside `lifespan` (which fires later, at ASGI startup) — so
+   the module-level `app = create_app()` always built its config against an
+   empty environment, silently sending `client_id=None` to Google on every
+   request. Fixed by moving `load_local_env()` to the top of `create_app()`,
+   before `CloudConfig()` is constructed. Caught via direct instrumentation
+   of the outbound authorization URL, not guessing.
+   Regression test: `test_cloud_config_loading.py`.
 
 **Deviations / known gaps:**
 - Google Cloud Console app registration (OAuth consent screen, client
   ID/secret, authorized redirect URI) is a manual step outside this repo —
   not something to script or automate.
-- Tests were verified for clean collection/skip behavior and for desktop
-  import isolation; they were not run end-to-end against a live database in
-  this environment (no reachable `CLOUD_DATABASE_URL`/Google credentials
-  available). Run them against a real `omnifile_cloud` database before
-  relying on this milestone in anger.
 - `.gitignore`/CI were not touched — no CI job runs cloud tests yet since
   they need real infrastructure; add one when that's available.
 
