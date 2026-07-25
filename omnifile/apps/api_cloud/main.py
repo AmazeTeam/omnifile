@@ -44,8 +44,12 @@ def create_app(config: "CloudConfig | None" = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from omnifile.apps.api_cloud.store import CloudUserStore
+        from omnifile.apps.api_cloud.tenant_services import TenantServiceRegistry
 
         app.state.store = CloudUserStore(config.cloud_database_url)
+        # No DB access here -- tenant databases are provisioned lazily, on
+        # first request for that user (see TenantServiceRegistry.get()).
+        app.state.tenant_registry = TenantServiceRegistry(config.cloud_database_url)
         logger.info("apps/api_cloud ready: users/sessions store wired.")
         yield
 

@@ -95,9 +95,70 @@ existing or a new automated test):
 - `.gitignore`/CI were not touched — no CI job runs cloud tests yet since
   they need real infrastructure; add one when that's available.
 
+## Milestone 2 — Tenant isolation foundation (done)
+
+See `adr/0002-milestone-2-tenant-isolation.md` for the full options
+analysis. Summary: **one PostgreSQL database per user** (ADR 0002, Option
+A), directly modeled on `modules/benchmark/service.py`'s per-dataset
+database pattern.
+
+**What exists now:**
+- `omnifile/apps/api_cloud/tenant_db.py` — `tenant_db_name(user_id)` +
+  `ensure_tenant_database(base_url, user_id)`. Deterministic naming, no
+  stored mapping to keep in sync. Creates the tenant's database on the same
+  PostgreSQL server as `CLOUD_DATABASE_URL` if it doesn't exist yet.
+- `omnifile/apps/api_cloud/tenant_services.py` — `TenantServiceRegistry`.
+  Builds one `TenantServices` (indexing engine, search service, answer
+  service) per user on first use via the **unchanged**
+  `build_text_indexing_engine`/`build_search_service`/`build_answer_service`
+  factories, and caches it for the process lifetime (rebuilding per request
+  would reload the embedding model every time).
+- `dependencies.py`'s new `get_tenant_services` — resolves tenant scope
+  **only** from `get_current_user` (the authenticated session). No route,
+  test, or client can pass a tenant id directly.
+- **Zero changes** anywhere under `modules/` or `config/{worker,retrieval,
+  generation}.py`. Zero changes to desktop.
+- **No production HTTP routes added this milestone on purpose** — there's
+  no Drive integration yet, so a public index/search/ask endpoint would
+  only be usable with an (inappropriate for production) local-folder path.
+  The foundation is exercised directly in tests; routes come with Drive
+  ingestion in the next milestone.
+
+**Live-verified** (real PostgreSQL, real embedding model, real indexing
+pipeline — not fakes): two synthetic tenants, each indexing their own
+locally-written test document with a unique marker string, prove:
+- Separate tenant databases (`test_two_tenants_get_separate_databases`).
+- Search never returns the other tenant's chunk text, even when searching
+  for their exact unique marker (`test_search_results_never_cross_tenants`)
+  — while each tenant's own content is still findable (positive control).
+- Ask's LLM context (inspected via a fake `LLMClient`, no network/API key
+  needed) never contains the other tenant's marker
+  (`test_ask_context_never_crosses_tenants`) — since `AnswerService` is
+  built with the same tenant-scoped `search_service`, Ask's isolation
+  follows from Search's by construction.
+
+**Known cost, not a defect:** each tenant's first use loads the embedding
+model **twice** (once via `build_search_service`, once via
+`build_text_indexing_engine` — they don't share an injected embedder by
+default). This already exists in desktop's `apps/api/main.py` lifespan
+today; Milestone 2 reproduces the same pattern per tenant rather than fixing
+a pre-existing inefficiency out of scope for this milestone. Cost: ~1-2
+minutes per tenant on first use in this environment.
+
+**Known environment issue, not a code defect:** running all four
+`tests/unit/test_cloud_*.py` files together in one `pytest` process trips a
+native access-violation crash in `pyarrow` (pulled in transitively via
+`sentence-transformers` → `sklearn` → `pandas` → `pyarrow`) under Python
+3.14 in this environment. Every file passes correctly when run
+individually or in the groupings used during verification. Not something
+this milestone's code caused or should fix (native package compatibility,
+not application logic) — run cloud tests split across a couple of `pytest`
+invocations until upstream Python 3.14 support for these packages matures.
+
 ## Next milestone
 
-Per-user data isolation in the shared core (additive tenant scoping for
-`metadata`/`chunks`/`vectors`/`jobs` — the current schema has no user
-concept at all) — prerequisite for cloud indexing/search/ask to return only
-a signed-in user's own documents.
+Google Drive ingestion: swap the discovery source from local-folder
+traversal to the Drive API, add the Drive OAuth scope (currently
+deliberately excluded, see ADR 0001), and add the first real cloud HTTP
+routes (index/search/ask) on top of this milestone's tenant-scoped service
+wiring.
