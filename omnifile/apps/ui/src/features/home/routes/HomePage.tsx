@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRightIcon,
   CircleCheckIcon,
@@ -10,10 +11,11 @@ import {
 } from "lucide-react";
 
 import { AskIcon, SearchIcon } from "@/app/nav-icons";
+import { iconMark } from "@/assets/branding";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/shared/empty-state";
+import { QuickActionCard } from "@/features/home/components/QuickActionCard";
 import { StatCard } from "@/features/home/components/StatCard";
 import { useAsk } from "@/features/ask/hooks/use-ask";
 import { useCloudIndex } from "@/features/library/hooks/use-cloud-index";
@@ -22,8 +24,7 @@ import { useSearchSessionStore } from "@/features/search/state/search-store";
 import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { getSettings } from "@/lib/api/real-settings";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
-import { formatRelativeTime } from "@/lib/utils";
-import { useQuery } from "@tanstack/react-query";
+import { cn, formatRelativeTime } from "@/lib/utils";
 
 type LaunchMode = "ask" | "search";
 
@@ -43,6 +44,9 @@ export function HomePage() {
   const backendDown = !health.isLoading && !health.data?.reachable;
 
   const navigate = useNavigate();
+  // Defaults to "ask": Ask is the flagship, citation-backed answer -- the
+  // one thing a plain file browser can't do. The two quick-action cards
+  // below cover the explicit Search entry point without a second toggle.
   const [mode, setMode] = useState<LaunchMode>("ask");
   const [value, setValue] = useState("");
   const { submit: submitAsk } = useAsk();
@@ -62,34 +66,28 @@ export function HomePage() {
   }
 
   return (
-    <div className="mx-auto flex h-full max-w-3xl flex-col gap-8 overflow-y-auto px-6 py-10">
-      <div className="flex flex-col items-center gap-4 text-center">
-        <h1 className="text-2xl font-semibold text-foreground">
-          Search your files, or ask a question
+    <div className="mx-auto flex h-full max-w-3xl flex-col gap-10 overflow-y-auto px-6 py-12">
+      <div className="flex flex-col items-center gap-3 text-center">
+        <img src={iconMark} alt="" className="size-14" aria-hidden="true" />
+        <h1 className="text-3xl font-semibold tracking-tight text-foreground">
+          Your knowledge, <span className="text-primary">one question away</span>
         </h1>
         <p className="max-w-md text-sm text-muted-foreground">
-          Answers come only from what you've indexed, with citations back to the source.
+          Search your documents or ask a question to get accurate answers.
         </p>
 
-        <Tabs value={mode} onValueChange={(v) => setMode(v as LaunchMode)}>
-          <TabsList>
-            <TabsTrigger value="ask">
-              <AskIcon className="size-3.5" aria-hidden="true" />
-              Ask
-            </TabsTrigger>
-            <TabsTrigger value="search">
-              <SearchIcon className="size-3.5" aria-hidden="true" />
-              Search
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
-
-        <InputGroup className="h-[58px] w-full rounded-xl border-border bg-card px-1.5 shadow-sm transition-[box-shadow,border-color] duration-base ease-standard has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:focus-visible]:ring-3 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/20">
-          <InputGroupAddon className="pl-2.5">
+        <InputGroup
+          className={cn(
+            "mt-3 h-[60px] w-full rounded-2xl border-border bg-card px-2 shadow-sm",
+            "transition-[box-shadow,border-color] duration-base ease-standard",
+            "has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:focus-visible]:ring-3 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/20"
+          )}
+        >
+          <InputGroupAddon className="pl-3">
             {mode === "ask" ? (
-              <AskIcon className="size-5" aria-hidden="true" />
+              <AskIcon className="size-5 text-muted-foreground" aria-hidden="true" />
             ) : (
-              <SearchIcon className="size-5" aria-hidden="true" />
+              <SearchIcon className="size-5 text-muted-foreground" aria-hidden="true" />
             )}
           </InputGroupAddon>
           <InputGroupInput
@@ -107,14 +105,40 @@ export function HomePage() {
             // eslint-disable-next-line jsx-a11y/no-autofocus
             autoFocus
             disabled={backendDown}
-            className="text-lg font-semibold placeholder:font-normal placeholder:text-muted-foreground placeholder:italic"
+            className="text-base placeholder:text-muted-foreground"
           />
           <InputGroupAddon align="inline-end" className="pr-2">
-            <Button size="icon-sm" onClick={launch} disabled={backendDown || !value.trim()}>
+            <Button
+              size="icon-sm"
+              className="rounded-lg"
+              onClick={launch}
+              disabled={backendDown || !value.trim()}
+            >
               <ArrowRightIcon aria-hidden="true" />
             </Button>
           </InputGroupAddon>
         </InputGroup>
+
+        <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
+          <QuickActionCard
+            icon={SearchIcon}
+            title="Search"
+            description="Find documents and information instantly."
+            onClick={() => {
+              setMode("search");
+              navigate("/search");
+            }}
+          />
+          <QuickActionCard
+            icon={AskIcon}
+            title="Ask"
+            description="Get answers from your documents."
+            onClick={() => {
+              setMode("ask");
+              navigate("/ask");
+            }}
+          />
+        </div>
       </div>
 
       {cloudModeEnabled ? <CloudStatus /> : <DesktopStatus backendDown={backendDown} />}
@@ -162,12 +186,12 @@ function DesktopStatus({ backendDown }: { backendDown: boolean }) {
     .sort()
     .at(-1);
 
-  const libraryDetail =
+  const libraryStatus =
     indexingCount > 0
       ? `${indexingCount} indexing`
       : failedSourceCount > 0
         ? `${failedSourceCount} failed`
-        : "All up to date";
+        : "All libraries are up to date";
   const libraryTone = indexingCount > 0 ? "neutral" : failedSourceCount > 0 ? "danger" : "success";
 
   return (
@@ -186,7 +210,7 @@ function DesktopStatus({ backendDown }: { backendDown: boolean }) {
           icon={LibraryBigIcon}
           label={sources.length === 1 ? "Library" : "Libraries"}
           value={String(sources.length)}
-          detail={libraryDetail}
+          status={libraryStatus}
           tone={libraryTone}
           to="/library"
         />
@@ -194,26 +218,27 @@ function DesktopStatus({ backendDown }: { backendDown: boolean }) {
           icon={FileTextIcon}
           label="Documents"
           value={String(documentsTotal)}
-          detail={`across ${sources.length} librar${sources.length === 1 ? "y" : "ies"}`}
+          caption={`Across ${sources.length} librar${sources.length === 1 ? "y" : "ies"}`}
           to="/library"
         />
         <StatCard
           icon={ClockIcon}
           label="Last synced"
           value={formatRelativeTime(lastSyncedIso) ?? "—"}
-          detail={lastSyncedIso ? "most recent sync" : "nothing synced yet"}
+          status={lastSyncedIso ? "All libraries are current" : "Nothing synced yet"}
+          tone={lastSyncedIso ? "success" : "neutral"}
           to="/library"
         />
         <StatCard
           icon={CircleCheckIcon}
           label="System status"
-          value={backendDown ? "Offline" : "Online"}
-          detail={
+          value={backendDown ? "Offline" : "All up to date"}
+          status={
             backendDown
               ? "Backend unreachable"
               : settingsQuery.data
                 ? `${settingsQuery.data.provider} · ${settingsQuery.data.model}`
-                : undefined
+                : "Everything is running smoothly"
           }
           tone={backendDown ? "danger" : "success"}
           to="/settings"
@@ -255,13 +280,14 @@ function CloudStatus() {
         icon={FileTextIcon}
         label="Documents"
         value={String(done)}
-        detail={connection.folderName ?? undefined}
+        caption={connection.folderName ?? undefined}
         to="/library"
       />
       <StatCard
         icon={ClockIcon}
         label="Sync status"
         value={isRunning ? "Indexing…" : "Up to date"}
+        status={isRunning ? "Indexing now" : "All up to date"}
         tone={isRunning ? "neutral" : "success"}
         to="/library"
       />
