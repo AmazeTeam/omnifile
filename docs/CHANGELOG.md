@@ -116,6 +116,8 @@ reconfirmed importable and unaffected (`apps/api_cloud.main` loads clean);
 Search/Inspector have zero mode-specific code, so this applies identically
 to both without a separate cloud pass.
 
+Commit: `452dfd4`
+
 ---
 
 ## Home page: restyled to match the approved reference design
