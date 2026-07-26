@@ -1,16 +1,25 @@
 import { useState } from "react";
-import { FolderPlusIcon } from "lucide-react";
+import { FolderPlusIcon, SparklesIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
 import { CloudIndexPanel } from "@/features/library/components/CloudIndexPanel";
 import { LibrarySourceRow } from "@/features/library/components/LibrarySourceRow";
+import { OrganizationTree } from "@/features/library/components/OrganizationTree";
 import { RemoveFolderDialog } from "@/features/library/components/RemoveFolderDialog";
 import { useLibrary } from "@/features/library/hooks/use-library";
 import type { LibrarySource } from "@/lib/api";
 import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
+import {
+  analyzeOrganization,
+  type OrganizeFile,
+  type OrganizeFolder,
+} from "@/lib/api/real-organize";
+import { platform } from "@/lib/platform";
+import { runPlatformAction } from "@/lib/platform-action";
 
 /**
  * Knowledge management, not a second Search: this screen answers "what does
@@ -32,6 +41,33 @@ export function LibraryPage() {
   // Removal blocks on in-flight VLM calls returning, so it can take tens of
   // seconds -- the dialog stays open and busy rather than closing instantly.
   const [removing, setRemoving] = useState(false);
+
+  // Organization view: read-only AI clustering (analyzeOrganization ->
+  // Plan.scheme, moves nothing -- see real-organize.ts). Session-only state,
+  // not persisted like sources: re-analyze after adding/removing folders
+  // rather than showing a stale tree.
+  const [view, setView] = useState<"list" | "organization">("list");
+  const [organizeFolders, setOrganizeFolders] = useState<OrganizeFolder[] | null>(null);
+  const [organizing, setOrganizing] = useState(false);
+
+  async function runAnalysis() {
+    setOrganizing(true);
+    try {
+      // One call per source; a folder name that happens to repeat across
+      // sources just renders as two separate clusters -- no merge logic to
+      // get wrong for a per-source concept like Library's Source.
+      await runPlatformAction(async () => {
+        const results = await Promise.all(sources.map((s) => analyzeOrganization(s.path)));
+        setOrganizeFolders(results.flatMap((r) => r.folders));
+      }, "analyze organization");
+    } finally {
+      setOrganizing(false);
+    }
+  }
+
+  function handleOpenOrganizedFile(file: OrganizeFile) {
+    void runPlatformAction(() => platform.openFile({ path: file.path }), "open the file");
+  }
 
   async function confirmRemoval() {
     if (!pendingRemoval) return;
@@ -79,11 +115,32 @@ export function LibraryPage() {
       </div>
 
       <div className="flex items-center justify-between border-b border-border/60 px-6 py-3">
-        <h1 className="text-sm font-medium text-foreground">Library</h1>
-        <Button size="sm" onClick={() => void addFolder()} disabled={backendDown}>
-          <FolderPlusIcon aria-hidden="true" />
-          Add folder
-        </Button>
+        <div className="flex items-center gap-4">
+          <h1 className="text-sm font-medium text-foreground">Library</h1>
+          <Tabs value={view} onValueChange={(v) => setView(v as "list" | "organization")}>
+            <TabsList>
+              <TabsTrigger value="list">List</TabsTrigger>
+              <TabsTrigger value="organization">Organization</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
+        <div className="flex items-center gap-2">
+          {view === "organization" && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void runAnalysis()}
+              disabled={backendDown || organizing || sources.length === 0}
+            >
+              <SparklesIcon aria-hidden="true" />
+              {organizing ? "Analyzing…" : "Analyze Organization"}
+            </Button>
+          )}
+          <Button size="sm" onClick={() => void addFolder()} disabled={backendDown}>
+            <FolderPlusIcon aria-hidden="true" />
+            Add folder
+          </Button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-6">
@@ -109,6 +166,32 @@ export function LibraryPage() {
               }
             />
           </div>
+        ) : view === "organization" ? (
+          organizeFolders === null ? (
+            <div className="flex h-full items-center justify-center">
+              <EmptyState
+                className="max-w-md"
+                title="No organization analyzed yet"
+                description="Cluster your library's files into an AI-proposed semantic tree. Nothing on disk changes -- this is a view, not a reorganization."
+                action={
+                  <Button size="sm" onClick={() => void runAnalysis()} disabled={organizing}>
+                    <SparklesIcon aria-hidden="true" />
+                    {organizing ? "Analyzing…" : "Analyze Organization"}
+                  </Button>
+                }
+              />
+            </div>
+          ) : organizeFolders.length === 0 ? (
+            <div className="flex h-full items-center justify-center">
+              <EmptyState
+                className="max-w-md"
+                title="No clusters proposed"
+                description="The organization agent didn't find enough indexed content to group yet."
+              />
+            </div>
+          ) : (
+            <OrganizationTree folders={organizeFolders} onOpenFile={handleOpenOrganizedFile} />
+          )
         ) : (
           <div className="rounded-lg border border-border/60">
             {sources.map((source) => (
