@@ -201,3 +201,13 @@ def test_index_cancel_is_a_safe_noop_when_nothing_is_running(client: TestClient)
     response = client.post("/index/cancel")
     assert response.status_code == 200
     assert response.json()["active"] is False
+
+
+def test_organize_400_when_nothing_indexed_yet(client: TestClient) -> None:
+    """No POST /index has ever run for this tenant, so
+    TenantServices.last_drive_temp_dir is still None -- /organize must
+    refuse rather than analyze a folder that doesn't exist."""
+    _sign_in(client)
+    response = client.post("/organize")
+    assert response.status_code == 400
+    assert "Index the connected Drive folder first" in response.json()["detail"]

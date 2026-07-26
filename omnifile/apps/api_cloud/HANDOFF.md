@@ -810,6 +810,92 @@ jobs) was also wrong, disproved by stopping the server and seeing the same
 truncate snippet documented in `docs/DEVELOPMENT_WORKFLOW.md`; the real fix
 is per-test setup/teardown, not done here.
 
+### Milestone 10 — Desktop/cloud feature-parity pass (done)
+
+A verification pass (not a planned milestone — a direct request to check
+whether cloud had kept up with recent desktop-side work) checked cloud
+against desktop feature-by-feature: image indexing/search/Ask, Library,
+Search, Ask, the indexing pipeline, progress reporting, and any other recent
+desktop improvement. Two real bugs and three missing (not buggy) features
+were found; all five addressed here. Desktop `apps/api`, `apps/ui`'s
+non-cloud code paths, and `modules/` were **not** touched except where noted
+(the two shared-wire refactors below).
+
+**Bugs fixed:**
+
+1. **Standalone images were never downloaded from Drive**, so they were
+   never VLM-indexed — `drive_client.SUPPORTED_EXTENSIONS` predated VLM
+   image indexing (Milestone 3 vs. the Milestone 7 merge) and was never
+   revisited. Embedded images inside a downloaded PDF/PPTX were unaffected.
+   Fixed by matching desktop's own discoverer whitelist.
+2. **`/index` leaked a `tempfile.mkdtemp()` directory on every call**,
+   forever. `TenantServices` gained `last_drive_temp_dir`; the previous
+   run's directory is now removed before the next one starts (safe because
+   `engine.stop()`, called immediately before, joins every worker thread
+   first). Bounds the leak to at most one directory per tenant at a time —
+   see "Known issues" for the small residual case this doesn't cover.
+
+**Missing functionality closed:**
+
+3. **No way to cancel an in-progress cloud indexing run** — newly relevant
+   since bug #1's fix means Drive indexing can now actually hit slow,
+   rate-limited VLM calls. `POST /index/cancel` added, same real-drain
+   `engine.stop()` semantics desktop's `DELETE /index` already relies on.
+4. **No cloud `/settings` route** (this file's own previous "Next milestone"
+   item 1). `apps/api_cloud/routes/settings.py` (new): same
+   `GET/POST /settings` + `POST /settings/test-connection` shape as
+   desktop, scoped to the signed-in tenant's own `TenantServices`
+   (`generation_config`/`retrieval_config`/`provider`, same Groq defaults
+   desktop's `app.state` starts with) instead of one process-wide config.
+   Actually rebuilds that tenant's `AnswerService` in place on save, same
+   as desktop. `GROQ_API_KEY` stays one shared, server-side secret for
+   every tenant — no per-tenant key storage (see "Next milestone").
+   `SETTINGS_ARCHITECTURE.md`'s prior prediction that this would need two
+   separate AI-section components turned out to be wrong once the route
+   existed to compare against: the wire shape is byte-identical, so one
+   shared component works in both modes gated on "is there a tenant yet"
+   instead of "which mode" — corrected in that doc, with the reasoning kept
+   rather than silently deleted.
+5. **No cloud Organization (AI clustering) view** — the newest desktop
+   feature at the time of this pass, landed after every prior cloud
+   milestone. `apps/api_cloud/routes/organize.py` (new): same read-only
+   `plan()`-only contract as desktop's `/organize` (nothing here calls
+   `execute()`/`undo()`; no files ever move), pointed at
+   `TenantServices.last_drive_temp_dir` instead of a request-supplied path
+   — cloud has exactly one Drive folder per tenant, so there's nothing for
+   a client to choose. This only works because of bug #2's fix: the
+   downloaded folder now reliably still exists (and still holds *this*
+   tenant's actual files) between an index finishing and a later
+   `/organize` call, instead of being an untracked, arbitrarily-timed OS
+   temp directory. `LibraryPage`'s cloud body gained the same List/
+   Organization tab structure desktop already has, reusing the identical
+   `OrganizationTree` component and empty/analyzing/populated states
+   (extracted into a shared `OrganizationView`) rather than a second
+   implementation.
+
+**Shared-wire refactors** (`apps/api_shared/wire.py`, following Milestone
+6's precedent for search/ask): `SettingsIn`/`SettingsOut`/
+`TestConnectionResult` and `OrganizeFileOut`/`OrganizeFolderOut`/
+`OrganizeResponse` (with an `OrganizeResponse.from_scheme()` helper both
+routes call) moved here from being hand-duplicated per app; desktop's
+`apps/api/routes/settings.py` and `organize.py` refactored to import them
+instead, with no behavior change.
+
+**Verified:** `pytest tests/unit/test_drive_client.py tests/unit/test_drive_ingest.py`
+(24 passed, including new `test_ingest_downloads_standalone_images`);
+`pytest tests/unit/test_cloud_settings_routes.py` (4 passed — auth
+required, fresh-tenant defaults, update persists, provider-switch resets
+correctly); `pytest tests/unit/test_drive_routes.py`'s new
+`test_index_cancel_is_a_safe_noop_when_nothing_is_running` and
+`test_organize_400_when_nothing_indexed_yet` (both passed). `tsc -b --noEmit`
+and `eslint .` clean on the frontend throughout, same 4 pre-existing
+warnings, no new ones. Desktop import isolation reconfirmed after every
+change (`import omnifile.apps.api.main` loads zero `api_cloud` modules).
+**Not live-verified** against a real signed-in browser session, a real
+Drive folder containing actual images, or a real Groq/Ollama round-trip in
+this environment (no live Google OAuth flow or browser available here) —
+see the manual test plan handed back with this pass.
+
 ### Known issues
 
 - **Running all four `tests/unit/test_cloud_*.py` files together in one
@@ -820,26 +906,39 @@ is per-test setup/teardown, not done here.
   tests](#7-run-the-tests) above. This is a native-extension/Python 3.14
   compatibility issue, not an application defect — not something to "fix"
   in this project's code; re-check once upstream packages catch up with
-  Python 3.14 support.
+  Python 3.14 support. The same crash reproduces *within* one file if two
+  real tenants (two embedding-model loads) happen in one process — keep new
+  cloud route tests to one real tenant, or a single-tenant series of
+  requests, per test.
 - No CI job exercises any cloud test yet (needs real PostgreSQL + Google
   credentials as secrets — infrastructure work, not code).
+- **`TenantServices.last_drive_temp_dir` still leaks the very last download
+  directory before a process shuts down** (Milestone 10 bounded this to "at
+  most one directory per tenant at a time" by cleaning up the *previous*
+  run's directory on the next `/index` call — see that milestone — but the
+  final one has nothing after it to trigger cleanup). A much smaller residual
+  issue than the previous unbounded-per-call leak; fixing it fully needs a
+  shutdown hook, out of scope for that pass.
 
 ---
 
 ## Next milestone
 
-Not yet planned/approved. All of Milestone 4/5's open follow-ups were
-resolved in Milestone 6 (redirect target fixed, diagnostic logging
-removed). Remaining open items:
+Not yet planned/approved. Remaining open items:
 
-1. Cloud equivalent of desktop's `/settings` (per-user LLM configuration) —
-   `SETTINGS_ARCHITECTURE.md` has the extension notes for when this is
-   picked up.
-2. Remove the temporary per-stage `logger.info` calls in
+1. Remove the temporary per-stage `logger.info` calls in
    `apps/api_cloud/routes/ask.py` once Ask's live behavior has settled
    (they're diagnostic, not load-bearing — safe to trim once nobody's
    actively debugging Ask issues).
-3. Decide whether to formally reconcile with `feature/omnifile-v1-ui`
+2. Decide whether to formally reconcile with `feature/omnifile-v1-ui`
    (either by continuing to selectively port from it, per
    `docs/DESKTOP_CLOUD_INTEGRATION.md`'s policy, or retiring it once
    nothing worth porting remains) rather than leaving it open-ended.
+3. Clean up the last per-tenant Drive temp directory on process shutdown
+   (see "Known issues" above) — needs an ASGI shutdown hook iterating
+   `TenantServiceRegistry`'s cached tenants, not built yet.
+4. A per-tenant API key for cloud's AI section (Milestone 10 kept
+   `GROQ_API_KEY` as one shared, server-side secret for every tenant,
+   matching the pre-existing scope note in `CLOUD_ARCHITECTURE.md` — letting
+   each user supply their own key is a real, separate feature, not
+   attempted here).

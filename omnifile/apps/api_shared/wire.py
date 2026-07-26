@@ -23,9 +23,13 @@ Boundary, deliberately narrow:
 from __future__ import annotations
 
 import json
-from typing import Literal, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, Optional
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from omnifile.modules.agentic.domain.entities import SchemeFolder
 
 
 class SearchResultOut(BaseModel):
@@ -88,6 +92,47 @@ class TestConnectionResult(BaseModel):
     success: bool
     latencyMs: Optional[int] = None
     message: str
+
+
+class OrganizeFileOut(BaseModel):
+    path: str
+    name: str
+
+
+class OrganizeFolderOut(BaseModel):
+    name: str
+    rationale: str
+    files: list[OrganizeFileOut]
+
+
+class OrganizeResponse(BaseModel):
+    """The read-only clustering view's whole response -- desktop and cloud's
+    /organize routes both build this from a modules/agentic Plan.scheme (the
+    LangGraph organization agent's plan() output), the only difference being
+    which folder that Plan was computed over. See routes/organize.py in each
+    app for how that folder is resolved (a request-supplied path for desktop,
+    the tenant's own last-indexed Drive download for cloud)."""
+
+    folders: list[OrganizeFolderOut]
+    warnings: list[str]
+
+    @classmethod
+    def from_scheme(
+        cls, scheme: list["SchemeFolder"], warnings: list[str]
+    ) -> "OrganizeResponse":
+        return cls(
+            folders=[
+                OrganizeFolderOut(
+                    name=sf.name,
+                    rationale=sf.rationale,
+                    files=[
+                        OrganizeFileOut(path=str(p), name=Path(p).name) for p in sf.file_paths
+                    ],
+                )
+                for sf in scheme
+            ],
+            warnings=warnings,
+        )
 
 
 def sse_frame(event: str, data: dict) -> str:

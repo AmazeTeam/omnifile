@@ -7,6 +7,63 @@ commit for the full diff and reasoning.
 
 ---
 
+## Cloud: Organization (AI clustering) view, closing the last parity gap
+
+**Context:** the third and final missing-functionality item from the
+desktop/cloud feature-parity pass — Library's Organization view (read-only
+AI clustering, the newest desktop feature at the time of that pass) had no
+cloud counterpart.
+
+**Why this one could wait for the previous entry's fix first:** desktop's
+`POST /organize` requires a real, currently-existing folder path on disk.
+Before this pass, cloud's Drive downloads landed in an untracked
+`tempfile.mkdtemp()` that nothing cleaned up in a predictable way — usable
+by accident, not something to build a feature on. The previous entry's fix
+(`TenantServices.last_drive_temp_dir`, cleaned up in a bounded, deliberate
+way) made the tenant's downloaded folder a reliable thing to point the
+organization agent at.
+
+**Fix:** `apps/api_cloud/routes/organize.py` (new) — same `plan()`-only
+contract as desktop (nothing calls `execute()`/`undo()`; no files ever
+move), pointed at `TenantServices.last_drive_temp_dir` instead of a
+request-supplied path, since cloud has exactly one Drive folder per tenant
+and nothing for a client to choose. 400s if nothing has been indexed yet, or
+if an index is still running (analyzing a half-downloaded folder would
+produce a nonsense/incomplete cluster proposal).
+
+`OrganizeFileOut`/`OrganizeFolderOut`/`OrganizeResponse` moved into
+`apps/api_shared/wire.py` (same pattern as the previous entry's Settings
+models and Milestone 6's search/ask contracts), with an
+`OrganizeResponse.from_scheme()` helper both apps' routes call instead of
+each hand-building the same nested list comprehension; desktop's
+`apps/api/routes/organize.py` refactored to use it, no behavior change.
+
+**Frontend:** `LibraryPage`'s cloud body gained the same List/Organization
+tab structure desktop already has (previously cloud rendered only
+`CloudIndexPanel`, with no tabs at all). The empty/analyzing/populated
+states were extracted out of desktop's inline JSX into a shared
+`OrganizationView` component so both modes render identically off
+`OrganizationTree` — not two implementations of the same three states.
+New `analyzeCloudOrganization()` (`real-organize.ts`, no path argument,
+`credentials: getFetchCredentials()`) and `useCloudOrganize()` hook mirror
+desktop's `analyzeOrganization()`/inline state, minus the per-source
+`Promise.all` desktop needs and cloud doesn't (one tenant, one folder,
+one call). "Analyze Organization" is disabled until an index has actually
+completed (`discoveryDone && !active`, the same gate `CloudIndexPanel`
+already uses for its own "Completed" badge).
+
+**Verified:** `tests/unit/test_drive_routes.py::test_organize_400_when_nothing_indexed_yet`
+(passed — the reachable-without-a-real-Drive-account case); `tsc -b --noEmit`
+and `eslint .` clean, same 4 pre-existing warnings, no new ones. Desktop
+import isolation reconfirmed. **Not live-verified**: analyzing a real,
+successfully-indexed Drive folder needs a real signed-in browser session and
+real Drive content, unavailable in this environment — see the manual test
+plan handed back with this pass.
+
+Commit: (pending)
+
+---
+
 ## Search UI: result hierarchy, file-type colors, image thumbnails
 
 Visual/structural pass over Search's results list and Inspector panel —

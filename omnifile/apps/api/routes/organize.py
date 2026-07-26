@@ -7,6 +7,12 @@ the real, currently-valid file paths under it. plan() moves nothing -- see
 modules/agentic/contracts/organization_agent.py -- so this is purely a
 clustering view, not the plan/approve/execute/undo workflow. Nothing here
 calls execute() or undo(); no files ever move as a result of this route.
+
+Cloud's equivalent is apps/api_cloud/routes/organize.py -- same agent, same
+plan()-only contract, sharing this response shape via api_shared/wire.py;
+only how the target folder is resolved differs (an explicit request path
+here, since a desktop user can have multiple Library sources; the tenant's
+own last-indexed Drive download there, since cloud only ever has one).
 """
 from __future__ import annotations
 
@@ -18,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from omnifile.apps.api.dependencies import get_worker_config
+from omnifile.apps.api_shared.wire import OrganizeResponse
 
 if TYPE_CHECKING:
     from omnifile.config.worker import WorkerConfig
@@ -29,22 +36,6 @@ router = APIRouter()
 
 class OrganizeRequest(BaseModel):
     path: str
-
-
-class OrganizeFileOut(BaseModel):
-    path: str
-    name: str
-
-
-class OrganizeFolderOut(BaseModel):
-    name: str
-    rationale: str
-    files: list[OrganizeFileOut]
-
-
-class OrganizeResponse(BaseModel):
-    folders: list[OrganizeFolderOut]
-    warnings: list[str]
 
 
 @router.post("/organize")
@@ -67,16 +58,4 @@ def analyze_organization(
     plan = agent.plan(folder)
 
     logger.info("Organization analysis for %s: %d cluster(s).", folder, len(plan.scheme))
-    return OrganizeResponse(
-        folders=[
-            OrganizeFolderOut(
-                name=sf.name,
-                rationale=sf.rationale,
-                files=[
-                    OrganizeFileOut(path=str(p), name=Path(p).name) for p in sf.file_paths
-                ],
-            )
-            for sf in plan.scheme
-        ],
-        warnings=plan.warnings,
-    )
+    return OrganizeResponse.from_scheme(plan.scheme, plan.warnings)
