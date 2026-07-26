@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDownIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, Loader2Icon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { IconButton } from "@/components/shared/icon-button";
 import { StatusBadge } from "@/components/shared/status-badge";
@@ -10,6 +10,9 @@ interface LibrarySourceRowProps {
   source: LibrarySource;
   onSync: () => void;
   onRemoveRequest: () => void;
+  /** True while this row's removal is in flight -- actions stay disabled so
+   * a slow cancel-and-remove can't be triggered twice. */
+  busy?: boolean;
 }
 
 function formatRelative(iso: string | undefined): string | null {
@@ -42,7 +45,12 @@ function fileNameOf(path: string): string {
  * secondary information again (see the Library review's measured
  * 498px-width finding: name rendered at ~6px before this fix).
  */
-export function LibrarySourceRow({ source, onSync, onRemoveRequest }: LibrarySourceRowProps) {
+export function LibrarySourceRow({
+  source,
+  onSync,
+  onRemoveRequest,
+  busy = false,
+}: LibrarySourceRowProps) {
   const synced = formatRelative(source.lastIndexedAt);
   const [failuresOpen, setFailuresOpen] = useState(false);
   const hasFailures = !!source.failedCount && source.failedCount > 0;
@@ -90,12 +98,21 @@ export function LibrarySourceRow({ source, onSync, onRemoveRequest }: LibrarySou
               label="Sync now"
               size="icon-sm"
               onClick={onSync}
-              disabled={source.health === "indexing" || source.health === "queued"}
+              disabled={busy || source.health === "indexing" || source.health === "queued"}
             >
               <RefreshCwIcon aria-hidden="true" />
             </IconButton>
-            <IconButton label="Remove folder" size="icon-sm" onClick={onRemoveRequest}>
-              <XIcon aria-hidden="true" />
+            <IconButton
+              label={busy ? "Removing folder" : "Remove folder"}
+              size="icon-sm"
+              onClick={onRemoveRequest}
+              disabled={busy}
+            >
+              {busy ? (
+                <Loader2Icon className="animate-spin" aria-hidden="true" />
+              ) : (
+                <XIcon aria-hidden="true" />
+              )}
             </IconButton>
           </div>
         </div>

@@ -781,11 +781,15 @@ reclaimed indefinitely.
   classification, `Retry-After`, the exponential cap, the fail-fast path,
   and token escalation). Frontend `tsc --noEmit` clean.
 
-**Known gap, not fixed:** cancel-and-remove is synchronous and can take
-tens of seconds (it blocks on the in-flight VLM call returning, up to
-`request_timeout_s`), during which the dialog has already closed and the
-row lingers with no progress indicator. Functionally correct, but it looks
-unresponsive. A pending/disabled state on the row would be the fix.
+**Follow-up, now fixed:** cancel-and-remove is synchronous and can take tens
+of seconds (it blocks on the in-flight VLM call returning, up to
+`request_timeout_s`). The dialog previously closed immediately, leaving the
+row sitting there looking frozen. It now stays open in a pending state --
+spinner + "Cancelling indexing…"/"Removing…", both buttons and the row's
+own actions disabled, close-X and Esc/overlay dismissal suppressed -- and
+only closes on success. `useLibrary.removeFolder` returns a boolean so a
+failure keeps the dialog open and retryable instead of closing as if the
+folder were gone.
 
 **Unrelated observation:** `DELETE /index?path=…` matches via
 `starts_with(file_path, …)`, so a path whose slash direction differs from

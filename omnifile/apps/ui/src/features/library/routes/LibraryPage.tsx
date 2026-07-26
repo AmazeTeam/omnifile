@@ -29,6 +29,21 @@ export function LibraryPage() {
   const health = useBackendHealth();
   const { sources, addFolder, sync, removeFolder, announcement } = useLibrary();
   const [pendingRemoval, setPendingRemoval] = useState<LibrarySource | null>(null);
+  // Removal blocks on in-flight VLM calls returning, so it can take tens of
+  // seconds -- the dialog stays open and busy rather than closing instantly.
+  const [removing, setRemoving] = useState(false);
+
+  async function confirmRemoval() {
+    if (!pendingRemoval) return;
+    setRemoving(true);
+    try {
+      // Keep the dialog open on failure so the error is attached to a
+      // retryable action, not just a toast over an empty screen.
+      if (await removeFolder(pendingRemoval)) setPendingRemoval(null);
+    } finally {
+      setRemoving(false);
+    }
+  }
 
   const backendDown = !health.isLoading && !health.data?.reachable;
 
@@ -102,6 +117,7 @@ export function LibraryPage() {
                   source={source}
                   onSync={() => void sync(source)}
                   onRemoveRequest={() => setPendingRemoval(source)}
+                  busy={removing && pendingRemoval?.id === source.id}
                 />
               </div>
             ))}
@@ -111,7 +127,8 @@ export function LibraryPage() {
 
       <RemoveFolderDialog
         source={pendingRemoval}
-        onConfirm={() => pendingRemoval && void removeFolder(pendingRemoval)}
+        pending={removing}
+        onConfirm={() => void confirmRemoval()}
         onOpenChange={(open) => !open && setPendingRemoval(null)}
       />
     </div>

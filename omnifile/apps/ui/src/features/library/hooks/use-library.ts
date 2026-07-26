@@ -180,7 +180,10 @@ export function useLibrary() {
    * so it can read "up-to-date" while this folder still has queued jobs).
    * The backend only stops a run when this exact path really has in-flight
    * work, and reports back whether it did. */
-  async function removeFolder(source: LibrarySource) {
+  /** Returns whether the removal succeeded, so the caller can keep its
+   * confirmation dialog open (and retryable) on failure instead of closing
+   * it as if the folder were gone. */
+  async function removeFolder(source: LibrarySource): Promise<boolean> {
     try {
       const result = await realRemoveFolder(source.path, { cancel: true });
       removeSourceFromStore(source.id);
@@ -189,10 +192,12 @@ export function useLibrary() {
           ? `Cancelled indexing and removed ${source.displayName}`
           : `Removed ${source.displayName}`
       );
+      return true;
     } catch (err) {
       toast.error("Couldn't remove folder", {
         description: err instanceof Error ? err.message : String(err),
       });
+      return false;
     }
   }
 
