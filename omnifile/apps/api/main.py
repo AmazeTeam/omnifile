@@ -33,7 +33,15 @@ _DEV_ORIGINS = [
     "http://127.0.0.1:1420",
     "http://localhost:4173",
     "http://127.0.0.1:4173",
+    # Tauri's webview origin differs per platform, and BOTH are needed: v2
+    # serves the app over a custom protocol that is "tauri://localhost" on
+    # macOS/iOS but "http://tauri.localhost" on Windows/Linux/Android. Only
+    # the macOS form was listed, so the packaged desktop app on Windows had
+    # every request rejected by CORS -- which surfaces in the UI as a bare
+    # "Failed to fetch" (a blocked request never reaches the app as an HTTP
+    # error), not as anything that points at CORS.
     "tauri://localhost",
+    "http://tauri.localhost",
 ]
 
 
