@@ -51,7 +51,7 @@ function OrganizationView({
           action={
             <Button size="sm" onClick={onAnalyze} disabled={analyzing || !canAnalyze}>
               <SparklesIcon aria-hidden="true" />
-              {analyzing ? "Analyzing…" : "Analyze Organization"}
+              {analyzing ? "Analyzing…" : "Organize Library"}
             </Button>
           }
         />
@@ -164,7 +164,7 @@ export function LibraryPage() {
               disabled={backendDown || cloudOrganize.analyzing || !canAnalyze}
             >
               <SparklesIcon aria-hidden="true" />
-              {cloudOrganize.analyzing ? "Analyzing…" : "Analyze Organization"}
+              {cloudOrganize.analyzing ? "Analyzing…" : "Organize Library"}
             </Button>
           )}
         </div>
@@ -221,7 +221,7 @@ export function LibraryPage() {
               disabled={backendDown || organizing || sources.length === 0}
             >
               <SparklesIcon aria-hidden="true" />
-              {organizing ? "Analyzing…" : "Analyze Organization"}
+              {organizing ? "Analyzing…" : "Organize Library"}
             </Button>
           )}
           <Button size="sm" onClick={() => void addFolder()} disabled={backendDown}>

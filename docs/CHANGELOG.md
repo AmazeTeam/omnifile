@@ -7,6 +7,53 @@ commit for the full diff and reasoning.
 
 ---
 
+## Library rename + real empty states for Search and Ask
+
+UI/UX only, no backend changes.
+
+- **"Analyze Organization" → "Organize Library"** on all three occurrences
+  (the toolbar button in both desktop and cloud Organization views, and the
+  empty-state CTA). Left the in-flight label ("Analyzing…") unchanged --
+  the action itself is still read-only clustering, not a reorganization.
+- **Search and Ask now show a real "nothing indexed yet" empty state**,
+  with an "Add Folder" button that opens the folder picker directly
+  (desktop) or points to Library's Drive connection flow (cloud).
+  **Found and fixed a real, pre-existing bug while wiring this**: Search's
+  existing empty-state check read `apiClient.listSources()`, which is
+  permanently fixture-backed (`lib/api/index.ts`'s own comment: "Library
+  never calls them at all... there's no real endpoint shaped like this
+  interface expects") -- it always resolved to a non-empty fixture
+  (`INDEXING_COMPLETED`, a fabricated "D:\Shared\Compliance" source), so
+  that empty state could never actually fire regardless of real indexing
+  state. Ask had no such check at all before this pass.
+- **New `useHasIndexedContent()`** (`features/library/hooks/`) — the one
+  real answer to "is there anything to search/ask over," branching on
+  `cloudModeEnabled`: desktop reads `useLibrary()`'s `sources` (the same
+  persisted store Library itself renders); cloud reads `useCloudIndex()`'s
+  status. Shared so Search and Ask can't drift on what "nothing indexed"
+  means between the two.
+- **New `NoIndexedContentEmptyState`** — one shared empty-state component
+  for both pages, so the copy and the CTA can't diverge. Desktop's CTA
+  calls `useLibrary().addFolder()` directly (the same action Library's own
+  empty state and toolbar button use); cloud's CTA points to Library,
+  matching `CloudIndexPanel`'s own established copy for the equivalent
+  "not connected" state rather than inventing new cloud wording.
+- Search's existing "N sources still indexing" banner is now real too
+  (previously driven by the same fixture) and scoped to desktop only --
+  cloud has no per-source concept to show a count of.
+
+**Verified:** `SearchPage.test.tsx` updated to seed the real
+`useLibraryStore` instead of mocking the dead `listSources` call (the fix
+this test now actually exercises); `pnpm test` 20/20 passing,
+`tsc`/`lint`/`build` all clean. Live, through the real running UI: cleared
+Library's real persisted state and confirmed both Search and Ask show "No
+documents indexed yet" / "Add a folder to get started." / "Add Folder";
+reseeded a real source and confirmed both pages correctly fall back to
+their normal (composer/search bar) view. Confirmed the "Organize Library"
+rename renders in both toolbar locations and the empty-state CTA.
+
+---
+
 ## Ask page: consistent conversation layout, timestamps, clearer sources
 
 Visual/structural pass only — same `useAsk`/`AskTranscript` streaming
