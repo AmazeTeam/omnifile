@@ -11,10 +11,19 @@ Purpose:
     same file the same way.
 
 Behavior:
-    An already-exported environment variable takes precedence; ``load_dotenv``
-    does not override values already present in ``os.environ``. When neither the
-    environment nor ``.env`` defines a value, callers fall back to their own
-    defaults (and the DB-backed tests skip themselves).
+    ``.env`` is authoritative: it overrides variables already present in
+    ``os.environ`` (``override=True``). Every entry point calls this at startup,
+    so editing ``.env`` and restarting picks the new values up -- without this,
+    a variable exported once in a shell silently shadows the file for that whole
+    session, which is invisible and easy to lose hours to (observed live: a
+    stale single-key ``GROQ_API_KEYS`` kept winning over an edited ``.env``).
+    When neither the environment nor ``.env`` defines a value, callers fall back
+    to their own defaults (and the DB-backed tests skip themselves).
+
+    The trade-off is deliberate and matters for deployment: a ``.env`` file
+    present in a container now beats real injected secrets. Cloud/production
+    deployments must therefore ship WITHOUT a ``.env`` file rather than relying
+    on env-var precedence to shadow one.
 """
 from __future__ import annotations
 
@@ -28,4 +37,4 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def load_local_env() -> None:
     """Load the repo-root ``.env`` (no-op if the file is absent)."""
-    load_dotenv(_REPO_ROOT / ".env")
+    load_dotenv(_REPO_ROOT / ".env", override=True)
