@@ -1,4 +1,4 @@
-import { getApiBaseUrl } from "./backend-mode";
+import { getApiBaseUrl, getFetchCredentials } from "./backend-mode";
 import type { SearchResult } from "./types";
 
 /**
@@ -14,10 +14,10 @@ export async function realSearch(query: string): Promise<SearchResult[]> {
   const url = new URL("/search", getApiBaseUrl());
   url.searchParams.set("q", query);
 
-  // credentials: "include" -- required for cloud mode (the session cookie
-  // must ride along on this cross-origin request, apps/api_cloud's CORS
-  // config allows it); a harmless no-op against desktop's cookie-less apps/api.
-  const response = await fetch(url, { credentials: "include" });
+  // Mode-dependent: cloud needs the session cookie on this cross-origin
+  // request, desktop must not ask for credentials at all (see
+  // getFetchCredentials -- "include" against apps/api fails CORS outright).
+  const response = await fetch(url, { credentials: getFetchCredentials() });
   if (!response.ok) {
     throw new Error(`Search request failed: ${response.status} ${response.statusText}`);
   }

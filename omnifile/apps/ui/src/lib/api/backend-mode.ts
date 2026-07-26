@@ -40,6 +40,23 @@ export function getApiBaseUrl(): string {
   return useBackendModeStore.getState().cloudModeEnabled ? CLOUD_BASE_URL : DESKTOP_BASE_URL;
 }
 
+/**
+ * Credentials mode for calls to whichever backend is active.
+ *
+ * Cloud needs "include": its session cookie must ride along on a
+ * cross-origin request, and apps/api_cloud sets allow_credentials=True to
+ * match. Desktop must NOT use it: apps/api has no cookies or session at all
+ * and deliberately leaves allow_credentials unset (default False), and the
+ * CORS spec rejects the response outright when the request's credentials
+ * mode is "include" but Access-Control-Allow-Credentials isn't "true" --
+ * regardless of whether any cookie actually exists. Sending it
+ * unconditionally therefore broke every desktop Search/Ask with
+ * "The value of the 'Access-Control-Allow-Credentials' header is ''".
+ */
+export function getFetchCredentials(): RequestCredentials {
+  return useBackendModeStore.getState().cloudModeEnabled ? "include" : "same-origin";
+}
+
 /** Reactive read for components that need to re-render on mode change. */
 export function useApiBaseUrl(): string {
   const cloudModeEnabled = useBackendModeStore((s) => s.cloudModeEnabled);

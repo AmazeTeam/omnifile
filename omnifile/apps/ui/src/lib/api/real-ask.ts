@@ -1,4 +1,4 @@
-import { getApiBaseUrl } from "./backend-mode";
+import { getApiBaseUrl, getFetchCredentials } from "./backend-mode";
 import type { AskOptions, StreamedAnswer } from "./client";
 import type { Answer, AnswerDelta } from "./types";
 
@@ -32,7 +32,10 @@ export async function realAsk(question: string, opts: AskOptions = {}): Promise<
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ question, topK: opts.topK ?? 5 }),
     signal: opts.signal,
-    credentials: "include",
+    // See getFetchCredentials: cloud needs the session cookie, desktop must
+    // not request credentials (apps/api sets no allow_credentials, so an
+    // "include" request fails CORS -- here at the preflight).
+    credentials: getFetchCredentials(),
   });
 
   if (!response.ok || !response.body) {
