@@ -4,7 +4,7 @@ import { ChevronDownIcon, Loader2Icon, RefreshCwIcon, XIcon } from "lucide-react
 import { IconButton } from "@/components/shared/icon-button";
 import { StatusBadge } from "@/components/shared/status-badge";
 import type { LibrarySource } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { cn, formatRelativeTime } from "@/lib/utils";
 
 interface LibrarySourceRowProps {
   source: LibrarySource;
@@ -13,18 +13,6 @@ interface LibrarySourceRowProps {
   /** True while this row's removal is in flight -- actions stay disabled so
    * a slow cancel-and-remove can't be triggered twice. */
   busy?: boolean;
-}
-
-function formatRelative(iso: string | undefined): string | null {
-  if (!iso) return null;
-  const diffMs = Date.now() - new Date(iso).getTime();
-  const minutes = Math.round(diffMs / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.round(hours / 24);
-  return `${days}d ago`;
 }
 
 function fileNameOf(path: string): string {
@@ -51,7 +39,7 @@ export function LibrarySourceRow({
   onRemoveRequest,
   busy = false,
 }: LibrarySourceRowProps) {
-  const synced = formatRelative(source.lastIndexedAt);
+  const synced = formatRelativeTime(source.lastIndexedAt);
   const [failuresOpen, setFailuresOpen] = useState(false);
   const hasFailures = !!source.failedCount && source.failedCount > 0;
 

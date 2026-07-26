@@ -1,7 +1,7 @@
 import { NavLink } from "react-router-dom";
 import { PanelLeftIcon } from "lucide-react";
 
-import { AskIcon, LibraryIcon, SearchIcon, SettingsIcon } from "@/app/nav-icons";
+import { AskIcon, HomeNavIcon, LibraryIcon, SearchIcon, SettingsIcon } from "@/app/nav-icons";
 import omnifileLogo from "@/assets/branding/omnifile-logo-horizontal.png";
 import { IconButton } from "@/components/shared/icon-button";
 import { StatusBadge } from "@/components/shared/status-badge";
@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { useUIStore } from "@/state/ui-store";
 
 const NAV_ITEMS = [
+  { to: "/home", label: "Home", icon: HomeNavIcon },
   { to: "/search", label: "Search", icon: SearchIcon },
   { to: "/ask", label: "Ask", icon: AskIcon },
   { to: "/library", label: "Library", icon: LibraryIcon },

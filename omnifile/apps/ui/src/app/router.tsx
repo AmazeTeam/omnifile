@@ -2,6 +2,7 @@ import { createHashRouter, Navigate } from "react-router-dom";
 
 import { AppShell } from "@/app/layout/AppShell";
 import { AskPage } from "@/features/ask/routes/AskPage";
+import { HomePage } from "@/features/home/routes/HomePage";
 import { LibraryPage } from "@/features/library/routes/LibraryPage";
 import { SearchPage } from "@/features/search/routes/SearchPage";
 import { SettingsPage } from "@/features/settings/routes/SettingsPage";
@@ -19,7 +20,8 @@ export const router = createHashRouter([
     path: "/",
     element: <AppShell />,
     children: [
-      { index: true, element: <Navigate to="/search" replace /> },
+      { index: true, element: <Navigate to="/home" replace /> },
+      { path: "home", element: <HomePage /> },
       { path: "search", element: <SearchPage /> },
       { path: "ask", element: <AskPage /> },
       { path: "library", element: <LibraryPage /> },
