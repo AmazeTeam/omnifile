@@ -7,6 +7,63 @@ commit for the full diff and reasoning.
 
 ---
 
+## Cloud/Drive: two bugs found during a desktop/cloud feature-parity pass
+
+**Context:** a verification pass checked whether the cloud (Google Drive)
+backend has kept up with recent shared-core work, specifically VLM image
+indexing (Milestone 7/8). It reuses the desktop app's indexing engine
+unchanged, so the question was whether anything Drive-specific silently
+excluded images.
+
+**1. Standalone images were never downloaded from Drive, so they were never
+VLM-indexed.** `apps/api_cloud/drive_client.py`'s `SUPPORTED_EXTENSIONS`
+(`.pdf .docx .ppt .pptx .txt .md .csv`) predates VLM image indexing (written
+in Milestone 3, images landed in Milestone 7) and was never revisited —
+`drive_ingest.py` silently skipped every `.jpg/.png/...` file in a connected
+folder before it ever reached the shared pipeline. Embedded images inside a
+downloaded PDF/PPTX were unaffected (the shared extractor pulls those out
+regardless of the top-level whitelist) — only Drive files that are images in
+their own right were missed.
+
+**Fix:** added the same image extensions desktop's own discoverer whitelist
+uses (`modules/discoverer/infrastructure/discoverer.py`:
+`.jpg .jpeg .png .gif .bmp .webp .tiff`) to `SUPPORTED_EXTENSIONS`, and
+corrected `ingest_drive_folder`'s docstring, which described images as
+unsupported.
+
+**Verified:** `tests/unit/test_drive_ingest.py::test_ingest_skips_unsupported_files`
+was asserting `.jpg` gets skipped — that premise is now wrong by design, so
+its fixture was changed to a genuinely unsupported extension (`.zip`); added
+`test_ingest_downloads_standalone_images` asserting `.jpg`/`.png` are
+downloaded unchanged. Full end-to-end proof (a Drive-hosted image found by
+Search, cited by Ask) needs a live Google account and is listed under manual
+verification, not run here.
+
+**2. `/index` leaked a temp directory on every call.** `routes/index.py`
+downloads each Drive folder into `tempfile.mkdtemp(prefix="omnifile_drive_")`
+before indexing, but nothing ever deleted it — every re-index (a user syncing
+their Drive folder repeatedly) left another directory behind for the life of
+the process.
+
+**Fix:** `TenantServices` gained `last_drive_temp_dir` (set after each
+successful download); `start_index` now removes the *previous* run's
+directory — safe because `indexing_engine.stop()` (called immediately
+before) joins every worker thread first, so nothing can still be reading
+from it — before creating the new one. This bounds the leak to at most one
+directory per tenant at a time instead of unbounded growth; the very last
+directory before a process shuts down is still not cleaned up, a much
+smaller residual issue than before, called out below rather than solved with
+a bigger shutdown-hook change out of scope for a bug-fix pass.
+
+**Verified:** `pytest tests/unit/test_drive_client.py tests/unit/test_drive_ingest.py`
+(24 passed); import isolation re-checked (`omnifile.apps.api_cloud.routes.index`,
+`.tenant_services`, `.drive_client`, `.drive_ingest` all import cleanly). Not
+live-verified against a real multi-run Drive session in this environment (no
+`CLOUD_DATABASE_URL`/Google credentials configured here) — see manual test
+plan.
+
+---
+
 ## Home page (new feature)
 
 **What:** a new default landing route (`/home`) replacing the previous

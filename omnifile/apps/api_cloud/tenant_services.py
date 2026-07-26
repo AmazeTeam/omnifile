@@ -20,7 +20,8 @@ Called by: omnifile/apps/api_cloud/dependencies.py.
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from omnifile.apps.api_cloud.tenant_db import ensure_tenant_database
@@ -43,6 +44,11 @@ class TenantServices:
     search_service: "ISearchService"
     answer_service: "AnswerService"
     metadata_db: "MetadataDB"
+    # Set by routes/index.py after each Drive download -- lets the next
+    # /index call clean up the previous run's temp directory instead of
+    # leaking one per call for the process's lifetime. None until the first
+    # successful index.
+    last_drive_temp_dir: Path | None = field(default=None)
 
 
 class TenantServiceRegistry:

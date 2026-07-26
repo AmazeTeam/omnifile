@@ -35,9 +35,10 @@ def ingest_drive_folder(access_token: str, folder_id: str, dest_dir: Path) -> in
     ``dest_dir``. Returns how many files were written.
 
     Native Google Workspace files (Docs/Sheets/Slides) are exported to a
-    format the shared extractor supports; anything else is skipped if its
-    extension isn't one the extractor handles (images, zips, unsupported
-    native types like Forms/Sites, etc.) -- downloading them would just fail
+    format the shared extractor supports; standalone image files pass through
+    unchanged for the shared pipeline's VLM image analysis; anything else is
+    skipped if its extension is in neither set (zips, unsupported native
+    types like Forms/Sites, etc.) -- downloading them would just fail
     extraction later for no benefit.
     """
     dest_dir.mkdir(parents=True, exist_ok=True)

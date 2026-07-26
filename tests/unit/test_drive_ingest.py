@@ -42,7 +42,7 @@ def test_ingest_skips_unsupported_files(tmp_path: Path, monkeypatch: pytest.Monk
         drive_client,
         "list_files_in_folder",
         lambda token, folder_id: [
-            {"id": "f1", "name": "photo.jpg", "mimeType": "image/jpeg"},
+            {"id": "f1", "name": "archive.zip", "mimeType": "application/zip"},
             {"id": "f2", "name": "Subfolder", "mimeType": "application/vnd.google-apps.folder"},
         ],
     )
@@ -57,6 +57,29 @@ def test_ingest_skips_unsupported_files(tmp_path: Path, monkeypatch: pytest.Monk
 
     assert written == 0
     assert list(dest.iterdir()) == []
+
+
+def test_ingest_downloads_standalone_images(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Standalone image files feed the shared pipeline's VLM image analysis,
+    same as a local folder's images -- they must not be filtered out here."""
+    monkeypatch.setattr(
+        drive_client,
+        "list_files_in_folder",
+        lambda token, folder_id: [
+            {"id": "f1", "name": "photo.jpg", "mimeType": "image/jpeg"},
+            {"id": "f2", "name": "diagram.png", "mimeType": "image/png"},
+        ],
+    )
+    monkeypatch.setattr(
+        drive_client, "download_file_bytes", lambda token, file_id, mime_type: (b"image-bytes", "")
+    )
+
+    dest = tmp_path / "out"
+    written = drive_ingest.ingest_drive_folder("token", "folder-id", dest)
+
+    assert written == 2
+    assert (dest / "photo.jpg").read_bytes() == b"image-bytes"
+    assert (dest / "diagram.png").read_bytes() == b"image-bytes"
 
 
 def test_ingest_continues_after_a_download_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

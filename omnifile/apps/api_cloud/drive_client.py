@@ -54,10 +54,16 @@ EXPORT_MIME_TYPES = {
     ),
 }
 
-# Extensions the shared extractor actually supports -- non-Workspace Drive
-# files outside this set are skipped rather than downloaded and then failing
-# extraction later.
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".ppt", ".pptx", ".txt", ".md", ".csv"}
+# Extensions the shared pipeline actually consumes -- either the extractor
+# (documents) or standalone VLM image analysis (modules/discoverer's own
+# whitelist, mirrored here) -- non-Workspace Drive files outside this set are
+# skipped rather than downloaded and then failing extraction later. Keep in
+# sync with omnifile/modules/discoverer/infrastructure/discoverer.py's
+# white_list; that module is the desktop-side source of truth.
+SUPPORTED_EXTENSIONS = {
+    ".pdf", ".docx", ".ppt", ".pptx", ".txt", ".md", ".csv",
+    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff",
+}
 
 
 class DriveError(RuntimeError):

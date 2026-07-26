@@ -11,6 +11,7 @@ Rebuilds only when this endpoint is actually called -- selecting a folder
 from __future__ import annotations
 
 import logging
+import shutil
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -88,7 +89,16 @@ def start_index(
     # second index request in this same process -- same reasoning as
     # apps/api/routes/indexing.py's desktop /index route.
     services.indexing_engine.stop()
+
+    # The previous run's download directory is safe to remove now: stop()
+    # already joined every worker thread, so nothing can still be reading
+    # from it. Without this, every /index call leaked a fresh
+    # tempfile.mkdtemp() directory for the life of the process.
+    if services.last_drive_temp_dir is not None:
+        shutil.rmtree(services.last_drive_temp_dir, ignore_errors=True)
+
     services.indexing_engine.start(temp_dir, recursive=False)
+    services.last_drive_temp_dir = temp_dir
 
     status = services.indexing_engine.status()
     return IndexStatusOut(
