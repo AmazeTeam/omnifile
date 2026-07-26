@@ -1,5 +1,8 @@
-"""Settings' real backend surface (desktop only -- apps/api_cloud has no
-equivalent; its AI configuration is process-wide, not user-editable yet).
+"""Settings' real backend surface -- desktop's process-wide config. Cloud's
+per-tenant equivalent is apps/api_cloud/routes/settings.py; both share their
+wire shape via apps/api_shared/wire.py (see docs/SETTINGS_ARCHITECTURE.md)
+but resolve "current config" from a different scope (app.state here, one
+TenantServices per user there), so the route bodies stay separate.
 
 Grounding fact this whole route exists to respect: GenerationConfig,
 RetrievalConfig, and WorkerConfig are plain dataclasses built once at
@@ -20,43 +23,14 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Literal
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel
+
+from omnifile.apps.api_shared.wire import Provider, SettingsIn, SettingsOut, TestConnectionResult
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-Provider = Literal["groq", "ollama"]
-
-
-class SettingsOut(BaseModel):
-    provider: Provider
-    model: str
-    baseUrl: str
-    temperature: float
-    maxTokens: int
-    contextTokens: int
-    defaultTopK: int
-    apiKeyPresent: bool
-
-
-class SettingsIn(BaseModel):
-    provider: Provider | None = None
-    model: str | None = None
-    baseUrl: str | None = None
-    temperature: float | None = None
-    maxTokens: int | None = None
-    contextTokens: int | None = None
-    defaultTopK: int | None = None
-
-
-class TestConnectionResult(BaseModel):
-    success: bool
-    latencyMs: int | None = None
-    message: str
 
 
 @router.get("/settings")

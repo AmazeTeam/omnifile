@@ -23,6 +23,7 @@ from omnifile.apps.api_cloud.routes.ask import router as ask_router
 from omnifile.apps.api_cloud.routes.drive import router as drive_router
 from omnifile.apps.api_cloud.routes.index import router as index_router
 from omnifile.apps.api_cloud.routes.search import router as search_router
+from omnifile.apps.api_cloud.routes.settings import router as settings_router
 from omnifile.apps.api_cloud.web import router as web_router
 from omnifile.config.cloud import CloudConfig
 from omnifile.config.env import load_local_env
@@ -90,6 +91,7 @@ def create_app(config: "CloudConfig | None" = None) -> FastAPI:
     app.include_router(index_router)
     app.include_router(search_router)
     app.include_router(ask_router)
+    app.include_router(settings_router)
     app.include_router(web_router)
 
     @app.get("/health")

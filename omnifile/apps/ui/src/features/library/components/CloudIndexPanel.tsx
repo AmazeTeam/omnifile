@@ -20,7 +20,17 @@ function formatElapsed(ms: number): string {
  * Source-list UI; cloud only ever has the one folder (Milestone 3 scope).
  */
 export function CloudIndexPanel() {
-  const { connection, status, startIndex, isStarting, startError, elapsedMs } = useCloudIndex();
+  const {
+    connection,
+    status,
+    startIndex,
+    isStarting,
+    startError,
+    cancelIndex,
+    isCancelling,
+    cancelError,
+    elapsedMs,
+  } = useCloudIndex();
 
   if (!connection?.connected) {
     return (
@@ -52,15 +62,26 @@ export function CloudIndexPanel() {
           <p className="text-sm font-medium text-foreground">{connection.folderName}</p>
           <p className="text-sm text-muted-foreground">Connected Google Drive folder</p>
         </div>
-        <Button size="sm" onClick={() => void startIndex()} disabled={isStarting || isRunning}>
-          <RefreshCwIcon aria-hidden="true" />
-          {isRunning ? "Indexing…" : "Index Drive folder"}
-        </Button>
+        {isRunning ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void cancelIndex()}
+            disabled={isCancelling}
+          >
+            {isCancelling ? "Cancelling…" : "Cancel indexing"}
+          </Button>
+        ) : (
+          <Button size="sm" onClick={() => void startIndex()} disabled={isStarting}>
+            <RefreshCwIcon aria-hidden="true" />
+            Index Drive folder
+          </Button>
+        )}
       </div>
 
-      {startError && (
+      {(startError ?? cancelError) && (
         <p className="mb-4 text-sm text-destructive" role="alert">
-          {startError}
+          {startError ?? cancelError}
         </p>
       )}
 

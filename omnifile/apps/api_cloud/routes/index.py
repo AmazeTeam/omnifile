@@ -112,6 +112,28 @@ def start_index(
 
 @router.get("/index/status")
 def index_status(services: "TenantServices" = Depends(get_tenant_services)) -> IndexStatusOut:
+    return _status_out(services)
+
+
+@router.post("/index/cancel")
+def cancel_index(services: "TenantServices" = Depends(get_tenant_services)) -> IndexStatusOut:
+    """Stop the tenant's active indexing run, if any.
+
+    Cloud has no per-path "remove folder" concept desktop's DELETE /index
+    does (one tenant, one Drive folder) -- cancelling is the whole
+    capability needed here, not cancel-then-delete. engine.stop() is a real
+    drain (WorkerOrchestrator joins every worker thread, so an in-flight VLM
+    call finishes before this returns) and a safe no-op if nothing is
+    running, same semantics apps/api/routes/indexing.py's DELETE relies on.
+    Partial rows from the stopped run are left as-is; the next POST /index
+    calls clear_tenant_index() before re-downloading, so nothing needs
+    cleaning up here specifically for a cancel.
+    """
+    services.indexing_engine.stop()
+    return _status_out(services)
+
+
+def _status_out(services: "TenantServices") -> IndexStatusOut:
     status = services.indexing_engine.status()
     return IndexStatusOut(
         counts={str(k): v for k, v in status["counts"].items()},

@@ -23,7 +23,7 @@ Boundary, deliberately narrow:
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel
 
@@ -52,6 +52,42 @@ class SearchResultOut(BaseModel):
 class AskRequest(BaseModel):
     question: str
     topK: int = 5
+
+
+Provider = Literal["groq", "ollama"]
+
+
+class SettingsOut(BaseModel):
+    """GenerationConfig + RetrievalConfig.default_top_k, camelCased --
+    identical shape whether the underlying config is desktop's one
+    process-wide app.state or cloud's one-per-tenant TenantServices; each
+    app's own route resolves which scope 'current' means before building
+    this. See docs/SETTINGS_ARCHITECTURE.md."""
+
+    provider: Provider
+    model: str
+    baseUrl: str
+    temperature: float
+    maxTokens: int
+    contextTokens: int
+    defaultTopK: int
+    apiKeyPresent: bool
+
+
+class SettingsIn(BaseModel):
+    provider: Provider | None = None
+    model: str | None = None
+    baseUrl: str | None = None
+    temperature: float | None = None
+    maxTokens: int | None = None
+    contextTokens: int | None = None
+    defaultTopK: int | None = None
+
+
+class TestConnectionResult(BaseModel):
+    success: bool
+    latencyMs: Optional[int] = None
+    message: str
 
 
 def sse_frame(event: str, data: dict) -> str:

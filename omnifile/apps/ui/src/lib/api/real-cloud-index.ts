@@ -44,3 +44,14 @@ export async function getCloudIndexStatus(): Promise<CloudIndexStatus> {
   });
   return asJson<CloudIndexStatus>(response);
 }
+
+/** Stops the active run, if any -- a safe no-op otherwise. Drains rather
+ * than kills: an in-flight VLM call finishes before this resolves, so it
+ * can take a few seconds under real image indexing load. */
+export async function cancelCloudIndex(): Promise<CloudIndexStatus> {
+  const response = await fetch(new URL("/index/cancel", getApiBaseUrl()), {
+    method: "POST",
+    credentials: "include",
+  });
+  return asJson<CloudIndexStatus>(response);
+}

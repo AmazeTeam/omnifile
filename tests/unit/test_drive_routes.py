@@ -191,3 +191,13 @@ def test_index_400_when_no_folder_selected(client: TestClient) -> None:
     response = client.post("/index")
     assert response.status_code == 400
     assert "No Drive folder selected" in response.json()["detail"]
+
+
+def test_index_cancel_is_a_safe_noop_when_nothing_is_running(client: TestClient) -> None:
+    """No active run, no folder even selected -- engine.stop() must still
+    succeed and report active: False, mirroring desktop's DELETE /index
+    relying on stop() being a safe no-op."""
+    _sign_in(client)
+    response = client.post("/index/cancel")
+    assert response.status_code == 200
+    assert response.json()["active"] is False

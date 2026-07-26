@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useDriveConnection } from "@/features/settings/hooks/use-drive-connection";
 import { useBackendModeStore } from "@/lib/api/backend-mode";
-import { getCloudIndexStatus, startCloudIndex } from "@/lib/api/real-cloud-index";
+import { cancelCloudIndex, getCloudIndexStatus, startCloudIndex } from "@/lib/api/real-cloud-index";
 
 /**
  * Cloud mode's indexing: always the one Drive folder connected in Settings
@@ -46,6 +46,16 @@ export function useCloudIndex() {
     },
   });
 
+  // Drains rather than kills (see real-cloud-index.ts) -- can take a few
+  // seconds under real VLM load, same reason desktop's cancel-and-remove
+  // shows a busy state rather than assuming an instant stop.
+  const cancelMutation = useMutation({
+    mutationFn: cancelCloudIndex,
+    onSuccess: (status) => {
+      queryClient.setQueryData(["cloud-index-status"], status);
+    },
+  });
+
   return {
     connection,
     status: statusQuery.data ?? null,
@@ -53,6 +63,9 @@ export function useCloudIndex() {
     startIndex: startMutation.mutateAsync,
     isStarting: startMutation.isPending,
     startError: startMutation.error instanceof Error ? startMutation.error.message : null,
+    cancelIndex: cancelMutation.mutateAsync,
+    isCancelling: cancelMutation.isPending,
+    cancelError: cancelMutation.error instanceof Error ? cancelMutation.error.message : null,
     elapsedMs,
   };
 }

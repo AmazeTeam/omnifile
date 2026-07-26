@@ -25,6 +25,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from omnifile.apps.api_cloud.tenant_db import ensure_tenant_database
+from omnifile.apps.api_shared.wire import Provider
+from omnifile.config.generation import GenerationConfig
+from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
 
 if TYPE_CHECKING:
@@ -49,6 +52,17 @@ class TenantServices:
     # leaking one per call for the process's lifetime. None until the first
     # successful index.
     last_drive_temp_dir: Path | None = field(default=None)
+    # Per-tenant equivalent of desktop's app.state.{generation_config,
+    # retrieval_config,provider} (apps/api/main.py) -- one LLM/retrieval
+    # config per user instead of one per process. Same defaults desktop
+    # starts with (GenerationConfig() -> Groq). Mutated in place by
+    # routes/settings.py's POST /settings, same reasoning as desktop's
+    # _rebuild_answer_service: a dataclass field reassignment is effectively
+    # atomic under the GIL, so an in-flight request finishes against the old
+    # value and anything after the update sees the new one.
+    generation_config: GenerationConfig = field(default_factory=GenerationConfig)
+    retrieval_config: RetrievalConfig = field(default_factory=RetrievalConfig)
+    provider: Provider = field(default="groq")
 
 
 class TenantServiceRegistry:
@@ -89,18 +103,31 @@ class TenantServiceRegistry:
         tenant_db_url = ensure_tenant_database(self._cloud_database_url, user_id)
         worker_config = WorkerConfig(metadata_database_url=tenant_db_url)
 
+        # Built once each and passed into the factories below -- these are
+        # the exact instances stored on the returned TenantServices, so a
+        # later POST /settings mutating retrieval_config.default_top_k (or
+        # rebuilding answer_service from a new generation_config) affects
+        # the live search_service/answer_service already in use, same
+        # "mutate the object search reads live from" pattern apps/api/main.py
+        # uses for its process-wide config.
+        retrieval_config = RetrievalConfig()
+        generation_config = GenerationConfig()
+
         # Built once, passed into both factories below -- same pattern
         # apps/api/main.py's lifespan uses, one metadata connection object
         # shared rather than each factory building its own.
         metadata_db = PostgresMetadataDB(tenant_db_url)
 
-        search_service = build_search_service(worker_config)
+        search_service = build_search_service(worker_config, retrieval_config)
         indexing_engine = build_text_indexing_engine(worker_config, metadata_db=metadata_db)
         # Reuses the search_service just built rather than letting
         # build_answer_service construct its own -- one embedding model load,
         # not two, matching apps/api/main.py's existing lifespan pattern.
         answer_service = build_answer_service(
-            worker_config, search_service=search_service, metadata_db=metadata_db
+            worker_config,
+            generation_config,
+            search_service=search_service,
+            metadata_db=metadata_db,
         )
 
         return TenantServices(
@@ -109,4 +136,6 @@ class TenantServiceRegistry:
             search_service=search_service,
             answer_service=answer_service,
             metadata_db=metadata_db,
+            generation_config=generation_config,
+            retrieval_config=retrieval_config,
         )
