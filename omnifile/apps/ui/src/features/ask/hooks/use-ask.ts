@@ -30,7 +30,14 @@ export function useAsk() {
     if (!trimmed || isStreaming) return;
 
     const id = crypto.randomUUID();
-    addTurn({ id, question: trimmed, status: "streaming", text: "", citations: [] });
+    addTurn({
+      id,
+      question: trimmed,
+      status: "streaming",
+      text: "",
+      citations: [],
+      createdAt: new Date().toISOString(),
+    });
 
     const controller = new AbortController();
     controllerRef.current = controller;

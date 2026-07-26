@@ -7,6 +7,49 @@ commit for the full diff and reasoning.
 
 ---
 
+## Ask page: consistent conversation layout, timestamps, clearer sources
+
+Visual/structural pass only — same `useAsk`/`AskTranscript` streaming
+plumbing, same composer, no backend changes.
+
+- **`AskEntry` rewritten** to render the question and the answer as two
+  message blocks sharing one layout (avatar + name + timestamp + content)
+  instead of a muted question heading above notebook-style prose. Both
+  sides now read as one consistent conversation.
+- **Avatars**: the assistant uses OmniFile's existing icon mark (already
+  added to `assets/branding` for the Home page redesign); the user gets a
+  plain neutral circle with a generic person icon — no fabricated identity,
+  since there's no real per-user account system yet.
+- **Timestamps**: `AskTurn` gained `createdAt` (set once, client-side, at
+  submit time in `useAsk` — this is session-only state, nothing persisted
+  server-side to source a "real" timestamp from otherwise). Shown as
+  "Today, 3:14 PM" or a short date for older turns.
+- **Sources**: promoted from small inline pills into a labeled "Sources
+  (N)" section with one row per citation — file-type badge (reusing
+  Search's `file-type.ts`), filename, page/section — each still opening
+  the real file via the same `platform.openFile` call as before.
+- **New `AskAboutCard`**: static, non-interactive context for new users
+  ("Ask questions about your indexed documents..."), shown in a slim right
+  rail (`lg:` breakpoint and up, matching `HomePage`'s existing responsive
+  convention) alongside the transcript. Purely informational text, not a
+  feature surface, so it can't imply functionality that isn't there.
+- **Deliberately not added**: like/dislike, an overflow menu, or a
+  "Suggested Questions" panel — none has a backend to act on. A control
+  that does nothing is worse than no control, the same reasoning already
+  applied to the Search Inspector's cloud-actions gap.
+
+**Verified:** `pnpm test` 20/20 passing, `tsc`/`lint`/`build` all clean
+(same 4 pre-existing warnings, no new ones). Live, through the real
+running UI against a freshly indexed folder: asked "What is a digital
+twin?", got a real streamed answer citing `twin_notes.txt`; confirmed via
+DOM inspection — exactly one avatar image, zero like/dislike elements,
+zero overflow-menu buttons, no "Suggested Questions" text anywhere on the
+page, and the source row rendering its file-type badge. The About card
+was confirmed present (and correctly hidden below the `lg` breakpoint,
+matching intent) by resizing the viewport live.
+
+---
+
 ## Cloud: Organization (AI clustering) view, closing the last parity gap
 
 **Context:** the third and final missing-functionality item from the

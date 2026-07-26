@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { AskAboutCard } from "@/features/ask/components/AskAboutCard";
 import { AskComposer } from "@/features/ask/components/AskComposer";
 import { AskTranscript } from "@/features/ask/components/AskTranscript";
 import { useAsk } from "@/features/ask/hooks/use-ask";
@@ -46,26 +47,37 @@ export function AskPage() {
         )}
       </div>
 
-      <AskTranscript turns={turns} isStreaming={isStreaming} />
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <AskTranscript turns={turns} isStreaming={isStreaming} />
 
-      {backendDown && (
-        <div
-          role="status"
-          className="flex items-center justify-between gap-3 px-6 pt-2 font-mono text-[11.5px] text-destructive"
-        >
-          <span>Ask is unavailable while OmniFile reconnects.</span>
+          {backendDown && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-3 px-6 pt-2 font-mono text-[11.5px] text-destructive"
+            >
+              <span>Ask is unavailable while OmniFile reconnects.</span>
+            </div>
+          )}
+
+          <AskComposer
+            value={draft}
+            onValueChange={setDraft}
+            onSubmit={handleSubmit}
+            onCancel={cancel}
+            onRecallLast={handleRecallLast}
+            isStreaming={isStreaming}
+            disabled={backendDown}
+          />
         </div>
-      )}
 
-      <AskComposer
-        value={draft}
-        onValueChange={setDraft}
-        onSubmit={handleSubmit}
-        onCancel={cancel}
-        onRecallLast={handleRecallLast}
-        isStreaming={isStreaming}
-        disabled={backendDown}
-      />
+        {/* Static context, not a features panel -- no "Suggested Questions"
+            here, since nothing generates suggestions today. See
+            AskAboutCard's own docstring. */}
+        <aside className="hidden w-72 shrink-0 overflow-y-auto border-l border-border/60 p-4 lg:block">
+          <AskAboutCard />
+        </aside>
+      </div>
     </div>
   );
 }
