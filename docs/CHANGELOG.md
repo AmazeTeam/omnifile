@@ -7,6 +7,45 @@ commit for the full diff and reasoning.
 
 ---
 
+## Home page: restyled to match the approved reference design
+
+Visual/structural pass only — no functional, routing, or data changes to
+the Home page added previously; every value it shows still comes from the
+same real state (Library's `sources`, `/settings`, the shared ask/search
+session stores).
+
+- Hero: OmniFile's icon mark (added to `assets/branding`, previously
+  unused anywhere) above "Your knowledge, **one question away**" (second
+  clause in the brand primary color) and the approved subtitle copy. Search
+  box restyled to match the reference's rounder, taller, higher-shadow
+  language.
+- Added the reference's two "Search"/"Ask" quick-action cards below the
+  input. Real navigation, not decorative — clicking either also syncs the
+  hero's launch mode so the input matches whichever screen you land on.
+- `StatCard` reworked to match the reference's 4-card layout precisely,
+  including its own inconsistency: a colored status dot on 3 of 4 cards
+  (Library, Last synced, System) but a plain caption on Documents. Split
+  the previous single `detail` prop into `caption` (plain) and `status`
+  (dot + tone) so that distinction is explicit in the component's API.
+- Sidebar restructured: Settings moved below a divider under the primary
+  nav group, alongside a new "Help & Support" row and a branding footer
+  ("OmniFile" / "Your knowledge, one question away.") matching the
+  reference layout. Help & Support is deliberately **not** a link or
+  button — no route/destination exists for it yet, and rendering it as
+  clickable would imply functionality that isn't there. Confirmed this
+  choice with the user before implementing rather than guessing.
+
+**Verified:** tsc clean, lint 0 errors, production build clean (icon mark
+bundles correctly). Exercised live — heading/subtitle render verbatim, all
+4 stat cards show correct values and phrasing against seeded Library data,
+sidebar shows the primary/secondary nav split with the branding footer,
+and the Search quick-action card navigates to the real Search screen via
+the same shared query store as before this pass.
+
+Commit: `1898d06`
+
+---
+
 ## Cloud/Drive: two bugs found during a desktop/cloud feature-parity pass
 
 **Context:** a verification pass checked whether the cloud (Google Drive)
