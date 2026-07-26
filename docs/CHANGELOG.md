@@ -7,6 +7,48 @@ commit for the full diff and reasoning.
 
 ---
 
+## Home page (new feature)
+
+**What:** a new default landing route (`/home`) replacing the previous
+redirect-straight-to-Search behavior. One Ask/Search launcher up top, a
+knowledge-base status grid below.
+
+**Every element reads from state that already exists elsewhere** — this
+was designed by first listing what's real (Library's persisted `sources`
+store, `/settings`, backend health, the shared ask/search session stores)
+and cutting anything that wasn't:
+- **Launcher:** one input with an Ask/Search mode toggle. Ask mode calls
+  the exact `useAsk().submit()` the Ask page's own composer calls; Search
+  mode writes into the same shared `search-store` query. Landing on
+  `/ask`/`/search` afterward shows the real result already in progress —
+  not a second, disconnected submission.
+- **Status grid (desktop):** Libraries, Documents, Last synced, System
+  status — each computed from `useLibrary()`'s `sources` (the identical
+  store Library's own screen renders) and the real `/settings` response.
+  Zero libraries → an honest empty state with the real Add Folder action,
+  not four zero-value cards.
+- **Cloud mode:** a simpler two-card variant from `useCloudIndex`/
+  `useDriveConnection`, mirroring `CloudIndexPanel`'s own data.
+- **Deliberately not included:** "recently opened documents" and "recent
+  searches" — neither is tracked or persisted anywhere in the app today,
+  so either would have been fabricated content. Added when real tracking
+  exists, not before.
+
+Extracted `LibrarySourceRow`'s local relative-time formatter into
+`lib/utils.ts` (`formatRelativeTime`) so Home's "Last synced" card and
+Library's own rows can't drift in phrasing.
+
+**Verified live:** tsc clean, lint 0 errors, production build clean.
+Exercised through the real running UI — Ask and Search launches both
+navigate and show the real result via the shared session stores; clicking
+the Libraries card lands on Library showing the identical source list Home
+computed its numbers from; the zero-libraries empty state renders with no
+fabricated stats.
+
+Commit: `656e61a`
+
+---
+
 ## Library: Organization view (new feature)
 
 **What:** Library's toolbar gained a **List / Organization** toggle. The
