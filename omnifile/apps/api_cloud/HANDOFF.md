@@ -691,6 +691,121 @@ worth doing before a langgraph major upgrade. Similarly, a
 `PythonFinalizationError` from `psycopg_pool`'s `__del__` at interpreter
 shutdown is cosmetic teardown noise, not a leak.
 
+### Milestone 9 — Two runtime bugs found by live Desktop UI testing (done)
+
+Both surfaced only by driving the real UI against real Groq/PostgreSQL, not
+by the test suite. Desktop-only; cloud untouched.
+
+**1. Delete-during-indexing foreign-key race**
+(`chunks_buffer_job_id_fkey`, "Key (job_id) is not present in table jobs").
+`DELETE /index` deleted every job row under a path including ones still
+mid-pipeline. Deleting the row doesn't stop the worker thread holding that
+`job_id` -- an `ImageWorker` mid-VLM-call writes its chunks moments later
+and violates the FK.
+
+Fixed by making deletion lifecycle-aware, then extended into real
+cancellation per follow-up UX feedback (blocking was the safe fix; being
+*able to cancel* is the better product):
+- `DELETE /index` refuses (409) by default when anything under the path is
+  non-terminal, and accepts `?cancel=true` to stop the run first.
+- Cancellation is a genuine drain, not a flag: `engine.stop()` →
+  `WorkerOrchestrator.stop()` sets its stop event **and joins every worker
+  thread**. A thread only re-checks that event *between* `run_once()` calls,
+  so `join()` blocks until the in-flight call (e.g. a live VLM request)
+  actually returns. By the time `stop()` returns nothing is claimed and
+  nothing is writing, so the deletion below it -- which re-queries job state
+  fresh -- is race-free. Stopping the whole engine is correctly scoped: this
+  backend only ever runs one indexing pass at a time (Library's queue lives
+  entirely on the frontend), so there is no other run to disturb.
+- `RemoveResult` gained `cancelled: bool`. **The frontend cannot predict
+  it**: a source's `health === "indexing"` is derived from
+  `has_active_jobs()`, which is *global, not path-scoped*, so it can read
+  "up-to-date" while this specific folder still has queued jobs. That was a
+  real, observed bug -- the first version gated `cancel` on that stale
+  health and users still hit the 409. The UI now always passes `cancel`
+  (the removal dialog is already an explicit destructive confirmation) and
+  reports what the backend says actually happened. Passing `cancel` for an
+  idle folder is a no-op: the backend only stops something when that exact
+  path really has in-flight work.
+- `RemoveFolderDialog` shows "Indexing is still in progress → Cancel
+  indexing and remove this folder?" when the source reads as indexing.
+
+**2. VLM retry amplification / structured-output failures.** One flat
+linear backoff was the wrong answer for both real failure modes, and the
+job-level retry multiplied it (3 inline × up to 4 housekeeping = 12 calls
+per image, which itself worsened the rate-limit pressure being reported).
+`openai_vlm.py` now classifies each failure (`_classify`) and reacts:
+- **`truncated`** (`json_validate_failed`, "max completion tokens reached
+  before generating a valid document") -- not transient at all: the model
+  ran out of room mid-JSON, so retrying at the same `max_tokens`
+  reproduces the identical failure. The retry now *escalates* the budget
+  (doubling, capped at 8192), and the default `max_tokens` went 1024 → 2048
+  since a dense screenshot/table needs more than 1024 tokens of verbatim
+  transcription.
+- **`rate_limit`** -- honors the API's own `Retry-After` when present,
+  otherwise exponential (not linear) backoff, capped at 60s.
+- **Long rate limits fail fast instead of sleeping.** Found live: the Groq
+  key hit its tokens-per-**day** limit and the API said "try again in
+  33m17s". Honoring that header naively would have slept a worker thread
+  for 33 minutes -- worse than the bug being fixed, since the image workers
+  are a small fixed pool and one stalled thread blocks every image behind
+  it. `_rate_limit_delay` returns `None` past `_MAX_INLINE_RETRY_WAIT_S`
+  (60s), and the caller gives up immediately so the job-level housekeeping
+  retry -- the layer actually designed for slow recovery -- handles it.
+
+**Terminal-state audit (asked as part of this):** failed VLM work does
+reach a terminal state, confirmed by reading the code rather than assuming.
+`HousekeepingWorker._handle_failed` stops requeuing once
+`retry_count >= policy.max_retries` (3 for `ERR_IMAGE_ANALYSIS_FAILED`) and
+logs it as permanently failed. Embedded-image rows are marked terminally
+FAILED immediately and are never housekeeping-requeued (re-running one
+after its parent left the barrier would break the atomic-store guarantee);
+`_recover_stuck_images` only touches still-non-terminal rows. Nothing is
+reclaimed indefinitely.
+
+**Verified live through the actual Desktop UI** (backend + Vite dev server
++ real Groq + real PostgreSQL), which is the only way either bug shows up:
+- Reproduced the exact pre-fix conditions: 8 image jobs under one folder,
+  2 in `analyzing_image` (workers genuinely mid-VLM-call), 6 queued.
+- `DELETE` without `cancel` → 409, indexing continues, integrity intact.
+- `DELETE` with `cancel=true` → `{"deletedCount":0,"cancelled":true}`, all
+  8 jobs gone.
+- Through the UI: clicked ✕ on an indexing source → dialog read "Indexing
+  is still in progress / Cancel indexing and remove …" → confirmed →
+  `DELETE …&cancel=true → 200`, row disappeared, Library returned to empty.
+- **Zero `chunks_buffer_job_id_fkey` violations** and **zero orphaned
+  `chunks_buffer` rows** across the whole session (was reproducible before).
+- The new rate-limit classifier was observed working in the live log:
+  `VLM call failed for notice_0.png (key ...IQEn, attempt 1/3, rate_limit)`.
+- `tests/unit/test_image_analysis.py`: 26 passed (6 new tests covering
+  classification, `Retry-After`, the exponential cap, the fail-fast path,
+  and token escalation). Frontend `tsc --noEmit` clean.
+
+**Known gap, not fixed:** cancel-and-remove is synchronous and can take
+tens of seconds (it blocks on the in-flight VLM call returning, up to
+`request_timeout_s`), during which the dialog has already closed and the
+row lingers with no progress indicator. Functionally correct, but it looks
+unresponsive. A pending/disabled state on the row would be the fix.
+
+**Unrelated observation:** `DELETE /index?path=…` matches via
+`starts_with(file_path, …)`, so a path whose slash direction differs from
+what discovery stored (`C:/…` vs `C:\…`) silently matches nothing and
+returns `{"deletedCount":0}` with HTTP 200 instead of erroring. The UI
+always passes the OS-native path so it isn't hit in practice, but it cost
+real debugging time here and would bite any other API client.
+
+**Second observation — `tests/integration/` is not isolated from
+pre-existing database rows.** After the live UI session above, 4 integration
+tests failed against the same database; each still passed *individually*,
+and all 4 passed together again after truncating. The live backend had left
+100 `jobs` + 100 `metadata_buffer` rows behind. Worth stating plainly
+because the failure presents exactly like a code regression and isn't one —
+the first hypothesis (a live server's worker threads racing the tests for
+jobs) was also wrong, disproved by stopping the server and seeing the same
+4 failures. Only clearing the leftover rows fixed it. Workaround and
+truncate snippet documented in `docs/DEVELOPMENT_WORKFLOW.md`; the real fix
+is per-test setup/teardown, not done here.
+
 ### Known issues
 
 - **Running all four `tests/unit/test_cloud_*.py` files together in one

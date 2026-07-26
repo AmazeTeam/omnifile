@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import base64
 import io
+from pathlib import Path
 
 import pymupdf
 import pytest
 from PIL import Image
 
+from omnifile.config.image_analysis import ImageAnalysisConfig
 from omnifile.config.worker import WorkerConfig
 from omnifile.modules.chunker.infrastructure.chunker import RecursiveChunker
 from omnifile.modules.extractor.infrastructure.extractor import PDFExtractor
@@ -22,8 +24,11 @@ from omnifile.modules.image_analysis.infrastructure.image_encoding import (
     encode_image_data_url,
 )
 from omnifile.modules.image_analysis.infrastructure.openai_vlm import (
+    OpenAICompatibleVisionClient,
+    _classify,
     _extract_json,
     _parse_analysis,
+    _rate_limit_delay,
 )
 from omnifile.modules.shared.schemas import ImageAnalysis, JobStatus
 
@@ -56,6 +61,153 @@ def test_empty_caption_and_text_forces_non_indexable():
 
 def test_extract_json_none_when_absent():
     assert _extract_json("no braces here") is None
+
+
+# ── retry classification + backoff ────────────────────────────────────────
+def _rate_limit_error(retry_after=None):
+    import httpx
+    import openai
+
+    headers = {"retry-after": str(retry_after)} if retry_after is not None else {}
+    response = httpx.Response(429, headers=headers, request=httpx.Request("POST", "http://x"))
+    return openai.RateLimitError("rate limited", response=response, body=None)
+
+
+def test_classify_recognises_rate_limit_error_type():
+    assert _classify(_rate_limit_error()) == "rate_limit"
+
+
+def test_classify_recognises_rate_limit_by_message():
+    assert _classify(RuntimeError("Error code: 429 - rate_limit_exceeded")) == "rate_limit"
+
+
+def test_classify_recognises_truncated_structured_output():
+    assert _classify(RuntimeError("json_validate_failed: bad json")) == "truncated"
+    assert _classify(
+        RuntimeError("max completion tokens reached before generating a valid document")
+    ) == "truncated"
+
+
+def test_classify_falls_back_to_other():
+    assert _classify(RuntimeError("connection reset by peer")) == "other"
+
+
+def test_rate_limit_delay_honors_retry_after_header():
+    assert _rate_limit_delay(_rate_limit_error(retry_after=5), attempt=1, base_backoff_s=2.0) == 5.0
+
+
+def test_rate_limit_delay_backs_off_exponentially_without_header():
+    assert _rate_limit_delay(_rate_limit_error(), attempt=1, base_backoff_s=2.0) == 4.0
+    assert _rate_limit_delay(_rate_limit_error(), attempt=3, base_backoff_s=2.0) == 16.0
+
+
+def test_rate_limit_delay_caps_exponential_backoff():
+    # Never hold a worker thread longer than the inline cap, however many
+    # attempts have gone by.
+    assert _rate_limit_delay(_rate_limit_error(), attempt=10, base_backoff_s=2.0) == 60.0
+
+
+def test_rate_limit_delay_gives_up_when_retry_after_is_too_long():
+    """A tokens-per-DAY exhaustion (Groq: "try again in 33m17s") must not
+    sleep a worker thread for half an hour -- returning None tells the caller
+    to fail to the job-level retry instead."""
+    assert _rate_limit_delay(_rate_limit_error(retry_after=1997), attempt=1, base_backoff_s=2.0) is None
+
+
+def test_long_rate_limit_fails_fast_without_sleeping(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+    client, fake = _vision_client_with_fake_backend(
+        [_rate_limit_error(retry_after=1997), '{"caption":"never reached","text":"","indexable":true}'],
+    )
+    with pytest.raises(Exception):  # noqa: B017 - the RateLimitError is re-raised
+        client._call_with_retries([{"role": "user", "content": "x"}], Path("x.png"))
+    # Gave up after the first attempt: no sleep, no second call.
+    assert sleeps == []
+    assert len(fake.chat.completions.calls) == 1
+
+
+class _FakeMessage:
+    def __init__(self, content):
+        self.content = content
+
+
+class _FakeChoice:
+    def __init__(self, content):
+        self.message = _FakeMessage(content)
+
+
+class _FakeCompletionResponse:
+    def __init__(self, content):
+        self.choices = [_FakeChoice(content)]
+
+
+class _FakeChatCompletions:
+    def __init__(self, results):
+        self._results = list(results)
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        result = self._results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return _FakeCompletionResponse(result)
+
+
+class _FakeChat:
+    def __init__(self, results):
+        self.completions = _FakeChatCompletions(results)
+
+
+class _FakeOpenAIClient:
+    def __init__(self, results):
+        self.chat = _FakeChat(results)
+
+
+def _vision_client_with_fake_backend(results, max_tokens=1024) -> OpenAICompatibleVisionClient:
+    """Real OpenAICompatibleVisionClient, but with its rotator swapped for a
+    fake OpenAI-shaped client -- no network, no real API key needed."""
+    from omnifile.modules.image_analysis.infrastructure.key_rotation import KeyRotator
+
+    config = ImageAnalysisConfig(api_key="fake", max_retries=3, retry_backoff_s=0.001)
+    config.max_tokens = max_tokens
+    client = OpenAICompatibleVisionClient(config)
+    fake = _FakeOpenAIClient(results)
+    client._clients = KeyRotator([(fake, "fake-key")])
+    return client, fake
+
+
+def test_truncation_escalates_max_tokens_on_retry(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+    client, fake = _vision_client_with_fake_backend(
+        [RuntimeError("json_validate_failed"), '{"caption":"ok","text":"","indexable":true}'],
+        max_tokens=1024,
+    )
+    content = client._call_with_retries([{"role": "user", "content": "x"}], Path("x.png"))
+    assert content == '{"caption":"ok","text":"","indexable":true}'
+    assert fake.chat.completions.calls[0]["max_tokens"] == 1024
+    assert fake.chat.completions.calls[1]["max_tokens"] == 2048
+
+
+def test_rate_limit_retry_sleeps_and_rotates_key(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+    client, fake = _vision_client_with_fake_backend(
+        [_rate_limit_error(retry_after=7), '{"caption":"ok","text":"","indexable":true}'],
+    )
+    content = client._call_with_retries([{"role": "user", "content": "x"}], Path("x.png"))
+    assert content == '{"caption":"ok","text":"","indexable":true}'
+    assert sleeps == [7.0]
+
+
+def test_exhausting_all_retries_reraises_last_exception():
+    client, fake = _vision_client_with_fake_backend(
+        [RuntimeError("boom 1"), RuntimeError("boom 2"), RuntimeError("boom 3")],
+    )
+    with pytest.raises(RuntimeError, match="boom 3"):
+        client._call_with_retries([{"role": "user", "content": "x"}], Path("x.png"))
+    assert len(fake.chat.completions.calls) == 3
 
 
 # ── image encoding ────────────────────────────────────────────────────────

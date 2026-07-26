@@ -89,6 +89,28 @@ metadata_buffer, vector_buffer, vectors` means the database is not ours —
 create a fresh one rather than adopting it (and don't drop the existing one;
 it may be another branch's working data).
 
+**Don't share a database between the test suite and a running backend.**
+`tests/integration/` is not isolated from pre-existing rows: it passes on a
+clean database and fails once one has been used for anything else. Observed
+concretely — the full suite went 237 passed / 0 failed on a fresh database,
+then 4 integration tests failed against that same database after a live
+`apps/api` session left 100 `jobs` + 100 `metadata_buffer` rows behind. Each
+failing test still passed *individually*; only running them against dirty
+state broke them, which makes this look like a code regression when it
+isn't. Either point live/manual runs at their own database, or truncate
+before a suite run:
+
+```bash
+python -c "
+from omnifile.config.env import load_local_env; load_local_env()
+import os, psycopg
+with psycopg.connect(os.environ['METADATA_DATABASE_URL'], autocommit=True) as c, c.cursor() as cur:
+    cur.execute('TRUNCATE jobs, metadata_buffer, chunks_buffer, vector_buffer, metadata, chunks, vectors, extracted_images CASCADE')"
+```
+
+(Fixing the tests to set up and tear down their own state properly would be
+the real solution; this is the workaround until then.)
+
 **Frontend** (`pnpm`, from `omnifile/apps/ui`):
 `pnpm build && pnpm lint && pnpm test` before considering any UI change
 done. `pnpm format:check` currently has pre-existing repo-wide drift (see
@@ -152,3 +174,37 @@ documents every variable's name and purpose with no real values. If a
 secret is ever accidentally pasted into a chat/log, rotate it — don't just
 remove it from the transcript, since a transcript isn't a secure store
 either.
+
+## Startup noise that's expected, not a problem
+
+Two things print on every `apps/api`/`apps/worker` startup that look like
+they need fixing and don't:
+
+- **`Warning: You are sending unauthenticated requests to the HF Hub. ...`**
+  — printed by `hf_xet` (Hugging Face's accelerated download backend,
+  pulled in transitively by `sentence-transformers`), not by any OmniFile
+  code. `LocalEmbeddingService`
+  (`modules/embedding/infrastructure/local_embedding.py`) just calls
+  `SentenceTransformer(model_name)` with no `HF_TOKEN`/auth configured
+  anywhere in this repo -- that's the intended default, not an oversight.
+  The embedding model (`sentence-transformers/all-MiniLM-L6-v2`) and the
+  reranker (`cross-encoder/ms-marco-MiniLM-L-6-v2`) are both public models
+  needing no auth to use.
+  - **`HF_TOKEN` is optional**, not expected for normal desktop dev.
+    It only raises the anonymous rate limit on Hub API calls -- worth
+    setting (any free Hugging Face account token) if you're restarting the
+    backend often enough on a fresh cache to actually hit that limit; skip
+    it otherwise.
+  - The warning fires even when the model is **already cached locally**
+    (`~/.cache/huggingface/hub/`) and no re-download happens -- `hf_xet`
+    still does a lightweight Hub check on load, which is what the "Loading
+    weights: 100%" line right after it is timing, not a fresh download.
+    If you want to skip that check entirely once your models are cached
+    (faster startup, works fully offline, but the *first* run on a machine
+    with nothing cached yet will fail), set `HF_HUB_OFFLINE=1` in `.env`.
+    Not the default, since it would break first-time setup.
+- **`GET / HTTP/1.1 404` / `GET /favicon.ico HTTP/1.1 404`** — expected.
+  `apps/api/main.py` registers exactly one top-level route, `GET /health`;
+  there is no `/` page or favicon to serve (see `main.py`). These are just
+  a browser's own auto-requests when you open the API's origin directly,
+  not the frontend, which never requests either path.

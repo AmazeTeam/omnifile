@@ -56,9 +56,27 @@ export async function getIndexStatus(): Promise<IndexStatus> {
   return asJson<IndexStatus>(response);
 }
 
-export async function removeFolder(path: string): Promise<{ deletedCount: number }> {
+export interface RemoveFolderResult {
+  deletedCount: number;
+  /** True when an active indexing run had to be cancelled to do this. */
+  cancelled: boolean;
+}
+
+/** ``cancel`` opts into stopping an active indexing run before removing --
+ * without it, the backend refuses (409) while any file under this path is
+ * still mid-pipeline, since deleting out from under a live worker thread is
+ * a real foreign-key race (chunks_buffer_job_id_fkey). See indexing.py.
+ *
+ * The backend only actually stops anything when there IS in-flight work
+ * under this exact path, so passing cancel is safe even for an idle folder
+ * -- it never disturbs an unrelated run. */
+export async function removeFolder(
+  path: string,
+  options?: { cancel?: boolean }
+): Promise<RemoveFolderResult> {
   const url = new URL("/index", getApiBaseUrl());
   url.searchParams.set("path", path);
+  if (options?.cancel) url.searchParams.set("cancel", "true");
   const response = await fetch(url, { method: "DELETE" });
-  return asJson<{ deletedCount: number }>(response);
+  return asJson<RemoveFolderResult>(response);
 }

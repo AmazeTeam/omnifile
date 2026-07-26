@@ -21,16 +21,28 @@ interface RemoveFolderDialogProps {
  * which source is pending. Copy is explicit about what does and doesn't
  * happen: the original files on disk are untouched, only their indexed
  * content stops being searchable/askable.
+ *
+ * A source still ``indexing`` gets different copy and passes cancel: true --
+ * removing it means stopping the active run first (see real-library.ts /
+ * indexing.py's DELETE /index?cancel=true), not just deleting rows out from
+ * under a worker thread that's still writing to them.
  */
 export function RemoveFolderDialog({ source, onConfirm, onOpenChange }: RemoveFolderDialogProps) {
+  const isIndexing = source?.health === "indexing";
   return (
     <Dialog open={source !== null} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Remove {source?.displayName}?</DialogTitle>
+          <DialogTitle>
+            {isIndexing ? "Indexing is still in progress" : `Remove ${source?.displayName}?`}
+          </DialogTitle>
           <DialogDescription>
-            Your original files are not deleted or modified. Their content will disappear from
-            Search and Ask until this folder is added again.
+            {isIndexing
+              ? `Cancel indexing and remove ${source?.displayName}? Files already indexed before ` +
+                "cancelling will be removed along with the rest. Your original files on disk are " +
+                "not deleted or modified."
+              : "Your original files are not deleted or modified. Their content will disappear " +
+                "from Search and Ask until this folder is added again."}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -44,7 +56,7 @@ export function RemoveFolderDialog({ source, onConfirm, onOpenChange }: RemoveFo
               onOpenChange(false);
             }}
           >
-            Remove folder
+            {isIndexing ? "Cancel indexing and remove" : "Remove folder"}
           </Button>
         </DialogFooter>
       </DialogContent>

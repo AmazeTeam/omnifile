@@ -21,6 +21,7 @@ from omnifile.apps.api.dependencies import (
     get_metadata_db,
     get_vector_store,
 )
+from omnifile.modules.shared.schemas import JobStatus
 
 if TYPE_CHECKING:
     from omnifile.modules.buffer.contracts.buffer import IJobQueue
@@ -56,6 +57,13 @@ class IndexStatusOut(BaseModel):
 
 class RemoveResult(BaseModel):
     deletedCount: int
+    # Whether an active indexing run actually had to be cancelled to do this.
+    # The caller can't reliably predict it: the frontend's per-source
+    # "indexing" health is derived from has_active_jobs(), which is global
+    # rather than path-scoped, so it can read "done" while jobs under this
+    # specific folder are still in flight. Reporting what really happened
+    # lets the UI tell the truth instead of guessing.
+    cancelled: bool = False
 
 
 @router.post("/index", status_code=202)
@@ -92,14 +100,60 @@ def index_status(
     return _status_out(engine, jobs_queue)
 
 
+_TERMINAL_STATUSES = {JobStatus.DONE.value, JobStatus.FAILED.value}
+
+
 @router.delete("/index")
 def remove_folder(
     path: str,
+    cancel: bool = False,
+    engine: "ITextIndexingEngine" = Depends(get_indexing_engine),
     metadata_db: "MetadataDB" = Depends(get_metadata_db),
     chunk_store: "ChunkStore" = Depends(get_chunk_store),
     jobs_queue: "IJobQueue" = Depends(get_jobs_queue),
     vector_store: "IVectorStore" = Depends(get_vector_store),
 ) -> RemoveResult:
+    # A worker thread can be holding a job under this path right now -- an
+    # ImageWorker mid-VLM-call, about to write chunks once it returns.
+    # Deleting the jobs row out from under it doesn't stop the thread; it
+    # just makes chunks_buffer.save_many's job_id foreign key violate a
+    # moment later (confirmed live: chunks_buffer_job_id_fkey). So when
+    # anything under this path is still mid-pipeline, either refuse (default)
+    # or actually cancel first (cancel=True) -- never delete out from under
+    # a live worker.
+    in_flight = [
+        row
+        for row in jobs_queue.list_by_path_prefix(path)
+        if row.get("status") not in _TERMINAL_STATUSES
+    ]
+    if in_flight and not cancel:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{len(in_flight)} file(s) under this folder are still being "
+                "indexed. Wait for indexing to finish before removing it."
+            ),
+        )
+    if in_flight and cancel:
+        # engine.stop() is a REAL drain, not just a signal: WorkerOrchestrator
+        # .stop() sets its stop flag, then joins every worker thread, and a
+        # thread's loop only checks that flag *between* run_once() calls --
+        # so join() blocks until whatever run_once() call is currently in
+        # flight (e.g. a VLM call for this exact folder) actually finishes
+        # and returns. Discovery is halted and joined the same way. By the
+        # time stop() returns, nothing is claimed and nothing is writing --
+        # the deletion below (which re-queries job state fresh) is race-free.
+        # This backend only ever runs one indexing pass at a time (Library's
+        # queue lives entirely on the frontend), so stopping the whole
+        # engine to cancel "the" active run is exactly as scoped as it needs
+        # to be -- there is no *other* run to disturb.
+        logger.info(
+            "Cancelling active indexing to remove %s (%d in-flight job(s)).",
+            path, len(in_flight),
+        )
+        engine.stop()
+    cancelled = bool(in_flight and cancel)
+
     # Two different sets of job_ids, and both matter: a job that reached
     # "done" has real metadata/chunks/vectors to clean up (found via
     # MetadataDB, the permanent store). A job that FAILED never reaches
@@ -129,12 +183,13 @@ def remove_folder(
         jobs_queue.delete_by_job_id(job_id)
 
     logger.info(
-        "Removed %d indexed file(s) and %d job record(s) under %s, including vectors.",
+        "Removed %d indexed file(s) and %d job record(s) under %s, including vectors%s.",
         len(done_job_ids),
         len(all_job_ids),
         path,
+        " (cancelled an active run first)" if cancelled else "",
     )
-    return RemoveResult(deletedCount=len(done_job_ids))
+    return RemoveResult(deletedCount=len(done_job_ids), cancelled=cancelled)
 
 
 def _np_int64(ids: list[int]):
