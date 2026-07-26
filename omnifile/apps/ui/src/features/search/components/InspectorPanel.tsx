@@ -2,6 +2,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/shared/empty-state";
+import { fileNameOf, fileTypeOf } from "@/features/search/lib/file-type";
 import type { GroupedSearchResult } from "@/features/search/lib/group-results";
 import { highlightMatches } from "@/features/search/lib/highlight";
 import { runPlatformAction } from "@/lib/platform-action";
@@ -14,17 +15,22 @@ interface InspectorPanelProps {
 
 function formatDate(iso: string | undefined): string {
   if (!iso) return "—";
-  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(
-    new Date(iso)
-  );
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(new Date(iso));
 }
 
-function extensionOf(path: string): string {
-  const name = path.split(/[\\/]/).pop() ?? path;
-  const ext = name.split(".").pop();
-  return ext && ext !== name ? ext.toUpperCase() : "DOC";
-}
-
+/**
+ * Same fields as before (Path/Page/Section/Modified/Indexed/Type), same
+ * three actions (Open/Reveal/Copy Path) -- both are exactly what apps/api's
+ * /search response and the desktop platform adapter actually support
+ * today. No cloud-specific actions ("Open in Google Drive", "Copy Link"):
+ * neither the cloud backend's search response nor any platform adapter
+ * exposes a Drive link, so adding them would be new, unimplemented
+ * functionality, not a UI change -- see docs/UI_ARCHITECTURE.md.
+ */
 export function InspectorPanel({ group, query }: InspectorPanelProps) {
   if (!group) {
     return (
@@ -35,42 +41,52 @@ export function InspectorPanel({ group, query }: InspectorPanelProps) {
   }
 
   const { best } = group;
-  const fileName = best.path.split(/[\\/]/).pop() ?? best.path;
+  const fileName = fileNameOf(best.path);
+  const fileType = fileTypeOf(best.path);
 
   return (
-    <div className="flex h-full flex-col p-5">
-      <p className="mb-1 font-mono text-[0.62rem] tracking-wide text-muted-foreground uppercase">
-        Document
-      </p>
-      <h2 className="mb-4 truncate text-base font-bold" title={fileName}>
-        {fileName}
-      </h2>
-
-      <dl className="grid grid-cols-2 gap-x-6 text-xs">
-        <div className="flex flex-col gap-1.5">
-          <MetaRow label="Path" value={best.path} title={best.path} />
-          <MetaRow label="Page" value={best.pageNumber != null ? String(best.pageNumber) : "—"} />
-          <MetaRow label="Section" value={best.sectionTitle ?? "—"} />
+    <div className="flex h-full flex-col">
+      {/* Scrolls independently of the fixed action bar below -- a long
+          matched-text passage must never push Open/Reveal/Copy Path
+          off-screen. */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        <div className="mb-4 flex items-start gap-3">
+          <span
+            className={`flex size-10 shrink-0 items-center justify-center rounded-md ${fileType.badgeClassName}`}
+          >
+            <fileType.icon className="size-5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <p className="font-mono text-[0.62rem] tracking-wide text-muted-foreground uppercase">
+              Document
+            </p>
+            <h2 className="truncate text-base font-bold text-foreground" title={fileName}>
+              {fileName}
+            </h2>
+          </div>
         </div>
-        <div className="flex flex-col gap-1.5">
+
+        <dl className="flex flex-col gap-1.5 text-xs">
+          <MetaRow label="Path" value={best.path} title={best.path} mono />
           <MetaRow label="Modified" value={formatDate(best.modifiedAt)} />
           <MetaRow label="Indexed" value={formatDate(best.indexedAt)} />
-          <MetaRow label="Type" value={extensionOf(best.path)} />
-        </div>
-      </dl>
+          <MetaRow label="Page" value={best.pageNumber != null ? String(best.pageNumber) : "—"} />
+          <MetaRow label="Section" value={best.sectionTitle ?? "—"} />
+          <MetaRow label="Type" value={fileType.label} />
+        </dl>
 
-      <div className="my-4 h-px bg-border" />
+        <div className="my-4 h-px bg-border" />
 
-      <p className="mb-2 font-mono text-[0.64rem] tracking-wide text-accent uppercase">
-        Matched text
-      </p>
-      <p className="text-sm leading-relaxed [&_mark]:rounded-sm [&_mark]:bg-accent/15 [&_mark]:px-0.5 [&_mark]:font-semibold [&_mark]:text-accent [&_mark]:not-italic">
-        {highlightMatches(best.text, query)}
-      </p>
+        <p className="mb-2 font-mono text-[0.64rem] tracking-wide text-accent uppercase">
+          Matched text
+        </p>
+        <p className="text-sm leading-relaxed text-foreground [&_mark]:rounded-sm [&_mark]:bg-accent/25 [&_mark]:px-0.5 [&_mark]:font-bold [&_mark]:text-accent [&_mark]:not-italic">
+          {highlightMatches(best.text, query)}
+        </p>
+      </div>
 
-      <div className="mt-auto flex gap-2 pt-5">
+      <div className="flex shrink-0 gap-2 border-t border-border bg-card p-4">
         <Button
-          size="sm"
           onClick={() =>
             runPlatformAction(() => platform.openFile({ path: best.path }), "open the file")
           }
@@ -78,16 +94,14 @@ export function InspectorPanel({ group, query }: InspectorPanelProps) {
           Open
         </Button>
         <Button
-          size="sm"
           variant="outline"
           onClick={() =>
             runPlatformAction(() => platform.revealFile({ path: best.path }), "reveal the file")
           }
         >
-          Reveal
+          Reveal in Folder
         </Button>
         <Button
-          size="sm"
           variant="ghost"
           onClick={async () => {
             await navigator.clipboard.writeText(best.path);
@@ -101,13 +115,26 @@ export function InspectorPanel({ group, query }: InspectorPanelProps) {
   );
 }
 
-function MetaRow({ label, value, title }: { label: string; value: string; title?: string }) {
+function MetaRow({
+  label,
+  value,
+  title,
+  mono,
+}: {
+  label: string;
+  value: string;
+  title?: string;
+  mono?: boolean;
+}) {
   return (
     <div className="flex items-baseline justify-between gap-3 border-b border-border-subtle pb-1.5">
-      <dt className="font-mono text-[0.64rem] tracking-wide text-muted-foreground uppercase">
+      <dt className="shrink-0 font-mono text-[0.64rem] tracking-wide text-muted-foreground uppercase">
         {label}
       </dt>
-      <dd className="truncate text-right font-semibold" title={title}>
+      <dd
+        className={`truncate text-right font-semibold text-foreground ${mono ? "font-mono text-[0.7rem]" : ""}`}
+        title={title}
+      >
         {value}
       </dd>
     </div>

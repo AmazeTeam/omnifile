@@ -130,6 +130,18 @@ genuinely the same experience regardless of backend: depend only on
 `backend-mode.ts`, and the mode-agnostic page needs to know nothing about
 which backend is active.
 
+**Known gap, not a bug:** a search result's Inspector actions (Open, Reveal
+in Folder, Copy Path) are the same three in both modes because that's all
+`PlatformAdapter` (`lib/platform/`) exposes today — there is no
+cloud-specific "Open in Google Drive" / "Copy Link" action anywhere in the
+codebase to wire in. Cloud search results' `path` is whatever the desktop
+platform adapter's `openFile`/`revealFile` were built for (a real local
+path); it hasn't been audited for what that actually resolves to for a
+Drive-backed result. Don't add Drive-specific actions without first
+building the capability (a real Drive `webViewLink` surfaced through
+`apps/api_cloud`'s search response) — a button with no backing action is
+worse than no button.
+
 ## Testing
 
 `pnpm build` (tsc + vite build), `pnpm lint` (eslint — 4 pre-existing

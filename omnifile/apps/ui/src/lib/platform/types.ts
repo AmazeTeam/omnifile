@@ -37,6 +37,11 @@ export interface PlatformAdapter {
   openFile(reference: FileReference): Promise<void>;
   /** Reveal a file in its containing folder (Explorer/Finder). */
   revealFile(reference: FileReference): Promise<void>;
+  /** A URL an <img> can load for a local file, for image-result
+   * thumbnails. `null` when the environment can't provide one (e.g. the
+   * web adapter, with no filesystem to read) -- callers fall back to the
+   * file-type icon, never a broken image or a placeholder box. */
+  getAssetUrl(reference: FileReference): string | null;
   getPlatformCapabilities(): PlatformCapabilities;
 }
 

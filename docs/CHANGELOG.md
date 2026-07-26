@@ -7,6 +7,60 @@ commit for the full diff and reasoning.
 
 ---
 
+## Search UI: result hierarchy, file-type colors, image thumbnails
+
+Visual/structural pass over Search's results list and Inspector panel —
+same two-column `SearchWorkspace` layout, same search bar, same
+search/metadata/Open/Reveal/Copy Path functionality. No backend changes.
+
+- **New `features/search/lib/file-type.ts`** — one place mapping a file
+  extension to a label, a `lucide-react` icon, and a fixed identity color
+  (red=PDF, blue=Word, orange=PowerPoint, green=CSV, purple=image,
+  slate=plain text — the same convention Explorer/Office file icons use).
+  Both `ResultRow` and `InspectorPanel` had their own inline
+  `extensionOf`/`fileNameOf` duplicated before this; consolidated.
+- **Result rows**: colored file-type badge replaces the flat mono-color
+  tag; per-file match count added (`group.chunks.length`, already
+  computed, just not shown before); highlight styling bumped from
+  `font-semibold` to `font-bold` at higher background opacity for
+  "highlight the searched term more clearly."
+- **Image thumbnails**: `PlatformAdapter` gained `getAssetUrl(reference)` —
+  the desktop adapter uses Tauri's `convertFileSrc` (already permitted by
+  `tauri.conf.json`'s CSP `img-src ... asset: https://asset.localhost`,
+  unused until now) to turn a local path into a loadable `<img src>`; the
+  web adapter returns `null` (no filesystem to read from a browser tab).
+  An image result shows the real thumbnail when available, the purple
+  file-type icon otherwise — never a broken image or a placeholder box.
+- **Inspector panel**: reordered fields to the requested hierarchy (Path →
+  Modified → Indexed → Page → Section → Type → Matched text), added the
+  same file-type badge as the results list, and split the pane into an
+  independently-scrolling content area plus a `shrink-0` action bar so a
+  long matched-text passage can never push Open/Reveal/Copy Path off
+  screen.
+- **Desktop and cloud both verified** to use the identical three actions
+  (Open, Reveal in Folder, Copy Path) — confirmed neither
+  `apps/api_cloud`'s search response nor any platform adapter has a Drive
+  link to wire up "Open in Google Drive"/"Copy Link" with, so those were
+  **not** added (would be new, unimplemented functionality, not a UI
+  change). Documented as a known gap in `docs/UI_ARCHITECTURE.md` rather
+  than silently dropped or faked.
+
+**Verified:** `pnpm test` — 20/20 passing (all pre-existing
+highlight/group-results/selection/SearchPage tests still green against the
+new components). `tsc`/`lint`/`build` all clean. Live, through the real
+running UI against a freshly indexed folder: a `.txt` result showed the
+slate TXT badge, 4 highlighted occurrences of the query term, and "1
+match"; a `.png` result — indexed and VLM-captioned for real — showed the
+purple image badge (thumbnail correctly absent in this browser-tab test
+environment, which has no Tauri asset access, confirming the fallback path
+rather than a broken image); the Inspector showed all six metadata fields
+in the requested order plus the three real actions. Cloud backend
+reconfirmed importable and unaffected (`apps/api_cloud.main` loads clean);
+Search/Inspector have zero mode-specific code, so this applies identically
+to both without a separate cloud pass.
+
+---
+
 ## Home page: restyled to match the approved reference design
 
 Visual/structural pass only — no functional, routing, or data changes to
@@ -43,6 +97,72 @@ and the Search quick-action card navigates to the real Search screen via
 the same shared query store as before this pass.
 
 Commit: `1898d06`
+
+---
+
+## Cloud: indexing cancel + per-tenant Settings AI section (feature parity)
+
+**Context:** continuing the desktop/cloud feature-parity pass below, two of
+the three gaps it identified as missing (not buggy) functionality.
+
+**1. No way to cancel an in-progress cloud indexing run.** Newly relevant:
+the previous entry means Drive indexing can now actually hit slow,
+rate-limited VLM calls the same way desktop's image indexing does, which is
+exactly what desktop needed a cancel action for.
+
+**Fix:** `POST /index/cancel` (`apps/api_cloud/routes/index.py`) stops the
+tenant's active run via `engine.stop()` — a real drain (every worker thread
+joined, so an in-flight VLM call finishes first), a safe no-op if nothing is
+running, same semantics desktop's `DELETE /index` already relies on. Cloud
+has no per-path "remove folder" concept (one tenant, one Drive folder), so
+cancelling is the whole capability needed, not cancel-then-delete.
+`CloudIndexPanel` shows a "Cancel indexing" button while a run is active.
+
+**2. Cloud had no `/settings` route** (AI provider/model/temperature),
+already flagged as open work in `apps/api_cloud/HANDOFF.md`'s "Next
+milestone" section.
+
+**Fix:** `apps/api_cloud/routes/settings.py` (new) — same
+`GET/POST /settings` + `POST /settings/test-connection` shape as desktop,
+but scoped per-tenant instead of one process-wide config.
+`TenantServices` gained `generation_config`/`retrieval_config`/`provider`
+fields (same defaults desktop's `app.state` starts with — `GenerationConfig()`
+→ Groq), mutated in place on `POST /settings` so it actually rebuilds that
+tenant's `AnswerService` (matches desktop's own `_rebuild_answer_service`
+reasoning — a value nobody reads isn't a real settings toggle).
+
+`SettingsIn`/`SettingsOut`/`TestConnectionResult` moved into
+`apps/api_shared/wire.py` (byte-identical shape between the two apps — same
+pattern Milestone 6 used for search/ask) with desktop's route refactored to
+import them instead of duplicating; no behavior change there.
+
+**One real, separate bug found while wiring the frontend:** `real-settings.ts`
+never sent `credentials`, unlike `real-search.ts`/`real-ask.ts`. Harmless
+against desktop's cookie-less `apps/api`, but would have silently failed
+CORS against cloud's credentialed `apps/api_cloud` the same way the earlier
+"Desktop Search/Ask: fixed Failed to fetch" bug did — fixed by calling
+`getFetchCredentials()` like the other two clients already do.
+`SettingsPage`'s AI/Advanced sections now render in both modes, gated on
+"signed in" (cloud) / "always" (desktop) instead of "desktop only"; the
+`["settings"]` query key gained `cloudModeEnabled` so switching modes can't
+show one mode's cached config while the other is active.
+
+**Verified:** `pytest tests/unit/test_cloud_settings_routes.py` — 4 passed
+(auth required, fresh-tenant defaults, `defaultTopK` update persists,
+provider-switch resets to that provider's defaults). A 5th cross-tenant
+isolation test was removed after it reliably hit this environment's already-
+documented Python 3.14 native access-violation on a second real
+embedding-model load in one pytest process (see HANDOFF.md's "Known
+issues") — not a defect in this feature; tenant isolation is already
+structurally proven by `test_cloud_tenant_isolation.py` for the same
+`TenantServiceRegistry` every field here rides on. `tsc -b --noEmit` and
+`eslint .` both clean, same 4 pre-existing warnings, no new ones. Desktop
+import isolation reconfirmed (`import omnifile.apps.api.main` still loads
+zero `api_cloud` modules). Not live-verified against a real Groq/Ollama
+round-trip or a real signed-in browser session in this environment — see
+manual test plan.
+
+Commit: `c63fdb2`
 
 ---
 
