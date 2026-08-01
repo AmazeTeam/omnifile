@@ -1,15 +1,15 @@
+import { getApiBaseUrl, getFetchCredentials } from "./backend-mode";
 import type { AskOptions, StreamedAnswer } from "./client";
 import type { Answer, AnswerDelta } from "./types";
 
 /**
- * The real streaming client for apps/api/routes/ask.py's Server-Sent Events.
- * Hand-written for the same reason real-search.ts is: one route isn't worth
- * an OpenAPI toolchain yet. Parses SSE frames off the raw response body
- * rather than the browser's native EventSource, which only supports GET --
- * this needs POST (a question can be arbitrarily long) and cancellation.
+ * apps/api/routes/ask.py (desktop) and apps/api_cloud/routes/ask.py (cloud)
+ * expose the identical SSE contract -- getApiBaseUrl() (backend-mode.ts) is
+ * the only thing that decides which backend this talks to. Parses SSE
+ * frames off the raw response body rather than the browser's native
+ * EventSource, which only supports GET -- this needs POST (a question can
+ * be arbitrarily long) and cancellation.
  */
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
-
 interface SseFrame {
   event: string;
   data: unknown;
@@ -27,11 +27,15 @@ function parseFrame(frame: string): SseFrame | null {
 }
 
 export async function realAsk(question: string, opts: AskOptions = {}): Promise<StreamedAnswer> {
-  const response = await fetch(new URL("/ask", API_BASE_URL), {
+  const response = await fetch(new URL("/ask", getApiBaseUrl()), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ question, topK: opts.topK ?? 5 }),
     signal: opts.signal,
+    // See getFetchCredentials: cloud needs the session cookie, desktop must
+    // not request credentials (apps/api sets no allow_credentials, so an
+    // "include" request fails CORS -- here at the preflight).
+    credentials: getFetchCredentials(),
   });
 
   if (!response.ok || !response.body) {

@@ -4,11 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useLibraryStore } from "@/features/library/state/library-store";
 import { apiClient } from "@/lib/api";
 import {
   BACKEND_HEALTHY,
   BACKEND_UNAVAILABLE,
-  EMPTY_LIBRARY,
   INDEXING_COMPLETED,
   NO_SEARCH_RESULTS,
   SEARCH_RESULTS,
@@ -32,7 +32,10 @@ function renderSearchPage() {
 describe("SearchPage", () => {
   beforeEach(() => {
     vi.spyOn(apiClient, "getBackendHealth").mockResolvedValue(BACKEND_HEALTHY);
-    vi.spyOn(apiClient, "listSources").mockResolvedValue(INDEXING_COMPLETED);
+    // SearchPage reads "is anything indexed" from useLibraryStore directly
+    // (the real, persisted Source state Library itself renders), not a
+    // mocked apiClient call -- seed that store the same way, per test.
+    useLibraryStore.setState({ sources: INDEXING_COMPLETED, queue: [] });
     // apiClient.search now hits a real endpoint in production (real-search.ts) --
     // give every test a safe default so forgetting to spy on it doesn't silently
     // attempt a real network call; individual tests override this as needed.
@@ -41,14 +44,16 @@ describe("SearchPage", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    useLibraryStore.setState({ sources: [], queue: [] });
   });
 
-  it("redirects intent to Library when nothing is indexed yet", async () => {
-    vi.spyOn(apiClient, "listSources").mockResolvedValue(EMPTY_LIBRARY);
+  it("shows the real empty state (with a real Add Folder action) when nothing is indexed yet", async () => {
+    useLibraryStore.setState({ sources: [], queue: [] });
 
     renderSearchPage();
 
-    expect(await screen.findByText("Nothing indexed yet")).toBeInTheDocument();
+    expect(await screen.findByText("No documents indexed yet")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add Folder" })).toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
   });
 
@@ -107,9 +112,10 @@ describe("SearchPage", () => {
   });
 
   it("surfaces the indexing banner without blocking search", async () => {
-    vi.spyOn(apiClient, "listSources").mockResolvedValue([
-      { id: "s1", path: "C:\\A", displayName: "A", health: "indexing", progress: 0.5 },
-    ]);
+    useLibraryStore.setState({
+      sources: [{ id: "s1", path: "C:\\A", displayName: "A", health: "indexing", progress: 0.5 }],
+      queue: [],
+    });
 
     renderSearchPage();
 

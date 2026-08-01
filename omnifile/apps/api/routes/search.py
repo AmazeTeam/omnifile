@@ -13,9 +13,9 @@ import logging
 from typing import TYPE_CHECKING, Optional
 
 from fastapi import APIRouter, Depends, Request, Query as QueryParam
-from pydantic import BaseModel
 
 from omnifile.apps.api.dependencies import get_metadata_db, get_search_service
+from omnifile.apps.api_shared.wire import SearchResultOut
 from omnifile.modules.shared.schemas import Query, SearchStrategy
 
 if TYPE_CHECKING:
@@ -26,28 +26,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-class SearchResultOut(BaseModel):
-    """Explicit camelCase fields, not alias-generated -- keeps this first real
-    endpoint's wire shape directly inspectable rather than routed through
-    Pydantic's alias machinery. Mirrors lib/api/types.ts's SearchResult
-    exactly; keep the two in sync by hand until an OpenAPI-generated client
-    replaces this file's hand-written counterpart on the frontend.
-    """
-
-    vectorId: int
-    jobId: str
-    chunkIndex: int
-    text: str
-    score: float
-    rank: int
-    sources: list[str]
-    pageNumber: Optional[int] = None
-    sectionTitle: Optional[str] = None
-    path: str
-    modifiedAt: Optional[str] = None
-    indexedAt: Optional[str] = None
 
 
 @router.get("/search", response_model=list[SearchResultOut])

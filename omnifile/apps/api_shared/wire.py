@@ -1,0 +1,141 @@
+"""
+Shared API wire-contracts: desktop (apps/api) and cloud (apps/api_cloud)
+both expose /search and /ask with byte-identical response shapes, because
+both sit on top of the same shared-core dataclasses (modules/shared/schemas.py's
+SearchResult/Answer). Before this module existed, each app defined its own
+copy of these Pydantic models -- this is the single source of truth both
+import from instead.
+
+Boundary, deliberately narrow:
+    - This is NOT business logic and NOT a home for anything platform-
+      specific. It only exists because two apps happen to need the identical
+      wire shape for the identical underlying data.
+    - Neither app imports from the other (apps/api_cloud never imports
+      apps/api and vice versa -- a hard rule, see both apps' HANDOFF docs).
+      They both import from this third, neutral package instead.
+    - Where the two apps' needs genuinely differ (e.g. IndexStatusOut --
+      desktop's has per-file failedFiles, cloud's has filesDownloaded from
+      Drive), each app keeps its own model. Don't force artificial parity
+      here; only what's actually identical belongs in this file.
+    - No new dependency: fastapi/pydantic are already base dependencies
+      (apps/api needs them without the `cloud` extra installed).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, Optional
+
+from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from omnifile.modules.agentic.domain.entities import SchemeFolder
+
+
+class SearchResultOut(BaseModel):
+    """Mirrors modules/shared/schemas.py's SearchResult, camelCased for the
+    frontend, with metadata (path/modifiedAt/indexedAt) joined in server-side
+    by each app's own /search route -- the join itself isn't shared (desktop
+    and cloud each resolve it against their own MetadataDB), only this
+    output shape is."""
+
+    vectorId: int
+    jobId: str
+    chunkIndex: int
+    text: str
+    score: float
+    rank: int
+    sources: list[str]
+    pageNumber: Optional[int] = None
+    sectionTitle: Optional[str] = None
+    path: str
+    modifiedAt: Optional[str] = None
+    indexedAt: Optional[str] = None
+
+
+class AskRequest(BaseModel):
+    question: str
+    topK: int = 5
+
+
+Provider = Literal["groq", "ollama"]
+
+
+class SettingsOut(BaseModel):
+    """GenerationConfig + RetrievalConfig.default_top_k, camelCased --
+    identical shape whether the underlying config is desktop's one
+    process-wide app.state or cloud's one-per-tenant TenantServices; each
+    app's own route resolves which scope 'current' means before building
+    this. See docs/SETTINGS_ARCHITECTURE.md."""
+
+    provider: Provider
+    model: str
+    baseUrl: str
+    temperature: float
+    maxTokens: int
+    contextTokens: int
+    defaultTopK: int
+    apiKeyPresent: bool
+
+
+class SettingsIn(BaseModel):
+    provider: Provider | None = None
+    model: str | None = None
+    baseUrl: str | None = None
+    temperature: float | None = None
+    maxTokens: int | None = None
+    contextTokens: int | None = None
+    defaultTopK: int | None = None
+
+
+class TestConnectionResult(BaseModel):
+    success: bool
+    latencyMs: Optional[int] = None
+    message: str
+
+
+class OrganizeFileOut(BaseModel):
+    path: str
+    name: str
+
+
+class OrganizeFolderOut(BaseModel):
+    name: str
+    rationale: str
+    files: list[OrganizeFileOut]
+
+
+class OrganizeResponse(BaseModel):
+    """The read-only clustering view's whole response -- desktop and cloud's
+    /organize routes both build this from a modules/agentic Plan.scheme (the
+    LangGraph organization agent's plan() output), the only difference being
+    which folder that Plan was computed over. See routes/organize.py in each
+    app for how that folder is resolved (a request-supplied path for desktop,
+    the tenant's own last-indexed Drive download for cloud)."""
+
+    folders: list[OrganizeFolderOut]
+    warnings: list[str]
+
+    @classmethod
+    def from_scheme(
+        cls, scheme: list["SchemeFolder"], warnings: list[str]
+    ) -> "OrganizeResponse":
+        return cls(
+            folders=[
+                OrganizeFolderOut(
+                    name=sf.name,
+                    rationale=sf.rationale,
+                    files=[
+                        OrganizeFileOut(path=str(p), name=Path(p).name) for p in sf.file_paths
+                    ],
+                )
+                for sf in scheme
+            ],
+            warnings=warnings,
+        )
+
+
+def sse_frame(event: str, data: dict) -> str:
+    """One Server-Sent Events frame. Both apps' /ask routes stream identical
+    event types (delta/done/error) over this exact wire format."""
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"

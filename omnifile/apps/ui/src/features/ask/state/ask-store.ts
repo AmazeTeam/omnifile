@@ -13,6 +13,9 @@ export interface AskTurn {
   citations: Citation[];
   finishReason?: FinishReason;
   errorMessage?: string;
+  /** Set once, at submit time (see useAsk) -- when the question was asked,
+   * not persisted server-side (this session's turns aren't either). */
+  createdAt: string;
 }
 
 interface AskSessionState {

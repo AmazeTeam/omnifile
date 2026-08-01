@@ -1,27 +1,18 @@
 import { useState } from "react";
-import { ChevronDownIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, Loader2Icon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { IconButton } from "@/components/shared/icon-button";
 import { StatusBadge } from "@/components/shared/status-badge";
 import type { LibrarySource } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { cn, formatRelativeTime } from "@/lib/utils";
 
 interface LibrarySourceRowProps {
   source: LibrarySource;
   onSync: () => void;
   onRemoveRequest: () => void;
-}
-
-function formatRelative(iso: string | undefined): string | null {
-  if (!iso) return null;
-  const diffMs = Date.now() - new Date(iso).getTime();
-  const minutes = Math.round(diffMs / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.round(hours / 24);
-  return `${days}d ago`;
+  /** True while this row's removal is in flight -- actions stay disabled so
+   * a slow cancel-and-remove can't be triggered twice. */
+  busy?: boolean;
 }
 
 function fileNameOf(path: string): string {
@@ -42,8 +33,13 @@ function fileNameOf(path: string): string {
  * secondary information again (see the Library review's measured
  * 498px-width finding: name rendered at ~6px before this fix).
  */
-export function LibrarySourceRow({ source, onSync, onRemoveRequest }: LibrarySourceRowProps) {
-  const synced = formatRelative(source.lastIndexedAt);
+export function LibrarySourceRow({
+  source,
+  onSync,
+  onRemoveRequest,
+  busy = false,
+}: LibrarySourceRowProps) {
+  const synced = formatRelativeTime(source.lastIndexedAt);
   const [failuresOpen, setFailuresOpen] = useState(false);
   const hasFailures = !!source.failedCount && source.failedCount > 0;
 
@@ -90,12 +86,21 @@ export function LibrarySourceRow({ source, onSync, onRemoveRequest }: LibrarySou
               label="Sync now"
               size="icon-sm"
               onClick={onSync}
-              disabled={source.health === "indexing" || source.health === "queued"}
+              disabled={busy || source.health === "indexing" || source.health === "queued"}
             >
               <RefreshCwIcon aria-hidden="true" />
             </IconButton>
-            <IconButton label="Remove folder" size="icon-sm" onClick={onRemoveRequest}>
-              <XIcon aria-hidden="true" />
+            <IconButton
+              label={busy ? "Removing folder" : "Remove folder"}
+              size="icon-sm"
+              onClick={onRemoveRequest}
+              disabled={busy}
+            >
+              {busy ? (
+                <Loader2Icon className="animate-spin" aria-hidden="true" />
+              ) : (
+                <XIcon aria-hidden="true" />
+              )}
             </IconButton>
           </div>
         </div>

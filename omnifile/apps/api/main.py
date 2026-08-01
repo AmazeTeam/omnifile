@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from omnifile.apps.api.routes.ask import router as ask_router
 from omnifile.apps.api.routes.indexing import router as indexing_router
+from omnifile.apps.api.routes.organize import router as organize_router
 from omnifile.apps.api.routes.search import router as search_router
 from omnifile.apps.api.routes.settings import router as settings_router
 from omnifile.config.env import load_local_env
@@ -33,7 +34,15 @@ _DEV_ORIGINS = [
     "http://127.0.0.1:1420",
     "http://localhost:4173",
     "http://127.0.0.1:4173",
+    # Tauri's webview origin differs per platform, and BOTH are needed: v2
+    # serves the app over a custom protocol that is "tauri://localhost" on
+    # macOS/iOS but "http://tauri.localhost" on Windows/Linux/Android. Only
+    # the macOS form was listed, so the packaged desktop app on Windows had
+    # every request rejected by CORS -- which surfaces in the UI as a bare
+    # "Failed to fetch" (a blocked request never reaches the app as an HTTP
+    # error), not as anything that points at CORS.
     "tauri://localhost",
+    "http://tauri.localhost",
 ]
 
 
@@ -134,3 +143,4 @@ app.include_router(search_router)
 app.include_router(ask_router)
 app.include_router(indexing_router)
 app.include_router(settings_router)
+app.include_router(organize_router)

@@ -1,6 +1,13 @@
 # Folder-Organization Agent — Interfaces, State & File Layout
 
-**Status:** Plan only — nothing implemented. All code blocks below are *proposed shapes*, not committed code.
+**Status:** **Implemented.** Every contract, entity, and file proposed below
+now exists under `omnifile/modules/agentic/` — the shapes shipped essentially
+as designed, so the code blocks below read as accurate summaries rather than
+proposals (the `(proposed)` comments in them are historical). The module also
+grew pieces this document never specified: `application/planner.py`,
+`tools/file_open_tool.py`, and `tools/tool_registry.py`. Where this document
+and the code disagree, **the code wins** — check the real file before relying
+on a signature here.
 **Companion to:** [organization_agent_plan.md](organization_agent_plan.md) (architecture, LangGraph flow, safety).
 
 This file pins down the **contracts**, the **graph state**, the **exact files**, and the **changes required outside the agentic module** — so the team can review the seams before anything is written.

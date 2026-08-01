@@ -6,10 +6,11 @@ import from this folder (via `index.ts`) instead of duplicating a file.
 
 ## Files
 
-| File                           | Source                                             | Notes                                                                                                                                                               |
-| ------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `omnifile-logo-vertical.png`   | Copied from `Vertical_Logo.png` at the repo root   | The stacked ring-mark + wordmark lockup. Used to derive the brand color tokens in `src/index.css` (see that file's header comment for the exact sampled values).    |
-| `omnifile-logo-horizontal.png` | Copied from `Horizontal_Logo.png` at the repo root | The side-by-side ring-mark + wordmark lockup — same mark and wordmark treatment as the vertical lockup, laid out horizontally. Not yet consumed anywhere in the UI. |
+| File                           | Source                                             | Notes                                                                                                                                                            |
+| ------------------------------ | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `omnifile-logo-vertical.png`   | Copied from `Vertical_Logo.png` at the repo root   | The stacked ring-mark + wordmark lockup. Used to derive the brand color tokens in `src/index.css` (see that file's header comment for the exact sampled values). |
+| `omnifile-logo-horizontal.png` | Copied from `Horizontal_Logo.png` at the repo root | The side-by-side ring-mark + wordmark lockup — same mark and wordmark treatment as the vertical lockup, laid out horizontally. Used in the nav rail.             |
+| `omnifile-icon.png`            | The ring mark alone, no wordmark                   | Used standalone where the wordmark would be redundant with nearby text -- e.g. Home's hero, which has "OmniFile" in the page itself.                             |
 
 ## Adding a new variant
 

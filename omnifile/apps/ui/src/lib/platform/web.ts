@@ -31,6 +31,13 @@ export const webPlatform: PlatformAdapter = {
     );
   },
 
+  getAssetUrl(_reference: FileReference): string | null {
+    // No filesystem to read from a browser tab -- callers fall back to the
+    // file-type icon rather than a broken <img>. Not a NotSupportedError:
+    // this is a "no thumbnail available" answer, not a failed action.
+    return null;
+  },
+
   getPlatformCapabilities(): PlatformCapabilities {
     return {
       environment: "web",

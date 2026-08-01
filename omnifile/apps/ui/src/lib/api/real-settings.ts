@@ -1,12 +1,18 @@
 /**
- * apps/api/routes/settings.py's real surface. Scope matches the backend
- * exactly: GenerationConfig fields + RetrievalConfig.default_top_k -- the
- * only values that are cheap to change live (no embedding-model reload).
- * Embedding model itself is deliberately not exposed here; changing it
- * invalidates every existing vector, an operational decision, not a
- * settings toggle.
+ * Settings' AI section -- same shape and same relative routes on both
+ * backends (apps/api/routes/settings.py desktop-side, apps/api_cloud/routes/
+ * settings.py cloud-side, sharing their wire types via api_shared/wire.py),
+ * so this one client works unmodified in either mode via getApiBaseUrl()/
+ * getFetchCredentials(). Cloud's version of "current config" is scoped to
+ * the signed-in tenant; desktop's is one process-wide config -- that
+ * distinction lives entirely in which backend answers the request, not here.
+ * Scope matches the backend exactly: GenerationConfig fields +
+ * RetrievalConfig.default_top_k -- the only values that are cheap to change
+ * live (no embedding-model reload). Embedding model itself is deliberately
+ * not exposed here; changing it invalidates every existing vector, an
+ * operational decision, not a settings toggle.
  */
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
+import { getApiBaseUrl, getFetchCredentials } from "./backend-mode";
 
 export type Provider = "groq" | "ollama";
 
@@ -41,24 +47,29 @@ async function asJson<T>(response: Response): Promise<T> {
 }
 
 export async function getSettings(): Promise<Settings> {
-  const response = await fetch(new URL("/settings", API_BASE_URL));
+  const response = await fetch(new URL("/settings", getApiBaseUrl()), {
+    credentials: getFetchCredentials(),
+  });
   return asJson<Settings>(response);
 }
 
 /** Rebuilds the running AnswerService in place -- takes effect on the very
- * next Ask call, no restart. See routes/settings.py's _rebuild_answer_service. */
+ * next Ask call, no restart. See routes/settings.py's _rebuild_answer_service
+ * (desktop) / apps/api_cloud's own copy (cloud, tenant-scoped). */
 export async function updateSettings(update: SettingsUpdate): Promise<Settings> {
-  const response = await fetch(new URL("/settings", API_BASE_URL), {
+  const response = await fetch(new URL("/settings", getApiBaseUrl()), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    credentials: getFetchCredentials(),
     body: JSON.stringify(update),
   });
   return asJson<Settings>(response);
 }
 
 export async function testConnection(): Promise<TestConnectionResult> {
-  const response = await fetch(new URL("/settings/test-connection", API_BASE_URL), {
+  const response = await fetch(new URL("/settings/test-connection", getApiBaseUrl()), {
     method: "POST",
+    credentials: getFetchCredentials(),
   });
   return asJson<TestConnectionResult>(response);
 }

@@ -173,15 +173,31 @@ export function useLibrary() {
     }
   }
 
-  async function removeFolder(source: LibrarySource) {
+  /** Always opts into cancelling: the user has already confirmed a
+   * destructive removal in the dialog, and this source's `health` is not a
+   * reliable predictor of whether work is actually in flight (it's derived
+   * from the backend's global has_active_jobs(), not scoped to this path,
+   * so it can read "up-to-date" while this folder still has queued jobs).
+   * The backend only stops a run when this exact path really has in-flight
+   * work, and reports back whether it did. */
+  /** Returns whether the removal succeeded, so the caller can keep its
+   * confirmation dialog open (and retryable) on failure instead of closing
+   * it as if the folder were gone. */
+  async function removeFolder(source: LibrarySource): Promise<boolean> {
     try {
-      await realRemoveFolder(source.path);
+      const result = await realRemoveFolder(source.path, { cancel: true });
       removeSourceFromStore(source.id);
-      toast.success(`Removed ${source.displayName}`);
+      toast.success(
+        result.cancelled
+          ? `Cancelled indexing and removed ${source.displayName}`
+          : `Removed ${source.displayName}`
+      );
+      return true;
     } catch (err) {
       toast.error("Couldn't remove folder", {
         description: err instanceof Error ? err.message : String(err),
       });
+      return false;
     }
   }
 

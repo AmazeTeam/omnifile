@@ -66,7 +66,13 @@ class ImageAnalysisConfig:
 
     # Low temperature: transcription/description should be faithful, not creative.
     temperature: float = 0.1
-    max_tokens: int = 1024
+    # A dense screenshot/table/document page can need well over 1024 tokens
+    # of verbatim transcription; too tight a budget was a real, observed
+    # failure mode (structured JSON output truncated before it finished,
+    # surfacing as "json_validate_failed" / "max completion tokens reached
+    # before generating a valid document"). openai_vlm.py's retry loop also
+    # escalates this per-call on a truncation failure, up to 8192.
+    max_tokens: int = 2048
 
     # Per-call wall-clock budget (seconds) for one VLM request.
     request_timeout_s: float = 60.0

@@ -1,3 +1,4 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 
@@ -25,6 +26,14 @@ export const tauriPlatform: PlatformAdapter = {
 
   async revealFile(reference: FileReference): Promise<void> {
     await revealItemInDir(reference.path);
+  },
+
+  getAssetUrl(reference: FileReference): string | null {
+    // convertFileSrc rewrites a local path to the asset:// origin the
+    // webview's CSP already allowlists (tauri.conf.json's img-src) -- this
+    // is how a search result's image thumbnail loads without a backend
+    // route to serve it.
+    return convertFileSrc(reference.path);
   },
 
   getPlatformCapabilities(): PlatformCapabilities {

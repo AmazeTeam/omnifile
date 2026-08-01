@@ -83,6 +83,21 @@ eval = [
     "langchain-openai",
     "langchain-huggingface",
 ]
+# omnifile/apps/api_cloud only -- desktop (apps/api, apps/ui) never imports
+# this extra. httpx is authlib's runtime HTTP client for the real Google
+# token exchange, not just a test tool; it also happens to be what FastAPI's
+# TestClient needs, so it covers both.
+cloud = [
+    "authlib",
+    "itsdangerous",  # required by starlette.middleware.sessions.SessionMiddleware
+    "httpx",
+    "cryptography",  # Fernet encryption for stored Drive refresh tokens (drive_store.py)
+]
+# omnifile.modules.agentic's organization agent (StateGraph workflow) --
+# currently only exercised by e2e/ (Streamlit) and tests/unit/test_organization_agent*.py.
+agentic = [
+    "langgraph",
+]
 
 [tool.setuptools.packages.find]
 include = ["omnifile", "omnifile.*"]

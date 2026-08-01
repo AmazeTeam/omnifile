@@ -218,6 +218,14 @@ why that technique is unavailable to a production retrieval service.
 
 ### 2.3 Not implemented
 
+> **Stale as of today — this list describes commit `e3d5e2d`, not the current
+> tree.** Nearly everything below has since been built: the retrieval module,
+> the API layer, BM25/sparse retrieval, a cross-encoder reranker, the agentic
+> module (`modules/agentic/`, the organization agent), and image indexing
+> (`apps/worker/image_workers.py` is no longer a stub). Kept verbatim as a
+> historical record of the starting point — see the banner at the top of this
+> file, and [`retrieval.md`](retrieval.md) for what actually exists.
+
 - **The entire retrieval module** (5 empty stubs, listed in Section 1.3).
 - **The entire API layer** — `main.py`, `dependencies.py`, `routes/indexing.py`, `routes/search.py`,
   `websocket/status.py` are all empty stubs.

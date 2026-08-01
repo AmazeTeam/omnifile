@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from fastapi import Request
 
 if TYPE_CHECKING:
+    from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import IJobQueue
     from omnifile.modules.generation.application.answer_service import AnswerService
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
@@ -47,3 +48,7 @@ def get_jobs_queue(request: Request) -> "IJobQueue":
 
 def get_vector_store(request: Request) -> "IVectorStore":
     return request.app.state.vector_store
+
+
+def get_worker_config(request: Request) -> "WorkerConfig":
+    return request.app.state.worker_config

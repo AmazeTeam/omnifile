@@ -90,16 +90,31 @@ class OpenAICompatibleVisionClient(IVisionClient):
         return _parse_analysis(content)
 
     def _call_with_retries(self, messages: list, image_path: Path) -> str:
-        """Call the VLM, retrying transient failures up to ``max_retries`` times
-        with linear backoff. The last exception is re-raised so the worker can
-        record the failure (and the slower housekeeping retry can still apply).
+        """Call the VLM, retrying transient failures up to ``max_retries`` times.
+        The last exception is re-raised so the worker can record the failure
+        (and the slower housekeeping retry can still apply).
 
         Every attempt -- the first call and every retry -- draws the next key
         from the rotation, not just fresh calls. That matters most exactly when
         it fires: a 429 from one key's retry lands on a *different* key next,
         rather than hammering the same limited one.
+
+        Backoff is failure-specific rather than one flat linear delay, because
+        a flat few-second wait is the wrong answer for either failure mode it
+        was hitting in practice:
+          - Rate limits (Groq TPM): a 2-4s wait almost never survives a
+            per-minute token-budget window. Honor the API's own ``Retry-After``
+            header when present; otherwise back off exponentially, capped, long
+            enough to plausibly clear the window.
+          - Truncated/invalid structured output ("json_validate_failed", "max
+            completion tokens reached before generating a valid document"):
+            the model ran out of room mid-JSON. Retrying with the *same*
+            ``max_tokens`` reproduces the identical failure -- it isn't
+            transient, it's under-budgeted. Escalate the token budget for the
+            retry instead of just waiting.
         """
         attempts = max(1, self._config.max_retries)
+        max_tokens = self._config.max_tokens
         last_exc: Exception | None = None
         for attempt in range(1, attempts + 1):
             client, key_label = self._clients.next()
@@ -107,21 +122,103 @@ class OpenAICompatibleVisionClient(IVisionClient):
                 response = client.chat.completions.create(
                     model=self._config.model,
                     messages=messages,
-                    max_tokens=self._config.max_tokens,
+                    max_tokens=max_tokens,
                     temperature=self._config.temperature,
                     response_format={"type": "json_object"},
                 )
                 return response.choices[0].message.content or ""
             except Exception as exc:  # noqa: BLE001 - retry any transient failure
                 last_exc = exc
+                kind = _classify(exc)
                 logger.warning(
-                    "VLM call failed for %s (key %s, attempt %d/%d): %s",
-                    image_path.name, key_label, attempt, attempts, exc,
+                    "VLM call failed for %s (key %s, attempt %d/%d, %s): %s",
+                    image_path.name, key_label, attempt, attempts, kind, exc,
                 )
-                if attempt < attempts:
+                if attempt >= attempts:
+                    break
+                if kind == "rate_limit":
+                    delay = _rate_limit_delay(exc, attempt, self._config.retry_backoff_s)
+                    if delay is None:
+                        # Budget exhaustion, not a blip -- don't hold a worker
+                        # thread for it. Housekeeping retries this job later.
+                        logger.warning(
+                            "VLM rate limit for %s needs a longer wait than an inline "
+                            "retry should hold a worker for; failing to the job-level "
+                            "retry instead.", image_path.name,
+                        )
+                        break
+                    time.sleep(delay)
+                elif kind == "truncated":
+                    # Give the next attempt more room; capped well under a
+                    # runaway budget (also bounds cost/latency of one image).
+                    max_tokens = min(max_tokens * 2, 8192)
+                    time.sleep(self._config.retry_backoff_s)
+                else:
                     time.sleep(self._config.retry_backoff_s * attempt)
         assert last_exc is not None
         raise last_exc
+
+
+_TRUNCATION_MARKERS = (
+    "json_validate_failed",
+    "max completion tokens",
+    "max_tokens",
+    "length_finish_reason",
+)
+
+
+def _classify(exc: Exception) -> str:
+    """Sort a VLM-call failure into "rate_limit" / "truncated" / "other" so
+    the retry loop can react appropriately instead of treating every failure
+    identically. String-matched (not just isinstance) because Groq's
+    OpenAI-compatible endpoint reports some of these as plain 400s with a
+    distinctive message rather than a dedicated SDK exception type."""
+    import openai
+
+    if isinstance(exc, openai.RateLimitError):
+        return "rate_limit"
+    message = str(exc).lower()
+    if "rate limit" in message or "rate_limit" in message or "429" in message:
+        return "rate_limit"
+    if any(marker in message for marker in _TRUNCATION_MARKERS):
+        return "truncated"
+    return "other"
+
+
+# Longest an inline retry will ever block a worker thread. Past this, waiting
+# is the wrong layer: the thread is one of a small fixed pool
+# (WorkerConfig.image_analysis_workers), so sleeping it out stalls every other
+# image behind it. A wait this long means a real budget exhaustion (e.g. Groq's
+# tokens-per-DAY limit, observed live: "try again in 33m17s"), not a momentary
+# blip -- fail the image instead and let the job-level housekeeping retry
+# (error_policies.ERR_IMAGE_ANALYSIS_FAILED) pick it up later, which is exactly
+# the layer designed for slow recovery.
+_MAX_INLINE_RETRY_WAIT_S = 60.0
+
+
+def _rate_limit_delay(exc: Exception, attempt: int, base_backoff_s: float) -> float | None:
+    """Seconds to wait before the next inline attempt, or ``None`` when the
+    wait would be too long to hold a worker thread for (see
+    ``_MAX_INLINE_RETRY_WAIT_S``) -- the caller then gives up immediately
+    rather than sleeping.
+
+    Honors the API's own ``Retry-After`` when present: it knows the real
+    window remaining, which a guess never will. Without it, backs off
+    exponentially rather than linearly, since a flat few-second wait rarely
+    outlasts a per-minute token budget."""
+    response = getattr(exc, "response", None)
+    if response is not None:
+        header = response.headers.get("retry-after") if hasattr(response, "headers") else None
+        if header:
+            try:
+                wait = float(header)
+            except ValueError:
+                wait = None
+            if wait is not None:
+                if wait > _MAX_INLINE_RETRY_WAIT_S:
+                    return None
+                return max(base_backoff_s, wait)
+    return min(_MAX_INLINE_RETRY_WAIT_S, base_backoff_s * (2 ** attempt))
 
 
 def _mask(key: str) -> str:

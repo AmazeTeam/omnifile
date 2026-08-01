@@ -69,7 +69,10 @@ CUDA version). If you have a CUDA-capable GPU, install the matching build afterw
 nvidia-smi                           # look for "CUDA Version: X.Y" in the header
 
 # then install a torch build for a CUDA version <= that (cu126/cu130/cu132 etc.)
-pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0
+# --force-reinstall is required: `pip install -e .` already satisfied "torch==2.13.0"
+# with the CPU build, and pip matches on version number only (ignoring the +cpu/+cu130
+# local suffix), so without this flag it reports "already satisfied" and installs nothing
+pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 --force-reinstall
 ```
 
 `sentence-transformers` auto-detects CUDA — no code changes needed. Verify it took:
@@ -105,10 +108,17 @@ In a second terminal:
 
 ```bash
 cd omnifile/apps/ui
-pnpm tauri dev     # desktop app window, full functionality
-# or
 pnpm dev           # http://localhost:1420 in a browser — see the note below
+# or, for the desktop app window (needs the Rust toolchain prerequisite above):
+pnpm tauri dev
 ```
+
+> **`pnpm tauri dev` fails with `cargo metadata ... program not found` (or `'cargo' is not
+> recognized`)?** The Rust toolchain isn't installed, or your terminal was opened before
+> installing it. Install it from [rustup.rs](https://rustup.rs) (Windows also needs the "Desktop
+> development with C++" workload from
+> [VS Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)), then open a new
+> terminal and retry. If you don't need the desktop window, `pnpm dev` needs none of this.
 
 ## Use the website
 
@@ -160,3 +170,6 @@ the BEIR benchmark at the same time — they share the database.
 - [`docs/1.SYSTEM.md`](docs/1.SYSTEM.md) — high-level design · [`docs/2.DECISIONS.md`](docs/2.DECISIONS.md) — architectural decisions · [`docs/3.COMPONENTS.md`](docs/3.COMPONENTS.md) — subsystems · [`docs/indexing/`](docs/indexing/) — the indexing engine and pipeline stages.
 - [`docs/retrieval.md`](docs/retrieval.md) — the retrieval layer, chunk store, and benchmark **as built**. [`docs/retrieval_design.md`](docs/retrieval_design.md) is the earlier design draft (see the banner at its top).
 - [`docs/image_indexing.md`](docs/image_indexing.md) — how images (standalone or embedded in documents) are analysed by a VLM and indexed as searchable text, **as built**.
+- [`omnifile/apps/api_cloud/HANDOFF.md`](omnifile/apps/api_cloud/HANDOFF.md) — the cloud backend: architecture, full setup (Google Cloud Console + PostgreSQL), environment variables, milestone log, known issues. Separate process, separate database, separate install extra (`pip install -e ".[cloud]"`) from everything above — desktop is unaffected by it. Architecture rationale: [`omnifile/apps/api_cloud/adr/`](omnifile/apps/api_cloud/adr/).
+- [`omnifile/apps/ui`](omnifile/apps/ui) is the one frontend for **both** backends — a Settings-page toggle switches it between desktop's `apps/api` and cloud's `apps/api_cloud` (`pnpm dev`, `http://localhost:1420`). See the cloud `HANDOFF.md`'s Milestone 4 section for what that integration covers.
+- **OmniFile is one product, not separate desktop/cloud/UI tracks.** [`docs/DESKTOP_CLOUD_INTEGRATION.md`](docs/DESKTOP_CLOUD_INTEGRATION.md) is the authoritative statement of that policy and what's actually shared vs. kept separate. [`docs/UI_ARCHITECTURE.md`](docs/UI_ARCHITECTURE.md), [`docs/CLOUD_ARCHITECTURE.md`](docs/CLOUD_ARCHITECTURE.md), and [`docs/SETTINGS_ARCHITECTURE.md`](docs/SETTINGS_ARCHITECTURE.md) cover the frontend, cloud backend, and the one Settings page that spans both, respectively. [`docs/DEVELOPMENT_WORKFLOW.md`](docs/DEVELOPMENT_WORKFLOW.md) covers running/testing/extending the whole stack day to day.

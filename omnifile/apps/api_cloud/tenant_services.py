@@ -1,0 +1,141 @@
+"""
+Per-tenant service wiring (Milestone 2 -- ADR 0002).
+
+Purpose:
+    Build the exact same indexing/search/answer services desktop uses
+    (build_text_indexing_engine / build_search_service / build_answer_service,
+    all unchanged, all from modules/) against one tenant's own database, and
+    cache them for the process lifetime -- rebuilding per request would
+    reload the embedding model on every call, which is too slow to do more
+    than once per tenant.
+
+Tenant resolution:
+    Callers pass a user id already resolved from the authenticated session
+    (see dependencies.py's get_current_user) -- this module never accepts a
+    client-supplied tenant id.
+
+Depends on: tenant_db.py (database provisioning) + the shared-core factories.
+Called by: omnifile/apps/api_cloud/dependencies.py.
+"""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from omnifile.apps.api_cloud.tenant_db import ensure_tenant_database
+from omnifile.apps.api_shared.wire import Provider
+from omnifile.config.generation import GenerationConfig
+from omnifile.config.retrieval import RetrievalConfig
+from omnifile.config.worker import WorkerConfig
+
+if TYPE_CHECKING:
+    from omnifile.modules.generation.application.answer_service import AnswerService
+    from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
+    from omnifile.modules.retrieval.contracts.search_interface import ISearchService
+    from omnifile.modules.text_indexing.contracts.engine import ITextIndexingEngine
+
+
+@dataclass
+class TenantServices:
+    """One user's fully-wired services -- the shared-core objects desktop
+    already uses, just pointed at that user's own database."""
+
+    worker_config: WorkerConfig
+    indexing_engine: "ITextIndexingEngine"
+    search_service: "ISearchService"
+    answer_service: "AnswerService"
+    metadata_db: "MetadataDB"
+    # Set by routes/index.py after each Drive download -- lets the next
+    # /index call clean up the previous run's temp directory instead of
+    # leaking one per call for the process's lifetime. None until the first
+    # successful index.
+    last_drive_temp_dir: Path | None = field(default=None)
+    # Per-tenant equivalent of desktop's app.state.{generation_config,
+    # retrieval_config,provider} (apps/api/main.py) -- one LLM/retrieval
+    # config per user instead of one per process. Same defaults desktop
+    # starts with (GenerationConfig() -> Groq). Mutated in place by
+    # routes/settings.py's POST /settings, same reasoning as desktop's
+    # _rebuild_answer_service: a dataclass field reassignment is effectively
+    # atomic under the GIL, so an in-flight request finishes against the old
+    # value and anything after the update sees the new one.
+    generation_config: GenerationConfig = field(default_factory=GenerationConfig)
+    retrieval_config: RetrievalConfig = field(default_factory=RetrievalConfig)
+    provider: Provider = field(default="groq")
+
+
+class TenantServiceRegistry:
+    """
+    Responsibility:
+        Build TenantServices for a user on first use, then return the same
+        instance on every later call for that user (this process's lifetime
+        only -- not persisted, not shared across processes).
+
+    Expected lifecycle:
+        One registry per cloud API process, built once at startup
+        (app.state.tenant_registry) and read by every authenticated request.
+    """
+
+    def __init__(self, cloud_database_url: str) -> None:
+        self._cloud_database_url = cloud_database_url
+        self._lock = threading.Lock()
+        self._by_user: dict[str, TenantServices] = {}
+
+    def get(self, user_id: str) -> TenantServices:
+        with self._lock:
+            services = self._by_user.get(user_id)
+            if services is None:
+                services = self._build(user_id)
+                self._by_user[user_id] = services
+            return services
+
+    def _build(self, user_id: str) -> TenantServices:
+        from omnifile.modules.generation.application.factory import build_answer_service
+        from omnifile.modules.metadata_storage.infrastructure.postgres import (
+            PostgresMetadataDB,
+        )
+        from omnifile.modules.retrieval.application.factory import build_search_service
+        from omnifile.modules.text_indexing.application.factory import (
+            build_text_indexing_engine,
+        )
+
+        tenant_db_url = ensure_tenant_database(self._cloud_database_url, user_id)
+        worker_config = WorkerConfig(metadata_database_url=tenant_db_url)
+
+        # Built once each and passed into the factories below -- these are
+        # the exact instances stored on the returned TenantServices, so a
+        # later POST /settings mutating retrieval_config.default_top_k (or
+        # rebuilding answer_service from a new generation_config) affects
+        # the live search_service/answer_service already in use, same
+        # "mutate the object search reads live from" pattern apps/api/main.py
+        # uses for its process-wide config.
+        retrieval_config = RetrievalConfig()
+        generation_config = GenerationConfig()
+
+        # Built once, passed into both factories below -- same pattern
+        # apps/api/main.py's lifespan uses, one metadata connection object
+        # shared rather than each factory building its own.
+        metadata_db = PostgresMetadataDB(tenant_db_url)
+
+        search_service = build_search_service(worker_config, retrieval_config)
+        indexing_engine = build_text_indexing_engine(worker_config, metadata_db=metadata_db)
+        # Reuses the search_service just built rather than letting
+        # build_answer_service construct its own -- one embedding model load,
+        # not two, matching apps/api/main.py's existing lifespan pattern.
+        answer_service = build_answer_service(
+            worker_config,
+            generation_config,
+            search_service=search_service,
+            metadata_db=metadata_db,
+        )
+
+        return TenantServices(
+            worker_config=worker_config,
+            indexing_engine=indexing_engine,
+            search_service=search_service,
+            answer_service=answer_service,
+            metadata_db=metadata_db,
+            generation_config=generation_config,
+            retrieval_config=retrieval_config,
+        )

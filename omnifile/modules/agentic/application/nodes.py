@@ -90,6 +90,7 @@ def profile_files(deps: "AgentDeps") -> Node:
                     indexed=True, job_id=record.job_id,
                     title=record.inferred.title, summary=record.inferred.summary,
                     language=record.inferred.language,
+                    author=record.inferred.author, page_count=record.inferred.page_count,
                     source_kind=_source_kind(deps, ext),
                 ))
             else:
@@ -160,12 +161,7 @@ def propose_scheme(deps: "AgentDeps") -> Node:
 def _llm_scheme(deps, state, profiles, feedback) -> list[SchemeFolder] | None:
     from omnifile.modules.shared.schemas import Message, Role, TextContent
 
-    listing = [
-        {"path": str(p.path), "name": p.name, "ext": p.extension,
-         "kind": p.source_kind, "language": p.language,
-         "summary": (p.summary or "")[:300]}
-        for p in profiles
-    ]
+    listing = [_listing_entry(p) for p in profiles]
     goal = state.get("goal") or "Organize these files into clear topic/type folders."
     user = json.dumps({"goal": goal, "feedback": feedback, "files": listing}, ensure_ascii=False)
     messages = [
@@ -180,12 +176,84 @@ def _llm_scheme(deps, state, profiles, feedback) -> list[SchemeFolder] | None:
         return None
 
 
+def _listing_entry(p: FileProfile) -> dict:
+    """One file's entry for the LLM prompt: always the basics, plus whatever
+    stored metadata (title/summary/language/author/page count) is available.
+    Fields with nothing to say are simply omitted, so an unindexed file still
+    gets a usable (if thinner) entry instead of a wall of nulls.
+
+    Key order roughly follows the signal-strength ranking the prompt asks the
+    model to weight by (summary, title, filename, author, ... extension last).
+    """
+    entry: dict = {"path": str(p.path)}
+    if p.summary:
+        entry["summary"] = p.summary[:300]
+    if p.title:
+        entry["title"] = p.title
+    entry["filename"] = p.name
+    extra = {k: v for k, v in {"author": p.author, "language": p.language,
+                                "page_count": p.page_count}.items() if v}
+    if extra:
+        entry["metadata"] = extra
+    entry["ext"] = p.extension
+    entry["kind"] = p.source_kind
+    return entry
+
+
 _SYSTEM_PROMPT = (
-    "You organise files into folders. Given a JSON list of files (name, type, "
-    "summary), return ONLY a JSON object: "
+    "You are an expert digital librarian organising a user's files by MEANING, "
+    "not by file type. You receive a JSON list of files; each entry has a path "
+    "and filename, and — when available from a prior indexing step — a summary, "
+    "title, and other metadata (author, language, page count). Weigh the signals "
+    "in this order, strongest first: (1) summary, (2) title, (3) filename, "
+    "(4) author, (5) extension — the summary should dominate your decision "
+    "whenever it is present, since it best captures what the file is actually "
+    "about. Extension is a last-resort fallback, never a first choice.\n\n"
+    "For each file, briefly reason to yourself about its semantic topic, its "
+    "purpose (e.g. invoice, paper, photo, contract, textbook), and which other "
+    "files in the list it belongs with — even if their filenames look nothing "
+    "alike — then decide its folder. Do not show this reasoning in your output; "
+    "only the final JSON.\n\n"
+    "Folder naming rules:\n"
+    "- Name folders after the topic/subject/theme, e.g. 'Finance', 'Research', "
+    "'University', 'Personal', 'Medical', 'Legal', 'Books', 'Work', 'Photos'. "
+    "Reuse a name like this whenever it fits instead of inventing a new one.\n"
+    "- Prefer the MOST SPECIFIC subfield the summary/title actually names over "
+    "a broad parent category — e.g. a file specifically about recommender "
+    "systems belongs in 'Recommender Systems', a file specifically about large "
+    "language models belongs in 'Large Language Models', not the broader "
+    "'Artificial Intelligence'. Recognize common subfields like 'Computer "
+    "Vision', 'Natural Language Processing', 'Large Language Models', "
+    "'Recommender Systems', 'Machine Learning', 'Deep Learning', and "
+    "'Reinforcement Learning' as distinct siblings — do not merge them into "
+    "each other or into one umbrella folder. Only use a broad umbrella folder "
+    "(e.g. 'Artificial Intelligence') for files whose content is general or "
+    "introductory and doesn't focus on one specific subfield.\n"
+    "- Never use generic, meaningless folder names such as 'PDF', 'PDFs', "
+    "'Documents', 'Files', 'Misc', or 'Folder1' when any semantic signal "
+    "(summary or title) is available for the files in question.\n"
+    "- Normalize near-duplicate NAMES for the SAME topic into ONE canonical "
+    "folder — e.g. 'Recommender System', 'Recommender Systems', and "
+    "'Recommendation Systems' should all become one 'Recommender Systems' "
+    "folder; 'LLM', 'LLMs', and 'Large Language Model' should all become one "
+    "'Large Language Models' folder; 'Invoices', 'Bills', and 'Receipts' "
+    "should become one 'Finance' folder; 'Vacation', 'Family', and 'Personal "
+    "Photos' should become one 'Personal' folder; 'Research Papers' and "
+    "'Papers' should become one 'Research' folder. This only merges "
+    "different NAMES for the same topic — it does not merge distinct "
+    "subfields together (see the specificity rule above). Never create two "
+    "folders whose meaning is essentially the same.\n"
+    "- Keep names short and human-friendly (1-4 words), Title Case.\n\n"
+    "Confidence: only use a semantic topic name when the summary/title actually "
+    "support it. If a file has no summary or title, or they are too vague to "
+    "indicate a topic, do not guess — group it by its file type/extension "
+    "instead (e.g. 'Images', 'PDF Files'). Never invent a narrow, speculative "
+    "category from weak evidence.\n\n"
+    "Return ONLY a JSON object: "
     '{"folders": [{"name": "<folder>", "rationale": "<why>", "files": ["<path>", ...]}]}. '
-    "Assign every file to exactly one folder. Use concise, human folder names. "
-    "No prose, no markdown — just the JSON object."
+    "Assign every file to exactly one folder. rationale should briefly name the "
+    "shared topic/purpose the files have in common. No prose, no markdown "
+    "outside the JSON — just the JSON object."
 )
 
 

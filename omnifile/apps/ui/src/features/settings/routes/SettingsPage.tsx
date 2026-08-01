@@ -23,6 +23,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { AccountStatus } from "@/features/settings/components/AccountStatus";
+import { CloudModeToggle } from "@/features/settings/components/CloudModeToggle";
+import { DriveConnectionCard } from "@/features/settings/components/DriveConnectionCard";
+import { useCloudAccount } from "@/features/settings/hooks/use-cloud-account";
 import {
   getSettings,
   testConnection,
@@ -30,6 +34,7 @@ import {
   type Provider,
   type Settings,
 } from "@/lib/api/real-settings";
+import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
 import { cn } from "@/lib/utils";
 
@@ -105,25 +110,44 @@ function Field({
 }
 
 /**
- * Settings, grounded the same way Library was: GenerationConfig and
+ * Settings for both modes, one page:
+ *   - General (theme): mode-agnostic, works offline, no backend needed.
+ *   - Cloud / Connections: cloud mode only (sign-in, Drive folder).
+ *   - AI + Advanced (provider/model/temperature/tokens/default results):
+ *     both modes now -- apps/api_cloud gained its own /settings route
+ *     (tenant-scoped instead of desktop's one process-wide config), sharing
+ *     the exact wire shape via api_shared/wire.py, so real-settings.ts works
+ *     unmodified in either mode. See docs/SETTINGS_ARCHITECTURE.md.
+ * Originally ported from feature/omnifile-v1-ui as desktop-only (General/AI/
+ * Advanced sections existed there, never on this branch) and merged with
+ * this branch's Cloud/Connections section; the AI/Advanced desktop-only
+ * gate was removed once cloud's own /settings route existed to answer it.
+ *
+ * Grounded the same way Library is: GenerationConfig and
  * RetrievalConfig.default_top_k are the only values cheap to change live
  * (no embedding-model reload) -- POST /settings actually rebuilds the
- * running AnswerService, confirmed live (a lowered max-tokens visibly
- * truncated a real Ask answer). Embedding model, language, and a
- * Developer tier are all deliberately absent: none are backed by
- * anything real today (no i18n framework exists; the embedding model is
- * an operational decision, not a toggle; Developer Mode was never agreed
- * as a build target).
+ * running AnswerService in both modes (confirmed on the source branch: a
+ * lowered max-tokens visibly truncated a real Ask answer). Embedding model,
+ * language, and a Developer tier are all deliberately absent: none are
+ * backed by anything real today.
  */
 export function SettingsPage() {
+  const cloudModeEnabled = useBackendModeStore((s) => s.cloudModeEnabled);
   const health = useBackendHealth();
   const backendDown = !health.isLoading && !health.data?.reachable;
   const { theme, setTheme } = useTheme();
+  const { account } = useCloudAccount();
+
+  // Desktop always has "current config" (one process-wide AnswerService);
+  // cloud only does once a tenant exists, i.e. once someone's signed in --
+  // GET /settings on apps/api_cloud is 401 before that, same as every other
+  // tenant-scoped cloud route.
+  const settingsAvailable = !cloudModeEnabled || account !== null;
 
   const { data, isLoading, refetch } = useQuery({
-    queryKey: ["settings"],
+    queryKey: ["settings", cloudModeEnabled],
     queryFn: getSettings,
-    enabled: !backendDown,
+    enabled: !backendDown && settingsAvailable,
   });
 
   // Adjusted during render (React's documented pattern for state derived
@@ -212,14 +236,6 @@ export function SettingsPage() {
       </div>
 
       <div className="flex-1 overflow-y-auto p-6">
-        {backendDown ? (
-          <ErrorState
-            className="max-w-md"
-            title="Backend unavailable"
-            description="AI and retrieval settings need the backend -- appearance settings below still work offline."
-          />
-        ) : null}
-
         <section className="max-w-lg">
           <h2 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
             General
@@ -238,7 +254,30 @@ export function SettingsPage() {
           </Field>
         </section>
 
-        {!backendDown && (
+        <section className="mt-8 max-w-lg">
+          <h2 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            Cloud / Connections
+          </h2>
+          <div className="flex flex-col gap-3">
+            <CloudModeToggle />
+            {cloudModeEnabled && (
+              <>
+                <AccountStatus />
+                <DriveConnectionCard />
+              </>
+            )}
+          </div>
+        </section>
+
+        {backendDown && (
+          <ErrorState
+            className="mt-8 max-w-md"
+            title="Backend unavailable"
+            description="AI and retrieval settings need the backend -- appearance and Cloud/Connections above still work offline."
+          />
+        )}
+
+        {!backendDown && settingsAvailable && (
           <section className="mt-8 max-w-lg">
             <h2 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
               AI
@@ -357,7 +396,7 @@ export function SettingsPage() {
           </section>
         )}
 
-        {!backendDown && draft && (
+        {!backendDown && settingsAvailable && draft && (
           <section className="mt-8 max-w-lg">
             <button
               type="button"

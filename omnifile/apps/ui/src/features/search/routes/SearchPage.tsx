@@ -1,9 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
 import { Button } from "@/components/ui/button";
+import { NoIndexedContentEmptyState } from "@/features/library/components/NoIndexedContentEmptyState";
+import { useHasIndexedContent } from "@/features/library/hooks/use-has-indexed-content";
+import { useLibrary } from "@/features/library/hooks/use-library";
 import { InspectorPanel } from "@/features/search/components/InspectorPanel";
 import { ResultsList, resultRowId } from "@/features/search/components/ResultsList";
 import { SearchBar } from "@/features/search/components/SearchBar";
@@ -13,7 +15,7 @@ import { useSearchResults } from "@/features/search/hooks/use-search-results";
 import { groupResultsByFile } from "@/features/search/lib/group-results";
 import { runPlatformAction } from "@/lib/platform-action";
 import { useSearchSessionStore } from "@/features/search/state/search-store";
-import { apiClient } from "@/lib/api";
+import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
 import { platform } from "@/lib/platform";
 
@@ -23,7 +25,9 @@ export function SearchPage() {
   const setQuery = useSearchSessionStore((s) => s.setQuery);
 
   const health = useBackendHealth();
-  const sources = useQuery({ queryKey: ["sources"], queryFn: () => apiClient.listSources() });
+  const cloudModeEnabled = useBackendModeStore((s) => s.cloudModeEnabled);
+  const { hasContent, isLoading: contentLoading } = useHasIndexedContent();
+  const { sources } = useLibrary();
   const search = useSearchResults(query);
 
   const groups = groupResultsByFile(search.data ?? []);
@@ -67,25 +71,20 @@ export function SearchPage() {
     );
   }
 
-  // ---- Nothing indexed yet: redirect intent to Library, not a dead search box.
-  if (!sources.isLoading && sources.data?.length === 0) {
+  // ---- Nothing indexed yet: a real check against Library's own persisted
+  // state (useHasIndexedContent), not the old apiClient.listSources() mock
+  // -- that was permanently fixture-backed and could never actually be
+  // empty, so this state never fired in practice regardless of real
+  // indexing state.
+  if (!contentLoading && !hasContent) {
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <EmptyState
-          className="max-w-md"
-          title="Nothing indexed yet"
-          description="Add a folder in Library to start searching your files."
-          action={
-            <Button size="sm" onClick={() => navigate("/library")}>
-              Go to Library
-            </Button>
-          }
-        />
+        <NoIndexedContentEmptyState className="max-w-md" />
       </div>
     );
   }
 
-  const indexingSources = (sources.data ?? []).filter((s) => s.health === "indexing");
+  const indexingSources = cloudModeEnabled ? [] : sources.filter((s) => s.health === "indexing");
   const hasQuery = search.enabled;
   const isInitialLoad = search.isLoading && !search.data;
   const noResults = hasQuery && search.data && search.data.length === 0;

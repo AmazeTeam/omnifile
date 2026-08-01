@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useNavigate } from "react-router-dom";
-import { AskIcon, LibraryIcon, SearchIcon, SettingsIcon } from "@/app/nav-icons";
+import { AskIcon, HomeNavIcon, LibraryIcon, SearchIcon, SettingsIcon } from "@/app/nav-icons";
 
 import {
   CommandDialog,
@@ -47,6 +47,10 @@ export function CommandPalette() {
       <CommandList>
         <CommandEmpty>No matches.</CommandEmpty>
         <CommandGroup heading="Go to">
+          <CommandItem onSelect={() => go("/home")}>
+            <HomeNavIcon />
+            Home
+          </CommandItem>
           <CommandItem onSelect={() => go("/search")}>
             <SearchIcon />
             Search
