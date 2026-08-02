@@ -6,7 +6,7 @@ import { iconMark } from "@/assets/branding";
 import { fileNameOf, fileTypeOf } from "@/features/search/lib/file-type";
 import type { AskTurn } from "@/features/ask/state/ask-store";
 import { renderAnswerText } from "@/features/ask/lib/render-answer";
-import { CitationPreviewDialog } from "@/features/ask/components/CitationPreviewDialog";
+import { DocumentPreviewDialog } from "@/components/shared/document-preview-dialog";
 import { useSearchSessionStore } from "@/features/search/state/search-store";
 import type { Citation } from "@/lib/api/types";
 
@@ -138,9 +138,17 @@ export function AskEntry({ turn }: AskEntryProps) {
         )}
       </Message>
 
-      <CitationPreviewDialog
+      <DocumentPreviewDialog
         key={previewed ? `${turn.id}-${previewed.marker}` : "none"}
-        citation={previewed}
+        target={
+          previewed?.path
+            ? {
+                path: previewed.path,
+                pageNumber: previewed.pageNumber,
+                jobId: previewed.jobId,
+              }
+            : null
+        }
         onOpenChange={(open) => !open && setPreviewed(null)}
       />
     </div>

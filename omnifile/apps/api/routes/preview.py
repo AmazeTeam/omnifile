@@ -22,6 +22,7 @@ metadata-path check below.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -102,7 +103,7 @@ def preview_page(
         raise HTTPException(status_code=500, detail="PDF rendering is unavailable.") from exc
 
     try:
-        with pymupdf.open(str(document)) as doc:
+        with _as_pdf(pymupdf, document) as doc:
             if doc.page_count == 0:
                 raise HTTPException(
                     status_code=400,
@@ -111,6 +112,20 @@ def preview_page(
             index = max(0, min(target_page - 1, doc.page_count - 1))
             rendered = doc[index]
             hits = _highlight(rendered, passage)
+
+            # A stored page number is only a hint. It is exact for PDFs, but
+            # for the office formats MuPDF also renders it is not even the
+            # same scale: a 75-page .pptx indexes as pages 1..248, because the
+            # extractor paginates its own way. Clamping such a number lands on
+            # the last page and shows the reader something unrelated. When the
+            # passage isn't where it was supposed to be, go and find it.
+            if not hits and passage:
+                found = _page_containing(doc, passage)
+                if found is not None and found != index:
+                    index = found
+                    rendered = doc[index]
+                    hits = _highlight(rendered, passage)
+
             png = rendered.get_pixmap(dpi=_DPI).tobytes("png")
             total = doc.page_count
     except HTTPException:
@@ -184,6 +199,55 @@ def _chunk_on_page(chunk_store: "ChunkStore", job_id: str, page: int) -> str:
     if not on_page:
         return ""
     return max(on_page, key=lambda r: len(r.text or "")).text or ""
+
+
+@contextmanager
+def _as_pdf(pymupdf, document: Path):
+    """Open ``document``, as PDF, whatever it started as.
+
+    MuPDF renders .pptx and .docx happily, but highlighting is a PDF-only
+    feature: ``add_highlight_annot`` on anything else raises "is no PDF". A
+    .pptx therefore rendered, found its text, located every box -- and drew
+    none of them, so the reader got a slide with nothing marked and no
+    indication why. Converting first costs one pass and makes the annotation
+    layer available for every format the extractor accepts.
+    """
+    source = pymupdf.open(str(document))
+    if source.is_pdf:
+        try:
+            yield source
+        finally:
+            source.close()
+        return
+
+    try:
+        converted = pymupdf.open("pdf", source.convert_to_pdf())
+    finally:
+        source.close()
+    try:
+        yield converted
+    finally:
+        converted.close()
+
+
+def _page_containing(doc, passage: str) -> "int | None":
+    """Index of the first page whose text contains ``passage``, or ``None``.
+
+    Only reached when the stored page number did not pan out, so the cost is
+    paid on the documents that need it rather than on every render. Searching
+    is done on a short leading fragment: the whole chunk rarely falls on one
+    page, and a fragment that does is enough to identify it.
+    """
+    fragment = " ".join((passage or "").split())[: _FRAGMENT_LENGTHS[-1]].strip()
+    if len(fragment) < _MIN_FRAGMENT:
+        return None
+    for number in range(doc.page_count):
+        try:
+            if doc[number].search_for(fragment):
+                return number
+        except Exception:  # noqa: BLE001 - a page that can't be searched isn't a match
+            continue
+    return None
 
 
 def _highlight(page, passage: str) -> int:

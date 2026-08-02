@@ -13,20 +13,38 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { renderPage, type RenderedPage } from "@/lib/api/real-preview";
 import { platform } from "@/lib/platform";
 import { runPlatformAction } from "@/lib/platform-action";
-import type { Citation } from "@/lib/api/types";
 
 /**
- * Opens a cited document at the passage the answer used, highlighted.
+ * Opens an indexed document at the passage a result or citation points at,
+ * highlighted.
  *
- * Clicking a source used to hand the path to the OS viewer, which opens page
- * one with nothing marked — leaving the reader to find the sentence the answer
- * had just quoted. The page is rendered by the backend instead (it owns the
- * PDF engine and the stored chunk text) and shown here; opening the file
- * properly is still one click away.
+ * Handing the path to the OS viewer opens page one with nothing marked,
+ * leaving the reader to hunt for the sentence they just clicked. The page is
+ * rendered by the backend instead (it owns the document engine and the stored
+ * chunk text) and shown here; opening the file properly is still one click
+ * away.
+ *
+ * Shared by Ask (citations) and Search (results) -- both point at a passage
+ * inside an indexed document, so both want the same thing when clicked.
  */
 
-interface CitationPreviewDialogProps {
-  citation: Citation | null;
+/** The minimum a caller needs to supply to preview a passage. */
+export interface PreviewTarget {
+  path: string;
+  /** 1-based page the passage was indexed on. Only a hint -- see below. */
+  pageNumber?: number;
+  jobId?: string;
+  /**
+   * The passage itself, when the caller already has it. Worth passing: it
+   * lets the server locate the text directly instead of relying on the
+   * stored page number, which is exact for PDFs but not for the office
+   * formats, where the extractor paginates on its own scale.
+   */
+  text?: string;
+}
+
+interface DocumentPreviewDialogProps {
+  target: PreviewTarget | null;
   onOpenChange: (open: boolean) => void;
 }
 
@@ -34,22 +52,19 @@ function fileNameOf(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-export function CitationPreviewDialog({
-  citation,
-  onOpenChange,
-}: CitationPreviewDialogProps) {
+export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewDialogProps) {
   const [rendered, setRendered] = useState<RenderedPage | null>(null);
-  // Seeded from the citation rather than reset by an effect: starting at 1 and
+  // Seeded from the target rather than reset by an effect: starting at 1 and
   // correcting afterwards fires a throwaway render of page 1 on every open --
-  // a real cost, since each render opens and rasterises the PDF server-side --
-  // and flashes "not on this page" before the right page arrives. The parent
-  // remounts this per citation (see its `key`), so the initialiser is enough.
-  const [page, setPage] = useState(() => citation?.pageNumber ?? 1);
+  // a real cost, since each render opens and rasterises the document -- and
+  // flashes "not on this page" before the right page arrives. Callers remount
+  // this per target (see their `key`), so the initialiser is enough.
+  const [page, setPage] = useState(() => target?.pageNumber ?? 1);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const objectUrlRef = useRef<string | null>(null);
-  const path = citation?.path ?? null;
+  const path = target?.path ?? null;
 
   useEffect(() => {
     if (!path) return;
@@ -61,12 +76,13 @@ export function CitationPreviewDialog({
     renderPage({
       path,
       page,
-      jobId: citation?.jobId,
+      jobId: target?.jobId,
+      text: target?.text,
       signal: controller.signal,
     })
       .then((result) => {
         // Free the previous page's blob before replacing it; without this each
-        // page turn leaks an object URL for the lifetime of the tab.
+        // page turn leaks an object URL for the lifetime of the session.
         if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = result.imageUrl;
 
@@ -82,7 +98,7 @@ export function CitationPreviewDialog({
       });
 
     return () => controller.abort();
-  }, [path, page, citation?.jobId]);
+  }, [path, page, target?.jobId, target?.text]);
 
   useEffect(
     () => () => {
@@ -103,29 +119,31 @@ export function CitationPreviewDialog({
   );
 
   useEffect(() => {
-    if (!citation) return;
+    if (!target) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "ArrowLeft") step(-1);
       if (event.key === "ArrowRight") step(1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [citation, step]);
+  }, [target, step]);
 
   const pageCount = rendered?.pageCount ?? 1;
   const notFound = rendered !== null && rendered.highlights === 0;
 
   return (
-    <Dialog open={citation !== null} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[86vh] max-w-5xl flex-col gap-0 p-0">
+    <Dialog open={target !== null} onOpenChange={onOpenChange}>
+      {/* Near-fullscreen: this is a document reader, and the previous size
+          left a rendered page too small to actually read. */}
+      <DialogContent className="flex h-[94vh] w-[96vw] max-w-[1800px] flex-col gap-0 p-0 sm:max-w-[96vw]">
         <DialogHeader className="border-b border-border px-5 py-3">
           <DialogTitle className="truncate text-base">
             {path ? fileNameOf(path) : "Preview"}
           </DialogTitle>
           <DialogDescription className="text-xs">
             {notFound
-              ? "The cited passage isn't on this page."
-              : "The passage this answer cited is highlighted."}
+              ? "Couldn't find that passage in this document."
+              : "The passage you selected is highlighted."}
           </DialogDescription>
         </DialogHeader>
 

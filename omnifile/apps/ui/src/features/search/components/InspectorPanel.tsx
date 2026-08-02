@@ -11,6 +11,10 @@ import { platform } from "@/lib/platform";
 interface InspectorPanelProps {
   group: GroupedSearchResult | null;
   query: string;
+  /** Opens the result at its matched passage. Owned by SearchPage, which
+   * also handles opening from the results list, so both entry points land
+   * in the same place. */
+  onOpen: () => void;
 }
 
 function formatDate(iso: string | undefined): string {
@@ -31,7 +35,7 @@ function formatDate(iso: string | undefined): string {
  * exposes a Drive link, so adding them would be new, unimplemented
  * functionality, not a UI change -- see docs/UI_ARCHITECTURE.md.
  */
-export function InspectorPanel({ group, query }: InspectorPanelProps) {
+export function InspectorPanel({ group, query, onOpen }: InspectorPanelProps) {
   if (!group) {
     return (
       <div className="flex h-full items-center justify-center p-6">
@@ -86,13 +90,7 @@ export function InspectorPanel({ group, query }: InspectorPanelProps) {
       </div>
 
       <div className="flex shrink-0 gap-2 border-t border-border bg-card p-4">
-        <Button
-          onClick={() =>
-            runPlatformAction(() => platform.openFile({ path: best.path }), "open the file")
-          }
-        >
-          Open
-        </Button>
+        <Button onClick={onOpen}>Open</Button>
         <Button
           variant="outline"
           onClick={() =>

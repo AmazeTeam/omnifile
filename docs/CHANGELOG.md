@@ -7,6 +7,39 @@ commit for the full diff and reasoning.
 
 ---
 
+## Preview: works on slides, reachable from Search, and big enough to read
+
+Three reports from using the desktop app: opening a .pptx result landed on a
+completely unrelated slide, Search's Open button still dumped the file on the
+OS viewer at page one, and the preview window was too small to read.
+
+- **A stored page number is not a render page number.** The .pptx indexes as
+  pages 1..248 while MuPDF renders it as 75, because the extractor paginates
+  on its own scale. Clamping that number pinned every later citation to the
+  last slide. The page is now only a hint: when the passage isn't there,
+  `_page_containing` scans for it and renders where it actually is. Measured
+  on real citations: indexed 247 -> slide 74, 121 -> 37, 74 -> 24.
+- **Highlighting silently did nothing on slides.** `add_highlight_annot`
+  raises "is no PDF" on the office formats MuPDF renders but cannot annotate,
+  and the per-box guard added with the zero-width fix swallowed it — 59 times
+  in one log. Non-PDF documents are now converted with `convert_to_pdf()`
+  before rendering, which makes the annotation layer available for every
+  format the extractor accepts. Four of five sampled slides went from 0
+  highlights to 2/4/3/16; the fifth genuinely has no matching text (its chunk
+  came from a screenshot embedded in the slide), and the dialog says so.
+- **Search opens at the passage now**, like Ask's citations. The dialog moved
+  to `components/shared/document-preview-dialog.tsx` and takes a plain
+  `{path, pageNumber, jobId, text}` target, so both features share it rather
+  than growing a second copy. Search passes the matched chunk text, letting
+  the server locate the passage directly. "Open file" inside the dialog still
+  hands off to the OS viewer.
+- **The dialog is near-fullscreen** (94vh × 96vw). It is a document reader;
+  the old size rendered a page too small to actually read.
+- **Verified:** PDF swept over all 44 pages — 0 failures, unchanged. pptx
+  sampled across its claimed range. `pnpm build` clean.
+
+---
+
 ## Organization can now actually organize
 
 Organization proposed a tree and stopped there — it never moved a file, and
