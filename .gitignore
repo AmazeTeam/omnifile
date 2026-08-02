@@ -151,6 +151,11 @@ activemq-data/
 
 # Environments
 .env
+# Timestamped copies of .env (e.g. .env.env.bak-20260729-173058) left behind
+# when repairing it. They hold the same real API keys as .env but matched none
+# of the rules here, so `git add -A` would have committed the secrets. Written
+# to exclude .env.example, which is tracked and carries no real values.
+.env*.bak*
 .envrc
 .venv
 env/

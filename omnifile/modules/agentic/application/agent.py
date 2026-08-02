@@ -100,6 +100,20 @@ class OrganizationAgent(IOrganizationAgent):
                 move.error = f"{type(exc).__name__}: {exc}"
                 failed.append(move)
                 logger.warning("Undo move failed: %s -> %s (%s)", move.src, move.dst, exc)
+
+        # Restoring the files leaves the folders execution created standing
+        # empty, so "undo" would hand back the files but not the layout. Only
+        # folders the moves emptied are considered, and remove_empty_dir
+        # declines anything still holding a file -- including one the user put
+        # there after the move. Deepest first, so a nested folder is gone
+        # before its parent is tried.
+        candidates = {move.src.parent for move in report.undo_journal}
+        for directory in sorted(candidates, key=lambda p: len(p.parts), reverse=True):
+            try:
+                self._deps.file_ops.remove_empty_dir(directory)
+            except Exception:  # noqa: BLE001 - tidying must never fail an undo
+                logger.warning("Could not remove empty folder %s", directory, exc_info=True)
+
         return ExecutionReport(
             moved=restored, failed=failed,
             summary=f"Undo: {len(restored)} restored, {len(failed)} failed.",

@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from omnifile.apps.api.routes.ask import router as ask_router
 from omnifile.apps.api.routes.indexing import router as indexing_router
 from omnifile.apps.api.routes.organize import router as organize_router
+from omnifile.apps.api.routes.preview import router as preview_router
 from omnifile.apps.api.routes.search import router as search_router
 from omnifile.apps.api.routes.settings import router as settings_router
 from omnifile.config.env import load_local_env
@@ -131,6 +132,10 @@ app.add_middleware(
     allow_origins=_DEV_ORIGINS,
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
+    # Response headers are hidden from browser JS unless named here. The page
+    # preview reports where it landed and whether it found the passage through
+    # these, so the citation viewer cannot page or warn without them.
+    expose_headers=["X-Page", "X-Page-Count", "X-Highlights"],
 )
 
 
@@ -144,3 +149,4 @@ app.include_router(ask_router)
 app.include_router(indexing_router)
 app.include_router(settings_router)
 app.include_router(organize_router)
+app.include_router(preview_router)
