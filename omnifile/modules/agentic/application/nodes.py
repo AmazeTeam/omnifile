@@ -151,9 +151,26 @@ def propose_scheme(deps: "AgentDeps") -> Node:
 
         feedback = (state.get("approval") or {}).get("feedback")
         scheme = _llm_scheme(deps, state, profiles, feedback) if deps.llm_client else None
-        if not scheme:
-            scheme = _fallback_scheme(profiles)
-        return {"scheme": scheme}
+        if scheme:
+            return {"scheme": scheme}
+
+        # The fallback groups by extension, so it answers a question nobody
+        # asked: "PDF files" instead of a topic. On its own that is
+        # indistinguishable from the LLM genuinely deciding these files belong
+        # together, and the difference matters -- a rate-limited request looks
+        # exactly like a bad taxonomy. Say which one happened. `warnings` has
+        # no reducer (domain/state.py), so carry the earlier ones forward or
+        # this write drops them.
+        reason = (
+            "no language model is configured"
+            if deps.llm_client is None
+            else "the language model call did not return a usable grouping"
+        )
+        return {
+            "scheme": _fallback_scheme(profiles),
+            "warnings": list(state.get("warnings", []))
+            + [f"Grouped by file type because {reason}."],
+        }
 
     return _node
 

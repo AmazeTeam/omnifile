@@ -7,6 +7,37 @@ commit for the full diff and reasoning.
 
 ---
 
+## Organize says when it fell back to grouping by file type
+
+Organization intermittently returned a single "PDF files" folder with the
+rationale "Grouped by file type." — while the same folder, analysed moments
+later, returned "Recommender Systems". The clustering looked broken and
+non-deterministic.
+
+- **Root cause: nothing was broken.** `propose_scheme` has one LLM call, and
+  when it fails (a rate-limited Groq request is the common case) it drops to
+  `_fallback_scheme`, which groups by extension. That path was silent, so a
+  transient API failure was indistinguishable from the model genuinely
+  deciding those files belong together — and the wrong one of those looks
+  like a bug in the agent.
+- **Fix:** the fallback now reports itself through the existing `warnings`
+  channel, which `OrganizeResponse` already carries to the UI, naming which
+  case occurred — no language model configured, versus the call returning
+  nothing usable. `warnings` has no reducer in `domain/state.py`, so the node
+  carries forward the entries `profile_files` set instead of overwriting them.
+- **Verified:** live against the real agent and Groq — the normal path returns
+  a semantic scheme (`Recommender Systems`) with no warning; forcing
+  `llm_client = None` returns `PDF files` plus "Grouped by file type because
+  no language model is configured." `pytest tests/` is 227 passed, 19 skipped.
+
+> Note for anyone running the suite: `tests/integration/test_text_pipeline.py`
+> runs against `METADATA_DATABASE_URL`, which is the database the desktop app
+> itself uses, and its cleanup truncates the tables. Running the full suite
+> clears your local index (files on disk are untouched; re-index to rebuild).
+> Point `METADATA_DATABASE_URL` at a scratch database before running it.
+
+---
+
 ## Citations open the source at the cited passage, highlighted
 
 Ask's sources were clickable but landed you nowhere useful: clicking one
