@@ -7,6 +7,31 @@ commit for the full diff and reasoning.
 
 ---
 
+## Opening an Ask citation on a slide jumped to the wrong page
+
+Search opened .pptx results correctly while Ask, on the same document, landed
+somewhere unrelated — the difference being that Search passes the matched
+text and Ask has only a page number.
+
+- **Root cause was in the dialog, not the route.** The route answers Ask's
+  parameters correctly (all five sampled citations highlight). But the dialog
+  did `setPage(result.page)` on every response, and that number is on the
+  *render* scale while the request is interpreted on the *index* scale. The
+  refetch therefore resolved a different chunk and moved the view. Measured:
+  a citation on index page 121 renders slide 38 correctly, then the refetch
+  landed on slide 9; index 247 renders slide 74, refetch landed on 24. PDFs
+  hid this completely by having both scales agree.
+- **Fix:** what to fetch is now tracked separately from what came back, as
+  `{page, anchor}`. Opening is an anchored request (carries jobId/text, may
+  relocate); page turns are plain anchorless requests for an absolute page,
+  because a reader who navigates away wants that page, not another hunt for
+  the passage. Nothing feeds a response back in as a request.
+- The "couldn't find that passage" line is now shown only while still on the
+  passage's own page — paging away yields no highlights by design, and
+  claiming failure there was simply untrue.
+
+---
+
 ## Preview: works on slides, reachable from Search, and big enough to read
 
 Three reports from using the desktop app: opening a .pptx result landed on a

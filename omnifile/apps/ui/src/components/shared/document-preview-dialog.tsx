@@ -54,14 +54,32 @@ function fileNameOf(path: string): string {
 
 export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewDialogProps) {
   const [rendered, setRendered] = useState<RenderedPage | null>(null);
-  // Seeded from the target rather than reset by an effect: starting at 1 and
-  // correcting afterwards fires a throwaway render of page 1 on every open --
-  // a real cost, since each render opens and rasterises the document -- and
-  // flashes "not on this page" before the right page arrives. Callers remount
-  // this per target (see their `key`), so the initialiser is enough.
-  const [page, setPage] = useState(() => target?.pageNumber ?? 1);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  /**
+   * What to fetch, kept separate from what came back.
+   *
+   * `anchor` means "find the passage": the request carries the jobId/text and
+   * the server may render a different page than asked for, because a stored
+   * page number is only a hint outside PDFs. Feeding that answer back in as
+   * the next request is what broke .pptx citations -- the returned number is
+   * on the render scale, and re-sending it resolved a *different* chunk on
+   * the index scale, so the view jumped somewhere unrelated. PDFs hid it by
+   * having both scales agree.
+   *
+   * Page turns are therefore plain, anchorless requests for an absolute page:
+   * once the reader navigates away they want that page, not another hunt for
+   * the passage.
+   *
+   * Seeded from the target rather than reset by an effect, so opening does
+   * not fire a throwaway render of page 1 first. Callers remount this per
+   * target (see their `key`), so the initialiser is enough.
+   */
+  const [request, setRequest] = useState<{ page: number; anchor: boolean }>(() => ({
+    page: target?.pageNumber ?? 1,
+    anchor: true,
+  }));
 
   const objectUrlRef = useRef<string | null>(null);
   const path = target?.path ?? null;
@@ -75,9 +93,9 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
 
     renderPage({
       path,
-      page,
-      jobId: target?.jobId,
-      text: target?.text,
+      page: request.page,
+      jobId: request.anchor ? target?.jobId : undefined,
+      text: request.anchor ? target?.text : undefined,
       signal: controller.signal,
     })
       .then((result) => {
@@ -85,9 +103,7 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
         // page turn leaks an object URL for the lifetime of the session.
         if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = result.imageUrl;
-
         setRendered(result);
-        setPage(result.page);
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
@@ -98,7 +114,7 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
       });
 
     return () => controller.abort();
-  }, [path, page, target?.jobId, target?.text]);
+  }, [path, request, target?.jobId, target?.text]);
 
   useEffect(
     () => () => {
@@ -108,14 +124,16 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
     []
   );
 
+  // Steps from the page actually on screen, not from what was last requested:
+  // the two differ whenever the server relocated to find the passage.
   const step = useCallback(
     (delta: number) => {
-      setPage((current) => {
-        const total = rendered?.pageCount ?? 1;
-        return Math.min(Math.max(current + delta, 1), total);
-      });
+      const total = rendered?.pageCount ?? 1;
+      const current = rendered?.page ?? 1;
+      const next = Math.min(Math.max(current + delta, 1), total);
+      if (next !== current) setRequest({ page: next, anchor: false });
     },
-    [rendered?.pageCount]
+    [rendered?.page, rendered?.pageCount]
   );
 
   useEffect(() => {
@@ -129,7 +147,11 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
   }, [target, step]);
 
   const pageCount = rendered?.pageCount ?? 1;
-  const notFound = rendered !== null && rendered.highlights === 0;
+  const currentPage = rendered?.page ?? request.page;
+  // Only meaningful while still showing the passage's own page. Once the
+  // reader pages away there is nothing to highlight and nothing went wrong,
+  // so saying "couldn't find it" there would be plainly false.
+  const notFound = rendered !== null && rendered.highlights === 0 && request.anchor;
 
   return (
     <Dialog open={target !== null} onOpenChange={onOpenChange}>
@@ -143,7 +165,9 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
           <DialogDescription className="text-xs">
             {notFound
               ? "Couldn't find that passage in this document."
-              : "The passage you selected is highlighted."}
+              : request.anchor
+                ? "The passage you selected is highlighted."
+                : "Browsing the document."}
           </DialogDescription>
         </DialogHeader>
 
@@ -166,7 +190,7 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
             variant="outline"
             size="sm"
             onClick={() => step(-1)}
-            disabled={loading || page <= 1}
+            disabled={loading || currentPage <= 1}
           >
             <ChevronLeft className="size-4" aria-hidden="true" />
             Previous
@@ -175,7 +199,7 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
             variant="outline"
             size="sm"
             onClick={() => step(1)}
-            disabled={loading || page >= pageCount}
+            disabled={loading || currentPage >= pageCount}
           >
             Next
             <ChevronRight className="size-4" aria-hidden="true" />
