@@ -7,28 +7,40 @@ commit for the full diff and reasoning.
 
 ---
 
-## Organize says when it fell back to grouping by file type
+## Organize: a stray brace threw away every good taxonomy
 
-Organization intermittently returned a single "PDF files" folder with the
-rationale "Grouped by file type." — while the same folder, analysed moments
-later, returned "Recommender Systems". The clustering looked broken and
-non-deterministic.
+Organization intermittently returned "PDF files" / "PPTX files" rationalised
+as "Grouped by file type." — while the same folder, analysed moments later,
+clustered correctly as "Computer Vision" and "Recommender Systems". It looked
+like the LLM was failing or rate-limited.
 
-- **Root cause: nothing was broken.** `propose_scheme` has one LLM call, and
-  when it fails (a rate-limited Groq request is the common case) it drops to
-  `_fallback_scheme`, which groups by extension. That path was silent, so a
-  transient API failure was indistinguishable from the model genuinely
-  deciding those files belong together — and the wrong one of those looks
-  like a bug in the agent.
-- **Fix:** the fallback now reports itself through the existing `warnings`
-  channel, which `OrganizeResponse` already carries to the UI, naming which
-  case occurred — no language model configured, versus the call returning
-  nothing usable. `warnings` has no reducer in `domain/state.py`, so the node
-  carries forward the entries `profile_files` set instead of overwriting them.
-- **Verified:** live against the real agent and Groq — the normal path returns
-  a semantic scheme (`Recommender Systems`) with no warning; forcing
-  `llm_client = None` returns `PDF files` plus "Grouped by file type because
-  no language model is configured." `pytest tests/` is 227 passed, 19 skipped.
+- **Root cause: a JSON parsing bug, not the model.** The model's answer was
+  perfect every time; it just intermittently appended one stray closing brace
+  after the object, observed verbatim as `...}]}}`. `_parse_scheme` located
+  the payload with `text.find("{")` .. `text.rfind("}")`, and `rfind` grabs
+  the *stray* brace, so `json.loads` raised `Extra data`, the scheme was
+  discarded, and `_fallback_scheme` grouped by extension instead. A correct
+  taxonomy was being thrown away over one character.
+- **Fix:** `_json_object` walks the braces from the first `{` and stops at the
+  one that closes it, ignoring braces inside string literals (so a folder name
+  or rationale containing `{` cannot end the scan early) and honouring escape
+  sequences (Windows paths arrive as `D:\\215179\\test\\...`). Anything after
+  the object — a stray brace, trailing prose — is now ignored rather than
+  fatal. Truncated output still returns `None` and falls back, as before.
+- **The fallback also announced nothing**, which is what made this look like
+  model flakiness rather than a bug: a discarded parse was indistinguishable
+  from the model genuinely deciding those files belong together. It now
+  reports itself through the existing `warnings` channel that
+  `OrganizeResponse` already carries to the UI, naming which case occurred —
+  no model configured, versus the call returning nothing usable. `warnings`
+  has no reducer in `domain/state.py`, so the node carries forward the entries
+  `profile_files` set instead of overwriting them.
+- **Verified:** against the verbatim malformed output (`Extra data` before,
+  both folders parsed after) and live over HTTP — `POST /organize` now returns
+  `Computer Vision` and `Recommender Systems` consistently across repeated
+  runs, with no warnings. Forcing `llm_client = None` returns the fallback
+  plus "Grouped by file type because no language model is configured."
+  `pytest tests/` is 227 passed, 19 skipped.
 
 > Note for anyone running the suite: `tests/integration/test_text_pipeline.py`
 > runs against `METADATA_DATABASE_URL`, which is the database the desktop app
