@@ -67,6 +67,19 @@ METRICS: dict[str, dict] = {
 # progress_cb(done: int, total: int, docs_per_sec: float)
 ProgressCB = Callable[[int, int, float], None]
 
+# phase_cb(phase: str) -- announces a long step that reports no numeric progress
+# of its own. Both index and score spend most of their wall-clock time BEFORE
+# their first countable unit (downloading the corpus from HuggingFace, building
+# the BM25 corpus over every chunk), so without this a caller's progress bar sits
+# at 0 for the entire visible run and then jumps to 100%. See PHASE_* below.
+PhaseCB = Callable[[str], None]
+
+PHASE_DOWNLOADING = "downloading"     # fetching/loading the BEIR dataset
+PHASE_PREPARING = "preparing"         # materialising docs / resetting the DB
+PHASE_INDEXING = "indexing"           # the countable indexing loop
+PHASE_BUILDING_RETRIEVER = "building retriever"  # embedder + BM25 corpus build
+PHASE_SCORING = "scoring"             # the countable query loop
+
 
 class IndexExistsError(RuntimeError):
     """index_dataset called on an already-indexed dataset without force=True."""
@@ -233,9 +246,14 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[index]
 
 
-def evaluate(service, job_to_doc, queries, qrels, judged, strategy, top_k, scorable):
+def evaluate(service, job_to_doc, queries, qrels, judged, strategy, top_k, scorable,
+             on_query=None):
     ndcgs, recalls, rrs, precisions, hits, latencies_ms = [], [], [], [], [], []
     for qid in judged:
+        # Tick once per query (including ones skipped below for having no
+        # scorable relevant docs), so a progress counter reaches its total.
+        if on_query is not None:
+            on_query()
         relevant = {d: s for d, s in qrels[qid].items() if d in scorable}
         if not relevant:
             continue
@@ -323,21 +341,27 @@ def index_dataset(
     embed_workers: int = 1,
     store_workers: int = 1,
     progress_cb: ProgressCB | None = None,
+    phase_cb: PhaseCB | None = None,
 ) -> dict:
     """Index a BEIR dataset into its own persistent PostgreSQL database; return the manifest.
 
-    Reports progress via ``progress_cb(done, total, docs_per_sec)`` during the run
-    (polling the engine like the UI's folder index). Raises IndexExistsError if
-    already indexed and ``force`` is False.
+    Reports progress via ``progress_cb(done, total, docs_per_sec)`` during the
+    countable indexing loop, and ``phase_cb(phase)`` for the long steps before it
+    (download, materialise) which have no per-unit progress of their own. Raises
+    IndexExistsError if already indexed and ``force`` is False.
     """
     if is_indexed(dataset) and not force:
         raise IndexExistsError(f"{dataset} is already indexed; pass force=True to re-index.")
 
+    if phase_cb:
+        phase_cb(PHASE_DOWNLOADING)
     db_url = ensure_dataset_db(base_url, dataset)
     corpus, queries, qrels, split = load_beir(dataset)
     doc_ids = select_docs(corpus, queries, qrels, docs)
     total = len(doc_ids)
 
+    if phase_cb:
+        phase_cb(PHASE_PREPARING)
     ddir = dataset_dir(dataset)
     ddir.mkdir(parents=True, exist_ok=True)
     corpus_dir = Path(tempfile.mkdtemp(prefix=f"beir_{dataset}_corpus_"))
@@ -396,6 +420,8 @@ def index_dataset(
     engine = build_text_indexing_engine(config, embedder=embedder, vision_client=_NoVlmClient())
 
     before_docs = _permanent_doc_count()
+    if phase_cb:
+        phase_cb(PHASE_INDEXING)
     started = time.perf_counter()
     engine.start(corpus_dir, recursive=False)
     try:
@@ -446,16 +472,30 @@ def score_dataset(
     top_k: int = 10,
     use_reranker: bool = False,
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
+    progress_cb: "Callable[[int, int], None] | None" = None,
+    phase_cb: PhaseCB | None = None,
 ) -> dict:
-    """Score a previously-built index (read-only). Raises NotIndexedError if absent."""
+    """Score a previously-built index (read-only). Raises NotIndexedError if absent.
+
+    ``progress_cb(done, total)`` fires once per scored query across all three
+    strategies (total == len(judged) * 3). ``phase_cb(phase)`` announces the two
+    long setup steps that precede any countable work -- loading the BEIR dataset
+    and building the retriever (whose BM25 index is built over every stored
+    chunk). Those dominate wall-clock time on a small query sample, so without
+    phase_cb a progress bar would sit at 0 for effectively the whole run.
+    """
     manifest = read_manifest(dataset)
     if manifest is None:
         raise NotIndexedError(f"{dataset} is not indexed yet -- index it first.")
     filename_to_doc = manifest["filename_to_doc"]
 
+    if phase_cb:
+        phase_cb(PHASE_DOWNLOADING)
     db_url = _swap_db(base_url, manifest["db_name"])
     _, query_texts, qrels, _ = load_beir(dataset)
 
+    if phase_cb:
+        phase_cb(PHASE_BUILDING_RETRIEVER)
     config = WorkerConfig(
         metadata_database_url=db_url,
         embedding_model_name=manifest["embedding_model"],
@@ -474,10 +514,26 @@ def score_dataset(
     if queries and queries < len(judged):
         judged = sorted(random.Random(0).sample(judged, queries))
 
+    total = len(judged) * 3  # three strategies scored per query
+    done = [0]
+
+    def _tick() -> None:
+        done[0] += 1
+        if progress_cb is not None:
+            progress_cb(done[0], total)
+
+    if phase_cb:
+        phase_cb(PHASE_SCORING)
+    # Publish the total up front so the caller can render a real bar from the
+    # first tick instead of briefly showing 0/0.
+    if progress_cb is not None:
+        progress_cb(0, total)
+
     reports = {}
     for strategy in (SearchStrategy.DENSE, SearchStrategy.SPARSE, SearchStrategy.HYBRID):
         reports[strategy.value] = evaluate(
-            service, job_to_doc, query_texts, qrels, judged, strategy, top_k, indexed_docs
+            service, job_to_doc, query_texts, qrels, judged, strategy, top_k, indexed_docs,
+            on_query=_tick,
         )
 
     return {
@@ -516,6 +572,8 @@ def batch_run(
     embed_workers: int = 8,
     store_workers: int = 1,
     index_progress_cb: ProgressCB | None = None,
+    score_progress_cb: "Callable[[int, int], None] | None" = None,
+    phase_cb: PhaseCB | None = None,
     on_dataset_start: Callable[[str], None] | None = None,
     on_dataset_done: "Callable[[str, dict | None, str | None], None] | None" = None,
 ) -> dict:
@@ -534,6 +592,8 @@ def batch_run(
     Callbacks (all optional, for UI progress):
         on_dataset_start(name)
         index_progress_cb(done, total, docs_per_sec)   -- forwarded to index_dataset
+        score_progress_cb(done, total)                 -- forwarded to score_dataset
+        phase_cb(phase)                                -- forwarded to both
         on_dataset_done(name, result_or_None, error_or_None)
     """
     names = datasets if datasets is not None else list(DATASETS.keys())
@@ -547,10 +607,12 @@ def batch_run(
                     name, base_url=base_url, embedder=embedder, docs=docs, force=force,
                     extract_workers=extract_workers, embed_workers=embed_workers,
                     store_workers=store_workers, progress_cb=index_progress_cb,
+                    phase_cb=phase_cb,
                 )
             result = score_dataset(
                 name, base_url=base_url, embedder=embedder, queries=queries, top_k=top_k,
                 use_reranker=use_reranker, reranker_model=reranker_model,
+                progress_cb=score_progress_cb, phase_cb=phase_cb,
             )
             results[name] = result
             if on_dataset_done:

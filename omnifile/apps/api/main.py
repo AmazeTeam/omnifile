@@ -7,6 +7,7 @@ connections) and exposes them to routes via app.state + dependencies.py.
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -24,6 +25,14 @@ from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
 
 logger = logging.getLogger(__name__)
+
+# Load .env at IMPORT time, not just inside lifespan(): the benchmark-router
+# registration below reads os.environ before lifespan() ever runs (it executes
+# at module load, while lifespan only runs once uvicorn starts serving), so
+# OMNIFILE_ENABLE_BENCHMARK in .env would otherwise be invisible to that check
+# even though lifespan() itself calls load_local_env() again later (harmless,
+# idempotent -- override=True just re-applies the same values).
+load_local_env()
 
 # The Vite dev server (1420), the Vite production preview (4173, `vite
 # preview`'s default -- how the web build is actually verified before a real
@@ -76,6 +85,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     load_local_env()
 
     from omnifile.modules.buffer.infrastructure.buffer import JobsBuffer
+    from omnifile.modules.embedding.infrastructure.local_embedding import (
+        LocalEmbeddingService,
+    )
     from omnifile.modules.generation.application.factory import build_answer_service
     from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
     from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
@@ -96,7 +108,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # happens to be set. GenerationConfig() defaults to Groq.
     app.state.provider = "groq"
 
-    app.state.search_service = build_search_service(worker_config, retrieval_config)
+    # Build the embedder once and share it: the search service needs it anyway,
+    # and the (test-mode) benchmark reuses this exact instance instead of loading
+    # the model a second time into memory.
+    app.state.embedder = LocalEmbeddingService(worker_config.embedding_model_name)
+    app.state.search_service = build_search_service(
+        worker_config, retrieval_config, embedder=app.state.embedder
+    )
     app.state.metadata_db = PostgresMetadataDB(worker_config.metadata_database_url)
     app.state.chunk_store = PostgresChunkStore(worker_config.metadata_database_url)
     app.state.jobs_queue = JobsBuffer(worker_config.metadata_database_url)
@@ -144,3 +162,12 @@ app.include_router(ask_router)
 app.include_router(indexing_router)
 app.include_router(settings_router)
 app.include_router(organize_router)
+
+# BEIR benchmark endpoints are TEST-MODE ONLY: registered solely when
+# OMNIFILE_ENABLE_BENCHMARK=1, so a normal backend never exposes them. This is
+# the server-side half of the frontend's VITE_ENABLE_BENCHMARK gate.
+if os.environ.get("OMNIFILE_ENABLE_BENCHMARK") == "1":
+    from omnifile.apps.api.routes.benchmark import router as benchmark_router
+
+    app.include_router(benchmark_router)
+    logger.info("apps/api: BEIR benchmark endpoints ENABLED (test mode).")

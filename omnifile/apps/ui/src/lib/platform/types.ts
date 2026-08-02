@@ -28,6 +28,14 @@ export interface PlatformCapabilities {
   canSelectFolder: boolean;
   canOpenFile: boolean;
   canRevealFile: boolean;
+  /** OS-level notifications are deliverable (subject to user permission). */
+  canNotify: boolean;
+}
+
+/** An OS notification for work that finished while the user was elsewhere. */
+export interface NotificationRequest {
+  title: string;
+  body: string;
 }
 
 export interface PlatformAdapter {
@@ -42,6 +50,14 @@ export interface PlatformAdapter {
    * web adapter, with no filesystem to read) -- callers fall back to the
    * file-type icon, never a broken image or a placeholder box. */
   getAssetUrl(reference: FileReference): string | null;
+  /**
+   * Best-effort OS notification. Resolves `false` when one could not be shown
+   * (permission denied, or the environment has no notification channel) --
+   * never throws, because a missed notification must not surface as an error
+   * in the task that triggered it. Callers always have the in-app toast as the
+   * guaranteed feedback path; this is the extra reach for a backgrounded app.
+   */
+  notify(request: NotificationRequest): Promise<boolean>;
   getPlatformCapabilities(): PlatformCapabilities;
 }
 

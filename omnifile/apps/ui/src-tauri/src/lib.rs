@@ -5,6 +5,9 @@ pub fn run() {
     // src/lib/platform/tauri.ts's PlatformAdapter implementation.
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_opener::init())
+    // OS notifications when a long task finishes while the window is in the
+    // background -- see src/lib/notifications.ts.
+    .plugin(tauri_plugin_notification::init())
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(

@@ -26,6 +26,7 @@ import { StatusBadge } from "@/components/shared/status-badge";
 import { AccountStatus } from "@/features/settings/components/AccountStatus";
 import { CloudModeToggle } from "@/features/settings/components/CloudModeToggle";
 import { DriveConnectionCard } from "@/features/settings/components/DriveConnectionCard";
+import { ZoomControl } from "@/features/settings/components/ZoomControl";
 import { useCloudAccount } from "@/features/settings/hooks/use-cloud-account";
 import {
   getSettings,
@@ -252,6 +253,30 @@ export function SettingsPage() {
               </SelectContent>
             </Select>
           </Field>
+          <Field label="Interface scale" htmlFor="zoom-control">
+            <div id="zoom-control">
+              <ZoomControl />
+            </div>
+          </Field>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Also available anywhere with{" "}
+            <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
+              Ctrl
+            </kbd>{" "}
+            +{" "}
+            <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
+              +
+            </kbd>{" "}
+            /{" "}
+            <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
+              −
+            </kbd>{" "}
+            /{" "}
+            <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
+              0
+            </kbd>
+            .
+          </p>
         </section>
 
         <section className="mt-8 max-w-lg">

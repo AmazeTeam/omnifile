@@ -1,21 +1,35 @@
 import { NavLink } from "react-router-dom";
-import { HelpCircleIcon, PanelLeftIcon } from "lucide-react";
+import { HelpCircleIcon, PanelLeftIcon, type LucideIcon } from "lucide-react";
 
-import { AskIcon, HomeNavIcon, LibraryIcon, SearchIcon, SettingsIcon } from "@/app/nav-icons";
+import {
+  AskIcon,
+  BenchmarkIcon,
+  HomeNavIcon,
+  LibraryIcon,
+  SearchIcon,
+  SettingsIcon,
+} from "@/app/nav-icons";
 import omnifileLogo from "@/assets/branding/omnifile-logo-horizontal.png";
 import { IconButton } from "@/components/shared/icon-button";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { BENCHMARK_ENABLED } from "@/lib/benchmark";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/state/ui-store";
 
-const PRIMARY_NAV_ITEMS = [
+type NavItem = { to: string; label: string; icon: LucideIcon };
+
+const PRIMARY_NAV_ITEMS: NavItem[] = [
   { to: "/home", label: "Home", icon: HomeNavIcon },
   { to: "/search", label: "Search", icon: SearchIcon },
   { to: "/ask", label: "Ask", icon: AskIcon },
   { to: "/library", label: "Library", icon: LibraryIcon },
-] as const;
+  // Test mode only (VITE_ENABLE_BENCHMARK) -- hidden from a normal build.
+  ...(BENCHMARK_ENABLED
+    ? [{ to: "/benchmark", label: "Benchmark", icon: BenchmarkIcon }]
+    : []),
+];
 
 const navLinkClassName = ({ isActive }: { isActive: boolean }) =>
   cn(

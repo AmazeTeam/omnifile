@@ -1,4 +1,5 @@
 import {
+  FlaskConicalIcon,
   HomeIcon as Home,
   LibraryBigIcon,
   MessageCircleIcon,
@@ -15,3 +16,5 @@ export const SearchIcon = Search;
 export const AskIcon = MessageCircleIcon;
 export const LibraryIcon = LibraryBigIcon;
 export const SettingsIcon = Settings2Icon;
+// Test-mode only (see lib/benchmark.ts).
+export const BenchmarkIcon = FlaskConicalIcon;

@@ -9,6 +9,7 @@ import {
   startIndexing,
   type IndexStatusFailedFile,
 } from "@/lib/api/real-library";
+import { notifyTaskComplete } from "@/lib/notifications";
 import { NotSupportedError, platform } from "@/lib/platform";
 
 const POLL_INTERVAL_MS = 1500;
@@ -117,14 +118,24 @@ export function useLibrary() {
         const status = await getIndexStatus();
         if (!status.active && status.discoveryDone) {
           const failures = failuresUnder(activeSource.path, status.failedFiles);
+          const indexed = status.counts.done ?? 0;
           upsertSource({
             ...activeSource,
             health: "up-to-date",
             progress: undefined,
-            documentCount: status.counts.done ?? 0,
+            documentCount: indexed,
             lastIndexedAt: new Date().toISOString(),
             failedCount: failures.length || undefined,
             failedFiles: failures.length ? failures : undefined,
+          });
+          // Indexing a large folder is a walk-away task -- tell the user it
+          // finished even if they've switched to another window.
+          notifyTaskComplete({
+            success: true,
+            title: "Indexing complete",
+            body: `${activeSource.displayName} · ${indexed.toLocaleString()} document${
+              indexed === 1 ? "" : "s"
+            }${failures.length ? ` · ${failures.length} failed` : ""}`,
           });
         }
       } catch {
@@ -132,6 +143,11 @@ export function useLibrary() {
           ...activeSource,
           health: "failed",
           errorMessage: "Lost connection to the backend while indexing.",
+        });
+        notifyTaskComplete({
+          success: false,
+          title: "Indexing failed",
+          body: `${activeSource.displayName} · lost connection to the backend.`,
         });
       }
     }, POLL_INTERVAL_MS);

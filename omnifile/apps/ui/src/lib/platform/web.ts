@@ -1,4 +1,10 @@
-import type { FileReference, PlatformAdapter, PlatformCapabilities, SelectedSource } from "./types";
+import type {
+  FileReference,
+  NotificationRequest,
+  PlatformAdapter,
+  PlatformCapabilities,
+  SelectedSource,
+} from "./types";
 import { NotSupportedError } from "./types";
 
 /**
@@ -38,12 +44,32 @@ export const webPlatform: PlatformAdapter = {
     return null;
   },
 
+  async notify(request: NotificationRequest): Promise<boolean> {
+    // Unlike the other methods here, this one is genuinely implementable in a
+    // browser: the Notification API needs no Drive integration. Not a
+    // NotSupportedError -- a denied permission is a legitimate "no", not a
+    // missing feature.
+    try {
+      if (typeof Notification === "undefined") return false;
+
+      let permission = Notification.permission;
+      if (permission === "default") permission = await Notification.requestPermission();
+      if (permission !== "granted") return false;
+
+      new Notification(request.title, { body: request.body });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
   getPlatformCapabilities(): PlatformCapabilities {
     return {
       environment: "web",
       canSelectFolder: false,
       canOpenFile: false,
       canRevealFile: false,
+      canNotify: typeof Notification !== "undefined",
     };
   },
 };

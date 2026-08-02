@@ -1,8 +1,19 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from "@tauri-apps/plugin-notification";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 
-import type { FileReference, PlatformAdapter, PlatformCapabilities, SelectedSource } from "./types";
+import type {
+  FileReference,
+  NotificationRequest,
+  PlatformAdapter,
+  PlatformCapabilities,
+  SelectedSource,
+} from "./types";
 
 /**
  * Backs onto the two plugins registered in src-tauri/src/lib.rs
@@ -36,12 +47,31 @@ export const tauriPlatform: PlatformAdapter = {
     return convertFileSrc(reference.path);
   },
 
+  async notify(request: NotificationRequest): Promise<boolean> {
+    try {
+      // Permission is requested lazily -- on the first notification we actually
+      // want to send -- rather than at startup, so the OS prompt arrives with
+      // obvious context instead of before the user has done anything.
+      let granted = await isPermissionGranted();
+      if (!granted) granted = (await requestPermission()) === "granted";
+      if (!granted) return false;
+
+      sendNotification({ title: request.title, body: request.body });
+      return true;
+    } catch {
+      // Denied, or the plugin/capability isn't available in this build. The
+      // caller's toast already covered the user; nothing to escalate.
+      return false;
+    }
+  },
+
   getPlatformCapabilities(): PlatformCapabilities {
     return {
       environment: "tauri",
       canSelectFolder: true,
       canOpenFile: true,
       canRevealFile: true,
+      canNotify: true,
     };
   },
 };
