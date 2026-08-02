@@ -7,6 +7,25 @@ commit for the full diff and reasoning.
 
 ---
 
+## One zero-width box could lose a whole citation page
+
+Opening a citation on page 33 of a 44-page deck failed with "Couldn't render
+that page: bad quads entry"; the other 43 pages were fine.
+
+- **Root cause:** `page.search_for()` returns one box per line, and where a
+  line wraps it can return a *degenerate* one — measured on that page as
+  `Rect(80.64, 223.66, 80.64, 237.72)`, zero width. `add_highlight_annot`
+  rejects it with `ValueError: bad quads entry`, and `_highlight` drew boxes
+  in an unguarded loop, so that single bad entry aborted the render. Six
+  perfectly good boxes were sitting in the same list.
+- **Fix:** drop empty/infinite rects before drawing, and guard each
+  annotation so one unusable box can't cost the page. The page still reports
+  how many boxes were actually drawn via `X-Highlights`.
+- **Verified:** swept all 44 pages against the running API — 1 failure
+  before, 0 after; page 33 now returns `200` with `X-Highlights: 6`.
+
+---
+
 ## Organize: a stray brace threw away every good taxonomy
 
 Organization intermittently returned "PDF files" / "PPTX files" rationalised

@@ -204,11 +204,27 @@ def _highlight(page, passage: str) -> int:
             rects = page.search_for(fragment)
         except Exception:  # noqa: BLE001 - try a shorter fragment
             rects = []
-        if rects:
-            for rect in rects:
+
+        # search_for returns a box per line, and on some pages one of them
+        # comes back degenerate -- a zero-width rect where a line wraps.
+        # add_highlight_annot rejects those with "bad quads entry", which used
+        # to abort the whole render: page 33 of a 44-page deck failed outright
+        # while six perfectly good boxes sat in the same list. Drop the
+        # unusable ones and keep going.
+        usable = [r for r in rects if not r.is_empty and not r.is_infinite]
+        if not usable:
+            continue
+
+        drawn = 0
+        for rect in usable:
+            try:
                 annotation = page.add_highlight_annot(rect)
                 annotation.set_colors(stroke=_HIGHLIGHT_RGB)
                 annotation.set_opacity(_HIGHLIGHT_OPACITY)
                 annotation.update()
-            return len(rects)
+                drawn += 1
+            except Exception:  # noqa: BLE001 - one bad box must not lose the page
+                logger.warning("Skipped an unhighlightable box on page %s", page.number + 1)
+        if drawn:
+            return drawn
     return 0
