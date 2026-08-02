@@ -36,3 +36,14 @@ class IFileOps(ABC):
         Used at plan time to warn *before* approval when the target folder is
         read-only, instead of failing every move after the user approves.
         """
+
+    @abstractmethod
+    def remove_empty_dir(self, directory: Path) -> bool:
+        """Remove ``directory`` only if it is empty. Returns whether it was.
+
+        The one deletion this port allows, and deliberately the narrowest one:
+        undo restores every file to where it came from, which leaves the
+        folders execution created standing empty. Without this, "undo" gives
+        back the files but not the original layout. Anything holding a file --
+        including one the user added after the move -- is left alone.
+        """

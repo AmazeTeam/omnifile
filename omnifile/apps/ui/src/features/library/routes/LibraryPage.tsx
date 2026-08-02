@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { FolderPlusIcon, SparklesIcon } from "lucide-react";
+import { FolderPlusIcon, SparklesIcon, Undo2Icon } from "lucide-react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
+import { ApplyOrganizationDialog } from "@/features/library/components/ApplyOrganizationDialog";
 import { CloudIndexPanel } from "@/features/library/components/CloudIndexPanel";
 import { LibrarySourceRow } from "@/features/library/components/LibrarySourceRow";
 import { OrganizationTree } from "@/features/library/components/OrganizationTree";
@@ -17,6 +19,8 @@ import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
 import {
   analyzeOrganization,
+  applyOrganization,
+  undoOrganization,
   type OrganizeFile,
   type OrganizeFolder,
 } from "@/lib/api/real-organize";
@@ -47,7 +51,7 @@ function OrganizationView({
         <EmptyState
           className="max-w-md"
           title="No organization analyzed yet"
-          description="Cluster your library's files into an AI-proposed semantic tree. Nothing on disk changes -- this is a view, not a reorganization."
+          description="Cluster your library's files into an AI-proposed semantic tree. Analyzing changes nothing on disk -- you review the proposal first, then choose whether to apply it."
           action={
             <Button size="sm" onClick={onAnalyze} disabled={analyzing || !canAnalyze}>
               <SparklesIcon aria-hidden="true" />
@@ -102,6 +106,13 @@ export function LibraryPage() {
   const [view, setView] = useState<"list" | "organization">("list");
   const [organizeFolders, setOrganizeFolders] = useState<OrganizeFolder[] | null>(null);
   const [organizing, setOrganizing] = useState(false);
+  // One plan id per analysed source -- applying is per-plan server-side,
+  // since each source was analysed as its own paused agent run.
+  const [planIds, setPlanIds] = useState<string[]>([]);
+  const [confirmingApply, setConfirmingApply] = useState<OrganizeFolder[] | null>(null);
+  const [applying, setApplying] = useState(false);
+  // Set once moves have been made and there is still a journal to reverse.
+  const [undoablePlanIds, setUndoablePlanIds] = useState<string[]>([]);
 
   const cloudIndex = useCloudIndex();
   const cloudOrganize = useCloudOrganize();
@@ -116,10 +127,56 @@ export function LibraryPage() {
       await runPlatformAction(async () => {
         const results = await Promise.all(sources.map((s) => analyzeOrganization(s.path)));
         setOrganizeFolders(results.flatMap((r) => r.folders));
+        setPlanIds(results.map((r) => r.planId).filter((id): id is string => !!id));
+        // A fresh analysis supersedes any earlier run: those plans describe a
+        // layout that no longer matches what is on screen, so offering undo
+        // for them would reverse something the user is no longer looking at.
+        setUndoablePlanIds([]);
       }, "analyze organization");
     } finally {
       setOrganizing(false);
     }
+  }
+
+  async function confirmApply() {
+    setApplying(true);
+    try {
+      await runPlatformAction(async () => {
+        const results = await Promise.all(planIds.map((id) => applyOrganization(id)));
+        const moved = results.reduce((n, r) => n + r.moved.length, 0);
+        const failed = results.reduce((n, r) => n + r.failed.length, 0);
+
+        setUndoablePlanIds(planIds.filter((_, i) => results[i]?.canUndo === true));
+        setConfirmingApply(null);
+        // The tree showed where files *would* go; it is now stale, and
+        // re-analysing would cost another LLM call the user did not ask for.
+        setOrganizeFolders(null);
+        setPlanIds([]);
+
+        if (failed > 0) {
+          toast.warning(`Moved ${moved} file${moved === 1 ? "" : "s"}, ${failed} failed`, {
+            description: "Files that failed to move were left where they were.",
+          });
+        } else {
+          toast.success(`Organized ${moved} file${moved === 1 ? "" : "s"}`, {
+            description: "Use Undo to put everything back.",
+          });
+        }
+      }, "organize files");
+    } finally {
+      setApplying(false);
+    }
+  }
+
+  async function runUndo() {
+    await runPlatformAction(async () => {
+      const results = await Promise.all(undoablePlanIds.map((id) => undoOrganization(id)));
+      const restored = results.reduce((n, r) => n + r.moved.length, 0);
+      setUndoablePlanIds([]);
+      toast.success(`Restored ${restored} file${restored === 1 ? "" : "s"}`, {
+        description: "Your folders are back the way they were.",
+      });
+    }, "undo the organization");
   }
 
   async function confirmRemoval() {
@@ -214,15 +271,42 @@ export function LibraryPage() {
         </div>
         <div className="flex items-center gap-2">
           {view === "organization" && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void runAnalysis()}
-              disabled={backendDown || organizing || sources.length === 0}
-            >
-              <SparklesIcon aria-hidden="true" />
-              {organizing ? "Analyzing…" : "Organize Library"}
-            </Button>
+            <>
+              {undoablePlanIds.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void runUndo()}
+                  disabled={backendDown}
+                >
+                  <Undo2Icon aria-hidden="true" />
+                  Undo
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void runAnalysis()}
+                disabled={backendDown || organizing || sources.length === 0}
+              >
+                <SparklesIcon aria-hidden="true" />
+                {organizing ? "Analyzing…" : "Organize Library"}
+              </Button>
+              {/* Only offered once there is a plan to apply -- and the plan
+                  ids are what make it possible, so an analysis that returned
+                  none (cloud, or an older API) simply stays read-only. */}
+              {organizeFolders !== null &&
+                organizeFolders.length > 0 &&
+                planIds.length > 0 && (
+                  <Button
+                    size="sm"
+                    onClick={() => setConfirmingApply(organizeFolders)}
+                    disabled={backendDown || organizing}
+                  >
+                    Apply
+                  </Button>
+                )}
+            </>
           )}
           <Button size="sm" onClick={() => void addFolder()} disabled={backendDown}>
             <FolderPlusIcon aria-hidden="true" />
@@ -282,6 +366,13 @@ export function LibraryPage() {
         pending={removing}
         onConfirm={() => void confirmRemoval()}
         onOpenChange={(open) => !open && setPendingRemoval(null)}
+      />
+
+      <ApplyOrganizationDialog
+        folders={confirmingApply}
+        pending={applying}
+        onConfirm={() => void confirmApply()}
+        onOpenChange={(open) => !open && setConfirmingApply(null)}
       />
     </div>
   );

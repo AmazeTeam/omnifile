@@ -7,6 +7,42 @@ commit for the full diff and reasoning.
 
 ---
 
+## Organization can now actually organize
+
+Organization proposed a tree and stopped there — it never moved a file, and
+nothing in the UI said so. The agent had `execute()` and `undo()` implemented
+and working; no route called either, and no control offered them, so the
+capability was unreachable.
+
+- **`POST /organize` now returns a `planId`.** `plan()` pauses at the agent's
+  approval interrupt, and `execute()` must resume *that same* LangGraph
+  thread. Its checkpointer is a `MemorySaver` owned by the agent instance, so
+  the agent is held server-side between the two calls, keyed by that id, in a
+  bounded map (8 plans) rather than rebuilt — a rebuilt agent has no paused
+  thread to approve. An unknown or evicted id returns 404 telling the caller
+  to analyse again.
+- **`POST /organize/apply`** approves the plan and performs the moves;
+  **`POST /organize/undo`** reverses them from the execution journal. Both are
+  desktop-only: they act on a local filesystem, which cloud tenants do not
+  have, so cloud stays analysis-only and keeps the shared response shape.
+- **UI:** an Apply button appears once a plan exists, behind a confirmation
+  dialog that states the exact counts and that the action is reversible; Undo
+  appears after a run that left a journal. Re-analysing clears the undo offer,
+  since those plans describe a layout no longer on screen.
+- **Undo now restores the layout, not just the files.** Restoring every file
+  left the created folders standing empty. `IFileOps` gained
+  `remove_empty_dir` — the one deletion the port allows, and the narrowest:
+  `rmdir` refuses a non-empty directory itself, so the check and the removal
+  are one atomic step and anything still holding a file is left alone.
+  Implemented in both `LocalFileOps` and `InMemoryFileOps`.
+- **Verified** end-to-end against a throwaway folder: 4 files clustered into
+  Computer Vision / Neural Networks / Finance, applied (4 moved, 0 failed),
+  then undone (4 restored) back to exactly the original flat layout with no
+  leftover folders. Double-undo returns 409, unknown plan 404.
+  `pytest tests/unit` is 221 passed.
+
+---
+
 ## One zero-width box could lose a whole citation page
 
 Opening a citation on page 33 of a 44-page deck failed with "Couldn't render
