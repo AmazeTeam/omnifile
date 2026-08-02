@@ -1,14 +1,14 @@
 import { UserRoundIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { iconMark } from "@/assets/branding";
 import { fileNameOf, fileTypeOf } from "@/features/search/lib/file-type";
 import type { AskTurn } from "@/features/ask/state/ask-store";
 import { renderAnswerText } from "@/features/ask/lib/render-answer";
+import { CitationPreviewDialog } from "@/features/ask/components/CitationPreviewDialog";
 import { useSearchSessionStore } from "@/features/search/state/search-store";
-import { runPlatformAction } from "@/lib/platform-action";
-import { platform } from "@/lib/platform";
+import type { Citation } from "@/lib/api/types";
 
 interface AskEntryProps {
   turn: AskTurn;
@@ -37,6 +37,7 @@ export function AskEntry({ turn }: AskEntryProps) {
   const navigate = useNavigate();
   const setSearchQuery = useSearchSessionStore((s) => s.setQuery);
   const timestamp = formatTimestamp(turn.createdAt);
+  const [previewed, setPreviewed] = useState<Citation | null>(null);
 
   function searchInstead() {
     // The one explicit, user-triggered exception to Ask/Search keeping fully
@@ -107,13 +108,7 @@ export function AskEntry({ turn }: AskEntryProps) {
                       <button
                         key={c.marker}
                         type="button"
-                        onClick={() =>
-                          c.path &&
-                          void runPlatformAction(
-                            () => platform.openFile({ path: c.path! }),
-                            "open the file"
-                          )
-                        }
+                        onClick={() => c.path && setPreviewed(c)}
                         title={c.path ?? undefined}
                         disabled={!c.path}
                         className="flex items-center gap-2 rounded-md border border-border/60 bg-card px-2.5 py-1.5 text-left transition-colors duration-fast ease-standard hover:border-border hover:bg-muted/50 disabled:cursor-default disabled:opacity-60"
@@ -142,6 +137,12 @@ export function AskEntry({ turn }: AskEntryProps) {
           </div>
         )}
       </Message>
+
+      <CitationPreviewDialog
+        key={previewed ? `${turn.id}-${previewed.marker}` : "none"}
+        citation={previewed}
+        onOpenChange={(open) => !open && setPreviewed(null)}
+      />
     </div>
   );
 }

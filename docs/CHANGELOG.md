@@ -7,6 +7,51 @@ commit for the full diff and reasoning.
 
 ---
 
+## Citations open the source at the cited passage, highlighted
+
+Ask's sources were clickable but landed you nowhere useful: clicking one
+called `platform.openFile()`, which hands the path to the OS viewer and opens
+page one with nothing marked -- leaving the reader to hunt for the sentence
+the answer had just quoted. No external viewer can be asked reliably to open
+at a page *and* highlight specific text, so the page is rendered instead.
+
+- **New `GET /preview/page` (desktop API only)** renders one page of an
+  indexed document as a PNG with the cited passage highlighted. It returns an
+  image rather than JSON so the UI can show it directly, and reports where it
+  landed in `X-Page` / `X-Page-Count` / `X-Highlights`. Rendering lives on the
+  server because it needs both the PDF engine (`pymupdf`, already the
+  extractor's dependency) and the stored chunk text.
+- **New `CitationPreviewDialog`** in Ask, built on the existing `Dialog`
+  primitive. Opens on the cited page, supports Previous/Next and arrow keys,
+  and still offers "Open file" for the real thing.
+- **Found and fixed a real bug while wiring this: `vectorId` is not safe to
+  use from the browser.** It is a 64-bit integer, but `types.ts` types it
+  `number` and `JSON.parse` rounds anything past 2^53 --
+  `6633491387699310345` arrives as `6633491387699311000`, matches no chunk,
+  and the page renders with **nothing highlighted**. Nothing had used
+  `vectorId` for lookups before, so this was latent. The route resolves the
+  passage by `jobId` (a string, survives the trip) plus page number instead;
+  `vectorId` stays supported for callers that can carry an exact integer.
+- **CORS now exposes `X-Page`, `X-Page-Count` and `X-Highlights`.** Custom
+  response headers are invisible to browser JS otherwise, so the viewer could
+  not page or warn without this.
+- **Opens directly on the cited page.** Starting at page 1 and correcting via
+  an effect fired a throwaway render of page 1 on every open -- a real cost,
+  since each render opens and rasterises the PDF server-side -- and flashed
+  "not on this page" before the right page arrived.
+
+Cloud is unchanged and has no equivalent: a tenant's files live in object
+storage, so resolving them needs a different lookup than the local
+metadata-path check this route performs.
+
+**Verified in the running app**, not by inspection: asked a real question,
+clicked a real citation, and confirmed the dialog opened on page 38 of 44 with
+8 highlight boxes drawn and Next advancing to 39. Also confirmed the route
+refuses a path that is not indexed (404 for `C:\Windows\win.ini`), clamps an
+out-of-range page, and that `POST /organize` still returns its clusters.
+
+---
+
 ## Library rename + real empty states for Search and Ask
 
 UI/UX only, no backend changes.
