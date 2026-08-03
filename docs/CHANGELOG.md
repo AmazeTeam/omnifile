@@ -7,164 +7,204 @@ commit for the full diff and reasoning.
 
 ---
 
-## Retrieval Evaluation: desktop Benchmark page, Corpus Evaluation, Auto Judge
+## Opening an Ask citation on a slide jumped to the wrong page
 
-Adds a **Retrieval Evaluation** page to the desktop app hosting two tools, and
-fixes several real bugs found while building it. All of it is **test-mode
-only**: with the flags unset the page, its route and its code are absent from
-the bundle, and the endpoints are not registered.
+Search opened .pptx results correctly while Ask, on the same document, landed
+somewhere unrelated — the difference being that Search passes the matched
+text and Ask has only a page number.
 
-### Running it
+- **Root cause was in the dialog, not the route.** The route answers Ask's
+  parameters correctly (all five sampled citations highlight). But the dialog
+  did `setPage(result.page)` on every response, and that number is on the
+  *render* scale while the request is interpreted on the *index* scale. The
+  refetch therefore resolved a different chunk and moved the view. Measured:
+  a citation on index page 121 renders slide 38 correctly, then the refetch
+  landed on slide 9; index 247 renders slide 74, refetch landed on 24. PDFs
+  hid this completely by having both scales agree.
+- **Fix:** what to fetch is now tracked separately from what came back, as
+  `{page, anchor}`. Opening is an anchored request (carries jobId/text, may
+  relocate); page turns are plain anchorless requests for an absolute page,
+  because a reader who navigates away wants that page, not another hunt for
+  the passage. Nothing feeds a response back in as a request.
+- The "couldn't find that passage" line is now shown only while still on the
+  passage's own page — paging away yields no highlights by design, and
+  claiming failure there was simply untrue.
 
-```bash
-OMNIFILE_ENABLE_BENCHMARK=1 python -m uvicorn omnifile.apps.api.main:app --port 8000
-cd omnifile/apps/ui && pnpm tauri:test    # or pnpm dev:test for the browser
-```
+---
 
-`main.py` calls `load_local_env()` at **import** time so the flag can come from
-the repo-root `.env` — the router-registration check runs before `lifespan`.
-`VITE_ENABLE_BENCHMARK` must live in `omnifile/apps/ui/.env` (Vite only reads
-env from the UI directory, so a `VITE_*` var in the repo-root `.env` does
-nothing). Query generation and Auto Judge need `GROQ_API_KEY`.
+## Preview: works on slides, reachable from Search, and big enough to read
 
-Full detail: **`benchmarks/README.md`** (data layout, code map, invariants) and
-**`docs/components/desktop_app.md`** (the page itself).
+Three reports from using the desktop app: opening a .pptx result landed on a
+completely unrelated slide, Search's Open button still dumped the file on the
+OS viewer at page one, and the preview window was too small to read.
 
-### Standard Benchmarks (BEIR) — now in the desktop app
+- **A stored page number is not a render page number.** The .pptx indexes as
+  pages 1..248 while MuPDF renders it as 75, because the extractor paginates
+  on its own scale. Clamping that number pinned every later citation to the
+  last slide. The page is now only a hint: when the passage isn't there,
+  `_page_containing` scans for it and renders where it actually is. Measured
+  on real citations: indexed 247 -> slide 74, 121 -> 37, 74 -> 24.
+- **Highlighting silently did nothing on slides.** `add_highlight_annot`
+  raises "is no PDF" on the office formats MuPDF renders but cannot annotate,
+  and the per-box guard added with the zero-width fix swallowed it — 59 times
+  in one log. Non-PDF documents are now converted with `convert_to_pdf()`
+  before rendering, which makes the annotation layer available for every
+  format the extractor accepts. Four of five sampled slides went from 0
+  highlights to 2/4/3/16; the fifth genuinely has no matching text (its chunk
+  came from a screenshot embedded in the slide), and the dialog says so.
+- **Search opens at the passage now**, like Ask's citations. The dialog moved
+  to `components/shared/document-preview-dialog.tsx` and takes a plain
+  `{path, pageNumber, jobId, text}` target, so both features share it rather
+  than growing a second copy. Search passes the matched chunk text, letting
+  the server locate the passage directly. "Open file" inside the dialog still
+  hands off to the OS viewer.
+- **The dialog is near-fullscreen** (94vh × 96vw). It is a document reader;
+  the old size rendered a page too small to actually read.
+- **Verified:** PDF swept over all 44 pages — 0 failures, unchanged. pptx
+  sampled across its claimed range. `pnpm build` clean.
 
-- **New `apps/api/routes/benchmark.py`**, a thin wrapper over the existing
-  `modules/benchmark/service.py` (no benchmark logic duplicated), plus a shared
-  background-job runner: one job at a time (409 otherwise), polled via
-  `GET /benchmark/status/{id}`, cancellable via `POST /benchmark/cancel/{id}`.
-- **Fixed: every dataset indexed 0 vectors.** A stale schema, not the pipeline.
-  `index_dataset` dropped the *permanent* tables but never the *buffer* tables,
-  and buffer init uses `CREATE TABLE IF NOT EXISTS`, which cannot add
-  newly-introduced columns to an existing table. A per-dataset database created
-  by an older build therefore kept a `chunks_buffer` with no
-  `image_index`/`source_kind`, so every chunk insert failed
-  (`column "image_index" does not exist`), nothing was embedded, and the run
-  ended with zero vectors. The reset now drops the buffers too. Verified on the
-  real broken `omnifile_beir_nfcorpus`: 0 vectors → 15,658.
-- **Fixed: NUL bytes aborted indexing.** Real corpora (BEIR/nfcorpus) contain
-  `\x00`, which PostgreSQL `text` rejects; because chunk inserts run through
-  `executemany` (psycopg pipeline mode) this aborted the pipeline and produced a
-  wall of "pipeline aborted" noise while the document silently failed.
-  `ExtractionOrchestrator.extract` now strips NUL at the extraction boundary —
-  before chunking, so chunk offsets stay consistent.
-- **Fixed: the progress bar never moved.** Both index and score spend most of
-  their wall clock *before* any countable unit exists (corpus download, BM25
-  build over every chunk), so `total` stayed 0: the bar sat at 0% then jumped to
-  100%. The service now emits a `phase_cb` alongside `progress_cb`, the API
-  tracks `phase_started_at` so ETA comes from the current phase's own rate, and
-  the status exposes `indeterminate`. `batch_run` also never forwarded a score
-  progress callback, so batch froze during every scoring phase.
-- **Added** JSON/CSV export and a batch mode (index + score every dataset),
-  surfaced in the desktop page, the Streamlit view, and `eval_beir.py batch`.
+---
 
-### Corpus Evaluation — retrieval quality on your own documents
+## Organization can now actually organize
 
-Second tool on the same page (`modules/benchmark/application/corpus_eval.py` +
-`apps/api/routes/corpus_eval.py`). Guided sequence: **corpus → generate →
-review → retrieve → judge → metrics**. Reuses the existing evaluation engine
-wholesale — same entities, metrics, JSONL stores, `EvaluationService`, exporter
-— and a "project" is just a dataset id, so every store works on it unchanged.
+Organization proposed a tree and stopped there — it never moved a file, and
+nothing in the UI said so. The agent had `execute()` and `undo()` implemented
+and working; no route called either, and no control offered them, so the
+capability was unreachable.
 
-- **Isolated index per project** (`omnifile_eval_<id>`), as BEIR does per
-  dataset. The reason matters: search never writes, so this is about *scoping*
-  retrieval to the corpus being measured — metrics are meaningless otherwise —
-  not about protecting the product index.
-- **Queries grounded in a source chunk.** Each generated query is written *from*
-  a specific chunk, whose id is stored on the query and pre-seeded as a
-  `generated` judgment. That is the only near-certain ground truth available
-  without a human, and it turns the job from "label everything" into "confirm or
-  correct", giving a real baseline before any manual work.
-- **One labelling pass scores every strategy.** Judgments are keyed by
-  (query, chunk), independent of which retriever surfaced the chunk; dense,
-  sparse and hybrid are all scored from the same set, and the judging queue is
-  their deduplicated union (measured: 20 raw results → 8 to judge).
-- **nDCG@k** added to `domain/metrics.py` using the graded `Label` gains the
-  schema already carried, alongside Precision@k / Hit-Rate@k / MRR.
-- **Judging progress** throughout: queries judged, results judged,
-  confirmed-by-you vs auto-seeded, and queries with no relevant result found.
+- **`POST /organize` now returns a `planId`.** `plan()` pauses at the agent's
+  approval interrupt, and `execute()` must resume *that same* LangGraph
+  thread. Its checkpointer is a `MemorySaver` owned by the agent instance, so
+  the agent is held server-side between the two calls, keyed by that id, in a
+  bounded map (8 plans) rather than rebuilt — a rebuilt agent has no paused
+  thread to approve. An unknown or evicted id returns 404 telling the caller
+  to analyse again.
+- **`POST /organize/apply`** approves the plan and performs the moves;
+  **`POST /organize/undo`** reverses them from the execution journal. Both are
+  desktop-only: they act on a local filesystem, which cloud tenants do not
+  have, so cloud stays analysis-only and keeps the shared response shape.
+- **UI:** an Apply button appears once a plan exists, behind a confirmation
+  dialog that states the exact counts and that the action is reversible; Undo
+  appears after a run that left a journal. Re-analysing clears the undo offer,
+  since those plans describe a layout no longer on screen.
+- **Undo now restores the layout, not just the files.** Restoring every file
+  left the created folders standing empty. `IFileOps` gained
+  `remove_empty_dir` — the one deletion the port allows, and the narrowest:
+  `rmdir` refuses a non-empty directory itself, so the check and the removal
+  are one atomic step and anything still holding a file is left alone.
+  Implemented in both `LocalFileOps` and `InMemoryFileOps`.
+- **Verified** end-to-end against a throwaway folder: 4 files clustered into
+  Computer Vision / Neural Networks / Finance, applied (4 moved, 0 failed),
+  then undone (4 restored) back to exactly the original flat layout with no
+  leftover folders. Double-undo returns 409, unknown plan 404.
+  `pytest tests/unit` is 221 passed.
 
-### Auto Judge
+---
 
-An LLM labels every unjudged result as a **suggestion**. `JudgmentSource` now
-has three values — `human` (authoritative), `generated`, `auto`; the unverified
-kinds are marked in the UI and rendered dashed, and any click rewrites the label
-as `human`. Human labels are never overwritten.
+## One zero-width box could lose a whole citation page
 
-Cost is the design constraint: one call per (query, result), ~32-token
-instruction, passage truncated to 700 chars, `temperature=0` and `max_tokens=5`
-on a **separate client** from the answering one. Nothing but the label is
-requested. A reply that is not one of the three labels is retried once then left
-unjudged; the parser matches "Not Relevant" before "Relevant" so they cannot be
-confused.
+Opening a citation on page 33 of a 44-page deck failed with "Couldn't render
+that page: bad quads entry"; the other 43 pages were fine.
 
-**Rate limits, not model quality, are the real failure mode.** On Groq's free
-tier (30 RPM) six concurrent workers failed 192 of 475 calls to 429s — surfacing
-misleadingly as "unusable output". Transient failures now retry with linear
-backoff and concurrency is capped at 3; the same run then labelled 392. On the
-live project this took coverage 10% → 87%, which lifted Precision@k off its 1/k
-ceiling (P@10 0.1000 → ~0.25). Note: with one known-relevant chunk per query,
-P@k *cannot* exceed 1/k and is not a measurement — nDCG/MRR/Hit-Rate are the
-meaningful numbers until more results are judged.
+- **Root cause:** `page.search_for()` returns one box per line, and where a
+  line wraps it can return a *degenerate* one — measured on that page as
+  `Rect(80.64, 223.66, 80.64, 237.72)`, zero width. `add_highlight_annot`
+  rejects it with `ValueError: bad quads entry`, and `_highlight` drew boxes
+  in an unguarded loop, so that single bad entry aborted the render. Six
+  perfectly good boxes were sitting in the same list.
+- **Fix:** drop empty/infinite rects before drawing, and guard each
+  annotation so one unusable box can't cost the page. The page still reports
+  how many boxes were actually drawn via `X-Highlights`.
+- **Verified:** swept all 44 pages against the running API — 1 failure
+  before, 0 after; page 33 now returns `200` with `X-Highlights: 6`.
 
-### Bugs fixed while verifying the above
+---
 
-- **Export buttons did nothing.** The backend was fine (200 + correct headers).
-  `<a href download>` is not portable: the attribute is ignored cross-origin and
-  the Tauri webview has no download handler. Exports now fetch over the same
-  channel every other API call uses and save through a new
-  `PlatformAdapter.saveFile` — native Save dialog on desktop
-  (`dialog.save` + `fs.writeTextFile`, scoped to the picked file), blob download
-  in the browser.
-- **Judge buttons did nothing.** `vector_id` is a 63-bit blake2b hash, beyond
-  JavaScript's 2^53 safe-integer range, so it was silently rounded in the
-  browser and the judgment written against a chunk that does not exist. The tell
-  was in the data: every human judgment ended in `00`. Chunk ids now cross the
-  wire as **strings**. The judge mutation also had no `onError`, which is why it
-  failed silently — added.
-- **Local images never rendered.** Three things must agree and two were missing:
-  `app.security.assetProtocol.enable` (off by default in Tauri v2), the
-  `protocol-asset` cargo feature, and an `img-src` CSP listing **both**
-  `https://asset.localhost` *and* `http://asset.localhost` — `convertFileSrc`
-  returns the `http` form on Windows/Linux. This also fixes Search's image
-  thumbnails, which had never worked on Windows.
-- **Image chunks were under-sampled for query generation.** A flat 200-char
-  floor kept 78% of text chunks but only 48% of image chunks (VLM captions are
-  legitimately shorter), biasing query sets away from images. The floor is now
-  per-modality (text 200, image 80): 8/12 → 12/12 on the test corpus. Image
-  results also now show the **actual image** while judging — its caption is the
-  thing under test, not evidence — and generation uses an image-specific prompt.
-- **`File_Discoverer` now accepts a single file**, not only a directory, so an
-  explicit selection of documents can be indexed. Deliberate contract change:
-  the test asserting `NotADirectoryError` was updated to the new behaviour
-  rather than worked around.
+## Organize: a stray brace threw away every good taxonomy
 
-### Desktop usability
+Organization intermittently returned "PDF files" / "PPTX files" rationalised
+as "Grouped by file type." — while the same folder, analysed moments later,
+clustered correctly as "Computer Vision" and "Recommender Systems". It looked
+like the LLM was failing or rate-limited.
 
-- **UI zoom** — `Ctrl/Cmd +/-/0` and a stepper in Settings → General, persisted
-  with the other durable UI preferences. Implemented by scaling the **root font
-  size**: Tailwind sizing is rem-based so type, spacing and controls scale
-  together, while viewport units keep resolving against the real window. CSS
-  `zoom` was rejected because it also scales `h-svh`, making the shell taller
-  than the window and adding an outer scrollbar above 100%.
-- **Completion notifications** for indexing and benchmark runs
-  (`lib/notifications.ts`). Two deliberately non-redundant channels: an in-app
-  toast always fires; an OS notification fires *only* when the window is hidden
-  or unfocused. Delivery goes through `PlatformAdapter.notify` (Tauri
-  notification plugin / browser Notification API), requests permission lazily on
-  first real use, and never throws — a blocked notification must not fail the
-  task that triggered it.
+- **Root cause: a JSON parsing bug, not the model.** The model's answer was
+  perfect every time; it just intermittently appended one stray closing brace
+  after the object, observed verbatim as `...}]}}`. `_parse_scheme` located
+  the payload with `text.find("{")` .. `text.rfind("}")`, and `rfind` grabs
+  the *stray* brace, so `json.loads` raised `Extra data`, the scheme was
+  discarded, and `_fallback_scheme` grouped by extension instead. A correct
+  taxonomy was being thrown away over one character.
+- **Fix:** `_json_object` walks the braces from the first `{` and stops at the
+  one that closes it, ignoring braces inside string literals (so a folder name
+  or rationale containing `{` cannot end the scan early) and honouring escape
+  sequences (Windows paths arrive as `D:\\215179\\test\\...`). Anything after
+  the object — a stray brace, trailing prose — is now ignored rather than
+  fatal. Truncated output still returns `None` and falls back, as before.
+- **The fallback also announced nothing**, which is what made this look like
+  model flakiness rather than a bug: a discarded parse was indistinguishable
+  from the model genuinely deciding those files belong together. It now
+  reports itself through the existing `warnings` channel that
+  `OrganizeResponse` already carries to the UI, naming which case occurred —
+  no model configured, versus the call returning nothing usable. `warnings`
+  has no reducer in `domain/state.py`, so the node carries forward the entries
+  `profile_files` set instead of overwriting them.
+- **Verified:** against the verbatim malformed output (`Extra data` before,
+  both folders parsed after) and live over HTTP — `POST /organize` now returns
+  `Computer Vision` and `Recommender Systems` consistently across repeated
+  runs, with no warnings. Forcing `llm_client = None` returns the fallback
+  plus "Grouped by file type because no language model is configured."
+  `pytest tests/` is 227 passed, 19 skipped.
 
-### Known issue, pre-existing
+> Note for anyone running the suite: `tests/integration/test_text_pipeline.py`
+> runs against `METADATA_DATABASE_URL`, which is the database the desktop app
+> itself uses, and its cleanup truncates the tables. Running the full suite
+> clears your local index (files on disk are untouched; re-index to rebuild).
+> Point `METADATA_DATABASE_URL` at a scratch database before running it.
 
-`tests/unit/test_retrieval.py::test_dense_on_empty_index_returns_empty` and
-`::test_hybrid_finds_rare_token_that_dense_alone_ranks_poorly` fail. Verified
-unrelated to this work: they reproduce on a clean database, and none of the
-modules they import were modified. Looks like test isolation against the shared
-`vectors` table.
+---
+
+## Citations open the source at the cited passage, highlighted
+
+Ask's sources were clickable but landed you nowhere useful: clicking one
+called `platform.openFile()`, which hands the path to the OS viewer and opens
+page one with nothing marked -- leaving the reader to hunt for the sentence
+the answer had just quoted. No external viewer can be asked reliably to open
+at a page *and* highlight specific text, so the page is rendered instead.
+
+- **New `GET /preview/page` (desktop API only)** renders one page of an
+  indexed document as a PNG with the cited passage highlighted. It returns an
+  image rather than JSON so the UI can show it directly, and reports where it
+  landed in `X-Page` / `X-Page-Count` / `X-Highlights`. Rendering lives on the
+  server because it needs both the PDF engine (`pymupdf`, already the
+  extractor's dependency) and the stored chunk text.
+- **New `CitationPreviewDialog`** in Ask, built on the existing `Dialog`
+  primitive. Opens on the cited page, supports Previous/Next and arrow keys,
+  and still offers "Open file" for the real thing.
+- **Found and fixed a real bug while wiring this: `vectorId` is not safe to
+  use from the browser.** It is a 64-bit integer, but `types.ts` types it
+  `number` and `JSON.parse` rounds anything past 2^53 --
+  `6633491387699310345` arrives as `6633491387699311000`, matches no chunk,
+  and the page renders with **nothing highlighted**. Nothing had used
+  `vectorId` for lookups before, so this was latent. The route resolves the
+  passage by `jobId` (a string, survives the trip) plus page number instead;
+  `vectorId` stays supported for callers that can carry an exact integer.
+- **CORS now exposes `X-Page`, `X-Page-Count` and `X-Highlights`.** Custom
+  response headers are invisible to browser JS otherwise, so the viewer could
+  not page or warn without this.
+- **Opens directly on the cited page.** Starting at page 1 and correcting via
+  an effect fired a throwaway render of page 1 on every open -- a real cost,
+  since each render opens and rasterises the PDF server-side -- and flashed
+  "not on this page" before the right page arrived.
+
+Cloud is unchanged and has no equivalent: a tenant's files live in object
+storage, so resolving them needs a different lookup than the local
+metadata-path check this route performs.
+
+**Verified in the running app**, not by inspection: asked a real question,
+clicked a real citation, and confirmed the dialog opened on page 38 of 44 with
+8 highlight boxes drawn and Next advancing to 39. Also confirmed the route
+refuses a path that is not indexed (404 for `C:\Windows\win.ini`), clamps an
+out-of-range page, and that `POST /organize` still returns its clusters.
 
 ---
 

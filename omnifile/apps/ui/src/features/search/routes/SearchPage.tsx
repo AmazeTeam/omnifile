@@ -1,5 +1,10 @@
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import {
+  DocumentPreviewDialog,
+  type PreviewTarget,
+} from "@/components/shared/document-preview-dialog";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
 import { Button } from "@/components/ui/button";
@@ -34,10 +39,22 @@ export function SearchPage() {
   const selection = useResultSelection(search.debouncedQuery, groups.length);
   const selectedGroup = groups[selection.selectedIndex] ?? null;
 
+  // Opening a result lands on the matched passage, highlighted, rather than
+  // on page one of the file -- the same thing clicking an Ask citation does.
+  // The dialog still offers "Open file" for the real thing.
+  const [previewed, setPreviewed] = useState<PreviewTarget | null>(null);
+
   function openIndex(index: number) {
     const group = groups[index];
-    if (!group) return;
-    void runPlatformAction(() => platform.openFile({ path: group.best.path }), "open the file");
+    if (!group?.best.path) return;
+    setPreviewed({
+      path: group.best.path,
+      pageNumber: group.best.pageNumber,
+      jobId: group.best.jobId,
+      // Search already has the matched chunk, so the server can locate the
+      // passage directly instead of trusting a stored page number.
+      text: group.best.text,
+    });
   }
 
   function revealIndex(index: number) {
@@ -155,9 +172,21 @@ export function SearchPage() {
               stale={search.isFetching && !isInitialLoad}
             />
           }
-          inspectorPane={<InspectorPanel group={selectedGroup} query={search.debouncedQuery} />}
+          inspectorPane={
+            <InspectorPanel
+              group={selectedGroup}
+              query={search.debouncedQuery}
+              onOpen={() => openIndex(selection.selectedIndex)}
+            />
+          }
         />
       )}
+
+      <DocumentPreviewDialog
+        key={previewed ? `${previewed.path}-${previewed.pageNumber ?? 1}` : "none"}
+        target={previewed}
+        onOpenChange={(open) => !open && setPreviewed(null)}
+      />
     </div>
   );
 }

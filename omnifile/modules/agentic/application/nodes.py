@@ -151,9 +151,26 @@ def propose_scheme(deps: "AgentDeps") -> Node:
 
         feedback = (state.get("approval") or {}).get("feedback")
         scheme = _llm_scheme(deps, state, profiles, feedback) if deps.llm_client else None
-        if not scheme:
-            scheme = _fallback_scheme(profiles)
-        return {"scheme": scheme}
+        if scheme:
+            return {"scheme": scheme}
+
+        # The fallback groups by extension, so it answers a question nobody
+        # asked: "PDF files" instead of a topic. On its own that is
+        # indistinguishable from the LLM genuinely deciding these files belong
+        # together, and the difference matters -- a rate-limited request looks
+        # exactly like a bad taxonomy. Say which one happened. `warnings` has
+        # no reducer (domain/state.py), so carry the earlier ones forward or
+        # this write drops them.
+        reason = (
+            "no language model is configured"
+            if deps.llm_client is None
+            else "the language model call did not return a usable grouping"
+        )
+        return {
+            "scheme": _fallback_scheme(profiles),
+            "warnings": list(state.get("warnings", []))
+            + [f"Grouped by file type because {reason}."],
+        }
 
     return _node
 
@@ -257,17 +274,59 @@ _SYSTEM_PROMPT = (
 )
 
 
+def _json_object(text: str) -> str | None:
+    """The first complete JSON object in ``text``, ignoring anything after it.
+
+    Scanning for the matching brace rather than taking ``rfind("}")``: the
+    model intermittently appends a stray brace after an otherwise well-formed
+    answer -- observed verbatim as ``...}]}}`` -- and the last-brace approach
+    swallows it, so ``json.loads`` rejects a perfectly good taxonomy and the
+    whole scheme is discarded for the group-by-extension fallback. That is the
+    flakiness where the same folder clusters semantically one moment and comes
+    back as "PDF files" the next.
+
+    Braces inside string values are skipped, so a folder name or rationale
+    containing one cannot end the scan early.
+    """
+    start = text.find("{")
+    if start < 0:
+        return None
+
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    return None  # truncated output -- never closed
+
+
 def _parse_scheme(raw: str, profiles) -> list[SchemeFolder] | None:
     """Parse the LLM's JSON (tolerating ``` fences) into SchemeFolders."""
     text = raw.strip()
     if text.startswith("```"):
         text = text.strip("`")
         text = text[text.find("{"):]
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
+    payload = _json_object(text)
+    if payload is None:
         return None
     try:
-        data = json.loads(text[start:end + 1])
+        data = json.loads(payload)
     except json.JSONDecodeError:
         return None
 

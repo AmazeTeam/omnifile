@@ -50,3 +50,12 @@ class InMemoryFileOps(IFileOps):
 
     def is_writable(self, directory: Path) -> bool:
         return self.writable
+
+    def remove_empty_dir(self, directory: Path) -> bool:
+        directory = Path(directory)
+        if directory not in self.dirs:
+            return False
+        if any(f.parent == directory for f in self.files):
+            return False
+        self.dirs.discard(directory)
+        return True

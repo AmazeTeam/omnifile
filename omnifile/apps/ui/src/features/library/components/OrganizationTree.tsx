@@ -13,8 +13,9 @@ interface OrganizationTreeProps {
  * AI-proposed clusters, not the filesystem -- each folder here is a semantic
  * grouping the organization agent's plan() step proposed (see
  * real-organize.ts / apps/api/routes/organize.py), over the files' real,
- * currently-valid paths. Nothing has moved; this is the read-only clustering
- * view, not the agent's plan-approve-execute workflow.
+ * currently-valid paths. Nothing has moved yet: this renders the proposal,
+ * and applying it is a separate, confirmed step owned by LibraryPage
+ * (Apply -> ApplyOrganizationDialog -> POST /organize/apply).
  *
  * Same disclosure pattern as LibrarySourceRow's failed-files list (chevron
  * rotate + conditional render) rather than a new tree component, so

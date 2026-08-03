@@ -60,3 +60,17 @@ class LocalFileOps(IFileOps):
         except OSError:
             # Access denied / read-only / controlled-folder-access, etc.
             return False
+
+    def remove_empty_dir(self, directory: Path) -> bool:
+        directory = Path(directory)
+        try:
+            # rmdir refuses a non-empty directory itself, so the emptiness
+            # check and the removal are one atomic step -- testing first and
+            # deleting after would race with anything writing into it.
+            directory.rmdir()
+        except OSError:
+            # Not empty, not a directory, gone already, or in use. All of them
+            # mean the same thing here: leave it alone.
+            return False
+        logger.info("Removed empty folder %s", directory)
+        return True
