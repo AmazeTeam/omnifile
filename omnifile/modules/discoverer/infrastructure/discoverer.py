@@ -30,12 +30,24 @@ class File_Discoverer:
         )
 
     def discover_path(self, path: Path, recursive: bool = True):
-        """Yield (file_path, metadata) for every discovered file."""
+        """Yield BasicMetadata for every discovered file.
+
+        ``path`` may be a directory (walked, honouring ``recursive`` and the
+        ignore lists) or a single file. The single-file case exists so a caller
+        can index an explicit selection of files -- e.g. building an evaluation
+        corpus from hand-picked documents -- without having to point at a whole
+        folder. An unsupported extension yields nothing, exactly as it would
+        during a directory walk, rather than raising.
+        """
         path = Path(path).resolve()
         if not os.path.exists(path):
             raise FileNotFoundError(f"Path doesn't exist: '{path}'")
-        if not os.path.isdir(path):
-            raise NotADirectoryError(f"Not a directory: '{path}'")
+
+        if os.path.isfile(path):
+            extension = path.suffix.lower().lstrip(".")
+            if extension in self.supported_extensions:
+                yield self.get_metadata(path)
+            return
 
         for root, dirs, files in os.walk(path):
             # Prevent os.walk from entering undesired directories

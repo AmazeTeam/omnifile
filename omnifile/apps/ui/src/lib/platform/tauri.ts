@@ -1,5 +1,6 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { writeTextFile } from "@tauri-apps/plugin-fs";
 import {
   isPermissionGranted,
   requestPermission,
@@ -12,6 +13,7 @@ import type {
   NotificationRequest,
   PlatformAdapter,
   PlatformCapabilities,
+  SaveFileRequest,
   SelectedSource,
 } from "./types";
 
@@ -29,6 +31,26 @@ export const tauriPlatform: PlatformAdapter = {
     const path = Array.isArray(selected) ? selected[0] : selected;
     const displayName = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
     return { kind: "local-folder", path, displayName };
+  },
+
+  async selectFiles(): Promise<SelectedSource[]> {
+    const selected = await open({
+      multiple: true,
+      filters: [
+        {
+          name: "Documents",
+          extensions: ["pdf", "docx", "pptx", "txt", "md", "csv",
+            "png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff"],
+        },
+      ],
+    });
+    if (!selected) return [];
+    const paths = Array.isArray(selected) ? selected : [selected];
+    return paths.map((path) => ({
+      kind: "local-folder" as const,
+      path,
+      displayName: path.split(/[\\/]/).filter(Boolean).pop() ?? path,
+    }));
   },
 
   async openFile(reference: FileReference): Promise<void> {
@@ -63,6 +85,16 @@ export const tauriPlatform: PlatformAdapter = {
       // caller's toast already covered the user; nothing to escalate.
       return false;
     }
+  },
+
+  async saveFile(request: SaveFileRequest): Promise<boolean> {
+    const path = await save({ defaultPath: request.suggestedName });
+    if (!path) return false; // user cancelled
+    // Picking the path through the dialog plugin is what authorises this
+    // write: it adds that exact file to the fs scope, so no broad filesystem
+    // permission is needed (see capabilities/default.json).
+    await writeTextFile(path, request.contents);
+    return true;
   },
 
   getPlatformCapabilities(): PlatformCapabilities {

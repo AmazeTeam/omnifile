@@ -38,9 +38,21 @@ export interface NotificationRequest {
   body: string;
 }
 
+/** A text artifact (export, report) the user wants to keep on disk. */
+export interface SaveFileRequest {
+  /** Default file name offered in the save dialog. */
+  suggestedName: string;
+  contents: string;
+  /** e.g. "application/json", "text/csv" -- used by the browser adapter. */
+  mimeType: string;
+}
+
 export interface PlatformAdapter {
   /** Native folder picker. Resolves `null` if the user cancels. */
   selectFolder(): Promise<SelectedSource | null>;
+  /** Native multi-file picker, for building a corpus from specific documents.
+   * Resolves an empty array if the user cancels. */
+  selectFiles(): Promise<SelectedSource[]>;
   /** Open a file with the OS/browser default handler. */
   openFile(reference: FileReference): Promise<void>;
   /** Reveal a file in its containing folder (Explorer/Finder). */
@@ -58,6 +70,16 @@ export interface PlatformAdapter {
    * guaranteed feedback path; this is the extra reach for a backgrounded app.
    */
   notify(request: NotificationRequest): Promise<boolean>;
+  /**
+   * Write a text artifact to a user-chosen location. Resolves `false` if the
+   * user cancelled.
+   *
+   * This exists because `<a href download>` is not a portable way to save a
+   * file: the attribute is ignored cross-origin, and the Tauri webview has no
+   * download handler at all, so such a link silently does nothing on desktop.
+   * Fetching the bytes and saving them through here works in both environments.
+   */
+  saveFile(request: SaveFileRequest): Promise<boolean>;
   getPlatformCapabilities(): PlatformCapabilities;
 }
 

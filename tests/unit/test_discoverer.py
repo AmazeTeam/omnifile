@@ -100,12 +100,24 @@ def test_discover_path_raises_for_missing_path(tmp_path: Path) -> None:
         list(discoverer.discover_path(tmp_path / "missing"))
 
 
-def test_discover_path_raises_for_file_instead_of_directory(tmp_path: Path) -> None:
+def test_discover_path_accepts_a_single_supported_file(tmp_path: Path) -> None:
+    """A file path yields just that file -- what lets a caller index an explicit
+    selection of documents instead of a whole folder."""
     discoverer = File_Discoverer()
     file_path = make_file(tmp_path / "standalone.pdf")
 
-    with pytest.raises(NotADirectoryError):
-        list(discoverer.discover_path(file_path))
+    discovered = list(discoverer.discover_path(file_path))
+
+    assert [meta.path for meta in discovered] == [file_path.resolve()]
+
+
+def test_discover_path_skips_a_single_unsupported_file(tmp_path: Path) -> None:
+    """Same rule as a directory walk: an unsupported extension is skipped, not
+    an error."""
+    discoverer = File_Discoverer()
+    file_path = make_file(tmp_path / "notes.xyz")
+
+    assert list(discoverer.discover_path(file_path)) == []
 
 
 def test_get_metadata_returns_expected_fields_for_a_real_file(tmp_path: Path) -> None:

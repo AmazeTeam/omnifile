@@ -62,6 +62,15 @@ class _BenchJob:
     datasets_total: int = 0
     datasets_done: int = 0
     current_dataset: Optional[str] = None
+    # Co-operative cancellation: a long runner checks this between units of
+    # work and stops cleanly, keeping whatever it already committed. There is
+    # no way to kill a thread mid-call, so only runners that opt in (Auto
+    # Judge) are cancellable.
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def cancelled(self) -> bool:
+        return self.cancel_event.is_set()
 
     def note(self, message: str) -> None:
         # Bounded so a long batch can't grow the log without limit.
@@ -107,6 +116,15 @@ class _JobManager:
             if self._current is not None and self._current.status == "running":
                 return self._current
         return None
+
+    def cancel(self, job_id: str) -> bool:
+        """Ask a running job to stop. Returns False if it isn't running."""
+        job = self.get(job_id)
+        if job is None or job.status != "running":
+            return False
+        job.cancel_event.set()
+        job.note("cancellation requested")
+        return True
 
     def start(self, job: _BenchJob, runner: Callable[[_BenchJob], None]) -> bool:
         with self._lock:
@@ -237,6 +255,7 @@ def _status_dict(job: _BenchJob) -> dict:
         "datasetsTotal": job.datasets_total,
         "datasetsDone": job.datasets_done,
         "currentDataset": job.current_dataset,
+        "cancelled": job.cancelled,
         "error": job.error,
         "log": list(job.log[-100:]),
     }
@@ -359,6 +378,12 @@ def run(payload: RunRequest, request: Request) -> dict:
 
     logger.info("Benchmark %s started (job %s)", payload.operation, job.job_id)
     return {"jobId": job.job_id, "status": job.status, "operation": job.operation}
+
+
+@router.post("/cancel/{job_id}")
+def cancel(job_id: str) -> dict:
+    """Request cancellation. Work already committed is kept."""
+    return {"cancelled": _manager.cancel(job_id)}
 
 
 @router.get("/status/{job_id}")

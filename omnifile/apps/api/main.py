@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import AsyncIterator
 
 from fastapi import FastAPI
@@ -137,6 +138,35 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.indexing_engine = build_text_indexing_engine(
         worker_config, metadata_db=app.state.metadata_db
     )
+
+    # Corpus evaluation (test mode only -- the router is registered below just
+    # as conditionally). Reuses the embedder loaded above, and the same chat
+    # client Ask uses, for query generation.
+    if os.environ.get("OMNIFILE_ENABLE_BENCHMARK") == "1":
+        from omnifile.modules.benchmark.application.factory import (
+            build_corpus_eval_service,
+        )
+        from omnifile.modules.generation.infrastructure.openai_compatible import (
+            OpenAICompatibleClient,
+        )
+
+        has_key = bool((generation_config.api_key or "").strip())
+        llm_client = OpenAICompatibleClient(generation_config) if has_key else None
+
+        # A separate, cost-tuned client for Auto Judge: the reply is a single
+        # label, so temperature 0 makes it deterministic and max_tokens caps it
+        # at a few tokens -- there is nothing to gain from the user's answering
+        # settings here, and plenty to pay for.
+        judge_config = replace(generation_config, temperature=0.0, max_tokens=5)
+        judge_llm_client = OpenAICompatibleClient(judge_config) if has_key else None
+
+        app.state.corpus_eval_service = build_corpus_eval_service(
+            worker_config,
+            embedder=app.state.embedder,
+            llm_client=llm_client,
+            judge_llm_client=judge_llm_client,
+        )
+
     logger.info("apps/api ready: search, answer, and indexing engine wired.")
 
     yield
@@ -168,6 +198,8 @@ app.include_router(organize_router)
 # the server-side half of the frontend's VITE_ENABLE_BENCHMARK gate.
 if os.environ.get("OMNIFILE_ENABLE_BENCHMARK") == "1":
     from omnifile.apps.api.routes.benchmark import router as benchmark_router
+    from omnifile.apps.api.routes.corpus_eval import router as corpus_eval_router
 
     app.include_router(benchmark_router)
-    logger.info("apps/api: BEIR benchmark endpoints ENABLED (test mode).")
+    app.include_router(corpus_eval_router)
+    logger.info("apps/api: benchmark + corpus-eval endpoints ENABLED (test mode).")

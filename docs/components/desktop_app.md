@@ -82,6 +82,106 @@ user.
 
 ---
 
+## Retrieval Evaluation page (test mode only)
+
+The page hosts **two distinct tools**, switched with a segmented control:
+
+* **Standard Benchmarks** — public BEIR datasets, scored automatically against
+  published relevance judgments. Answers *"how does our retrieval compare?"*
+* **Corpus Evaluation** — the user's own documents, with generated queries and
+  their own judgments. Answers *"how well does it work on MY data?"*
+
+Each panel owns its state and jobs; the route is only the frame. Both are
+gated by the same flags as below and are Desktop-mode only.
+
+### Corpus Evaluation
+
+Guided sequence: **corpus → generate → review → retrieve → judge → metrics**
+(`routes/corpus_eval.py` over `modules/benchmark/application/corpus_eval.py`).
+It reuses the existing evaluation engine wholesale — the same entities,
+metrics, JSONL stores, `EvaluationService` and exporter — adding only what a
+user-supplied corpus needs. A "project" *is* a dataset id in those stores, so
+queries/judgments/runs/metrics keep the existing `benchmarks/` layout.
+
+Four design points worth knowing:
+
+1. **Isolated index.** Selected files/folders are indexed into their own
+   database (`omnifile_eval_<project>`), the same way BEIR isolates each
+   dataset. Retrieval must be scoped to the corpus being measured or the
+   metrics are meaningless; the Library index is also left untouched. (Search
+   itself never writes — the isolation is about corpus *control*, not safety.)
+   Selecting individual files works because `File_Discoverer.discover_path`
+   now accepts a file as well as a directory.
+
+2. **Queries are grounded in a source chunk.** Each generated query is written
+   by the LLM *from* a specific chunk, and that chunk id is stored on the
+   query. It is the one piece of near-certain ground truth available without a
+   human, so it is pre-seeded as a `generated` judgment — turning the job from
+   "label everything" into "confirm or correct", and giving a baseline score
+   before any manual work. `Judgment.source` tracks `human` vs `generated` so
+   the UI can mark unverified labels and coverage can report how much of a
+   score rests on confirmed ones.
+
+3. **One labelling pass scores every strategy.** Judgments are keyed by
+   (query, chunk) and are therefore independent of *which* retriever surfaced
+   a chunk. Dense, sparse and hybrid are all run and scored from the same
+   judgments, and the judging queue is the deduplicated union of their
+   results — a chunk found by three strategies is judged once.
+
+4. **nDCG@k** is reported alongside Precision@k / Hit-Rate@k / MRR, using the
+   graded `Label` gains (0/1/2) that the schema already carried.
+
+Judging progress is surfaced throughout: queries judged, results judged,
+confirmed-by-you vs auto-seeded, and queries with no relevant result found.
+
+### Auto Judge
+
+Labels every unjudged result with an LLM, as **suggestions only**. A human
+label is never overwritten, every prediction stays editable, and clicking any
+label rewrites it as `human` — after which it is indistinguishable from a
+hand-made judgment. `JudgmentSource` therefore has three values: `human`
+(authoritative), `generated` (pre-seeded from query generation) and `auto`
+(Auto Judge). The UI marks the two unverified kinds distinctly and renders a
+suggested label dashed, so what still needs review is visible at a glance.
+
+Cost is the design constraint. One call per (query, result) carrying a
+~32-token instruction, the query, and the passage truncated to 700 chars;
+`temperature=0` and `max_tokens=5` on a **separate client** from the answering
+one (whose settings belong to the user). Nothing but the label is requested, so
+there are no reasoning tokens. A reply that is not exactly one of the three
+labels is retried once and then left unjudged rather than guessed at — the
+parser matches "Not Relevant" before "Relevant" so the two can't be confused.
+
+**Rate limits, not model quality, are the real failure mode.** Measured on a
+free Groq tier (30 RPM), six concurrent workers failed 192 of 475 calls purely
+to 429s, which surfaced misleadingly as "unusable". Transient failures are now
+retried with linear backoff and concurrency is capped at 3; the same run then
+labelled 392. Note that the OpenAI-compatible chat API has no multi-prompt
+batching, so bounded concurrency — not batching — is the throughput lever
+available.
+
+Long runs are cancellable: `POST /benchmark/cancel/{job_id}` sets a flag the
+runner checks between results, so it stops cleanly and keeps everything already
+committed.
+
+**Chunk ids cross the wire as strings.** A `vector_id` is a 63-bit blake2b
+hash, far beyond JavaScript's 2^53 safe-integer range. Sent as a JSON *number*
+it is silently rounded by the browser, so a judgment posted back referenced a
+chunk that does not exist — the label was stored against a phantom id and never
+reappeared, making the judge buttons look inert. The judging payloads therefore
+serialise `vector_id` as a string and the API parses it back to `int`. Any
+future endpoint that round-trips a chunk id must do the same.
+
+**Local images need three things on Tauri**, all of which must agree or an
+`<img>` silently renders as alt text: `app.security.assetProtocol.enable`
+(the protocol is off by default in v2), the `protocol-asset` cargo feature on
+the `tauri` crate, and an `img-src` CSP that lists **both**
+`https://asset.localhost` *and* `http://asset.localhost` — `convertFileSrc`
+returns the `http` form on Windows/Linux and the `asset:` form on macOS, the
+same platform split that previously broke CORS.
+
+---
+
 ## Benchmark page (test mode only)
 
 A **BEIR retrieval benchmark** page is available in the desktop app for evaluation

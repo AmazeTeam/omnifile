@@ -70,12 +70,23 @@ class Label(str, Enum):
 class BenchmarkQuery:
     """One benchmark query. ``category``/``tags`` describe the query's intent
     (for the breakdown metrics); they are NOT ground truth about which document
-    is correct -- that is what the human evaluator supplies."""
+    is correct -- that is what the human evaluator supplies.
+
+    ``source_vector_id`` is set for a GENERATED query: the chunk the question
+    was written from. That chunk is the one piece of near-certain ground truth
+    available without a human, so it is pre-seeded as a judgment (see
+    Judgment.source) -- turning the evaluator's job from "label everything from
+    scratch" into "confirm or correct". ``None`` for a hand-written query.
+    ``source_path`` is kept alongside purely for display.
+    """
 
     id: str
     query: str
     category: QueryCategory = QueryCategory.TEXT
     tags: list[str] = field(default_factory=list)
+    source_vector_id: int | None = None
+    source_path: str | None = None
+    source_excerpt: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -83,15 +94,22 @@ class BenchmarkQuery:
             "query": self.query,
             "category": self.category.value,
             "tags": list(self.tags),
+            "source_vector_id": self.source_vector_id,
+            "source_path": self.source_path,
+            "source_excerpt": self.source_excerpt,
         }
 
     @classmethod
     def from_dict(cls, raw: dict) -> "BenchmarkQuery":
+        source_vector_id = raw.get("source_vector_id")
         return cls(
             id=str(raw["id"]),
             query=str(raw["query"]),
             category=QueryCategory.from_value(str(raw.get("category", "text"))),
             tags=list(raw.get("tags", [])),
+            source_vector_id=int(source_vector_id) if source_vector_id is not None else None,
+            source_path=raw.get("source_path"),
+            source_excerpt=raw.get("source_excerpt"),
         )
 
 
@@ -179,13 +197,40 @@ class RunResult:
         )
 
 
+class JudgmentSource(str, Enum):
+    """Who produced a label.
+
+    Only ``HUMAN`` is authoritative. The other two are unverified suggestions
+    that exist to save labelling effort, and are tracked separately so the UI
+    can mark them, the human can override them, and coverage can report how
+    much of a score rests on confirmed labels:
+
+    ``GENERATED`` -- the pre-seeded judgment for a generated query's own source
+    chunk (high confidence: the question was written from that chunk).
+    ``AUTO`` -- an LLM's prediction from Auto Judge (lower confidence: the same
+    class of model being evaluated is grading the retrieval).
+    """
+
+    HUMAN = "human"
+    GENERATED = "generated"
+    AUTO = "auto"
+
+    @classmethod
+    def from_value(cls, value: str) -> "JudgmentSource":
+        try:
+            return cls(value)
+        except ValueError:
+            return cls.HUMAN
+
+
 @dataclass
 class Judgment:
-    """A human relevance label for one (query, retrieved-chunk) pair.
+    """A relevance label for one (query, retrieved-chunk) pair.
 
     Keyed by (dataset_id, query_id, vector_id). ``vector_id`` is OmniFile's
     stable deterministic chunk id, so the label is reused for that chunk across
-    re-index and across every future run.
+    re-index and across every future run -- and, because it is independent of
+    how the chunk was retrieved, across every retrieval strategy too.
     """
 
     dataset_id: str
@@ -193,6 +238,7 @@ class Judgment:
     vector_id: int
     label: Label
     judged_at: str
+    source: JudgmentSource = JudgmentSource.HUMAN
 
     def to_dict(self) -> dict:
         return {
@@ -201,6 +247,7 @@ class Judgment:
             "vector_id": self.vector_id,
             "label": self.label.value,
             "judged_at": self.judged_at,
+            "source": self.source.value,
         }
 
     @classmethod
@@ -211,4 +258,5 @@ class Judgment:
             vector_id=int(raw["vector_id"]),
             label=Label.from_value(str(raw["label"])),
             judged_at=str(raw.get("judged_at", "")),
+            source=JudgmentSource.from_value(str(raw.get("source", "human"))),
         )

@@ -8,6 +8,8 @@ pub fn run() {
     // OS notifications when a long task finishes while the window is in the
     // background -- see src/lib/notifications.ts.
     .plugin(tauri_plugin_notification::init())
+    // Writing benchmark exports to the path chosen in the save dialog.
+    .plugin(tauri_plugin_fs::init())
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(

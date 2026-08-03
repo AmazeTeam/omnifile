@@ -61,21 +61,37 @@ class FsRunStore:
         meta["updated_at"] = result.ran_at
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
-    def latest_results(self, dataset_id: str) -> dict[str, RunResult]:
+    def _iter_results(self, dataset_id: str):
         path = self._dir(dataset_id) / "results.jsonl"
-        latest: dict[str, RunResult] = {}
         if not path.exists():
-            return latest
+            return
         for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line:
                 continue
             try:
-                result = RunResult.from_dict(json.loads(line))
+                yield RunResult.from_dict(json.loads(line))
             except (json.JSONDecodeError, KeyError, ValueError):
                 logger.warning("Skipping malformed run result line in %s", path)
-                continue
+
+    def latest_results(self, dataset_id: str) -> dict[str, RunResult]:
+        """Most recent capture per query, regardless of strategy."""
+        latest: dict[str, RunResult] = {}
+        for result in self._iter_results(dataset_id):
             latest[result.query_id] = result  # later lines overwrite earlier ones
+        return latest
+
+    def latest_results_by_strategy(self, dataset_id: str) -> dict[str, dict[str, RunResult]]:
+        """Most recent capture per (strategy, query).
+
+        Keeping strategies separate is what lets one set of judgments score
+        dense, sparse and hybrid independently -- the judgments say whether a
+        CHUNK is relevant to a QUERY, which is true no matter which retriever
+        surfaced it.
+        """
+        latest: dict[str, dict[str, RunResult]] = {}
+        for result in self._iter_results(dataset_id):
+            latest.setdefault(result.strategy, {})[result.query_id] = result
         return latest
 
     def save_metrics(self, dataset_id: str, metrics: dict) -> None:

@@ -23,6 +23,14 @@ class IRunStore(Protocol):
         """Map query_id -> most recently captured RunResult for that query."""
         ...
 
+    def latest_results_by_strategy(self, dataset_id: str) -> "dict[str, dict[str, RunResult]]":
+        """Map strategy -> query_id -> most recently captured RunResult.
+
+        Judgments are strategy-independent, so keeping captures separated this
+        way lets one labelling pass score every retrieval strategy.
+        """
+        ...
+
     def save_metrics(self, dataset_id: str, metrics: dict) -> None:
         """Persist the latest computed metrics snapshot for the dataset."""
         ...

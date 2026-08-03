@@ -3,6 +3,7 @@ import type {
   NotificationRequest,
   PlatformAdapter,
   PlatformCapabilities,
+  SaveFileRequest,
   SelectedSource,
 } from "./types";
 import { NotSupportedError } from "./types";
@@ -20,6 +21,13 @@ export const webPlatform: PlatformAdapter = {
     throw new NotSupportedError(
       "selectFolder",
       "Folder selection on the web requires a Google Drive picker integration, not yet built."
+    );
+  },
+
+  async selectFiles(): Promise<SelectedSource[]> {
+    throw new NotSupportedError(
+      "selectFiles",
+      "Picking local files to index requires the desktop app; a browser tab has no path to hand the backend."
     );
   },
 
@@ -60,6 +68,22 @@ export const webPlatform: PlatformAdapter = {
       return true;
     } catch {
       return false;
+    }
+  },
+
+  async saveFile(request: SaveFileRequest): Promise<boolean> {
+    // A blob: URL is same-origin, which is what makes the `download`
+    // attribute honoured here -- pointing the same anchor at the backend's
+    // cross-origin URL would have it ignored.
+    const url = URL.createObjectURL(new Blob([request.contents], { type: request.mimeType }));
+    try {
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = request.suggestedName;
+      anchor.click();
+      return true;
+    } finally {
+      URL.revokeObjectURL(url);
     }
   },
 

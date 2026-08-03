@@ -14,14 +14,28 @@ const OPERATION_LABELS: Record<string, string> = {
   index: "Indexing",
   score: "Scoring",
   batch: "Batch benchmark",
+  build: "Corpus build",
+  "auto-judge": "Auto Judge",
+  generate: "Query generation",
+  retrieve: "Retrieval",
 };
 
+interface UseBenchmarkJobOptions {
+  /** Called once when a job reaches a terminal state -- used by the corpus
+   * evaluation page to refresh the server-derived data a job just changed. */
+  onSettled?: (status: "done" | "error") => void;
+}
+
 /**
- * Owns one benchmark job's lifecycle: start it (POST /run), poll its status
- * while it runs, and fetch the result once it's done. Only one job runs at a
- * time on the backend (409 otherwise), so a single job id is all this tracks.
+ * Owns one job's lifecycle: start it, poll its status while it runs, and fetch
+ * the result once it's done. Only one job runs at a time on the backend (409
+ * otherwise), so a single job id is all this tracks.
+ *
+ * `start` posts to the BEIR /benchmark/run endpoint; `adopt` attaches to a job
+ * some other endpoint already created (the corpus-evaluation steps), so both
+ * pages share one polling, progress and notification path.
  */
-export function useBenchmarkJob() {
+export function useBenchmarkJob(options: UseBenchmarkJobOptions = {}) {
   const [jobId, setJobId] = useState<string | null>(null);
 
   const start = useMutation({
@@ -72,11 +86,17 @@ export function useBenchmarkJob() {
               .join(" · ")
           : (current.error ?? "The run stopped with an error."),
     });
+    options.onSettled?.(current.status === "done" ? "done" : "error");
+    // `options` is intentionally excluded: callers pass an inline object, so
+    // depending on it would re-run this on every render and re-notify.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status.data]);
 
   return {
     jobId,
     start: (request: RunRequest) => start.mutate(request),
+    /** Track a job created by another endpoint (corpus evaluation steps). */
+    adopt: (id: string) => setJobId(id),
     status: status.data ?? null,
     result: result.data ?? null,
     isRunning,

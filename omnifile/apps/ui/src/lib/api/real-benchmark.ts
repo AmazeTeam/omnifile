@@ -10,7 +10,22 @@ import { getApiBaseUrl } from "./backend-mode";
  * mode, so no credentials handling is needed here.
  */
 
-export type BenchmarkOperation = "index" | "score" | "batch";
+/**
+ * Every operation the shared job runner can execute. The first three are BEIR
+ * (POST /benchmark/run); the rest are corpus-evaluation steps started by their
+ * own endpoints but polled through the same status contract.
+ */
+export type BenchmarkOperation =
+  | "index"
+  | "score"
+  | "batch"
+  | "build"
+  | "generate"
+  | "retrieve"
+  | "auto-judge";
+
+/** Only these three are valid for POST /benchmark/run. */
+export type BeirOperation = Extract<BenchmarkOperation, "index" | "score" | "batch">;
 
 export interface BenchmarkDataset {
   name: string;
@@ -33,7 +48,7 @@ export interface DatasetsResponse {
 }
 
 export interface RunRequest {
-  operation: BenchmarkOperation;
+  operation: BeirOperation;
   dataset?: string;
   datasets?: string[];
   docs?: number;
@@ -67,6 +82,8 @@ export interface BenchmarkStatus {
   elapsedSeconds: number;
   phaseElapsedSeconds: number;
   etaSeconds: number | null;
+  /** True once cancellation was requested for this job. */
+  cancelled: boolean;
   datasetsTotal: number;
   datasetsDone: number;
   currentDataset: string | null;
@@ -146,6 +163,11 @@ export async function runBenchmark(request: RunRequest): Promise<RunResponse> {
   return asJson<RunResponse>(response);
 }
 
+/** Ask a running job to stop. Work already committed is kept. */
+export async function cancelBenchmarkJob(jobId: string): Promise<void> {
+  await fetch(new URL(`/benchmark/cancel/${jobId}`, getApiBaseUrl()), { method: "POST" });
+}
+
 export async function getBenchmarkStatus(jobId: string): Promise<BenchmarkStatus> {
   return asJson<BenchmarkStatus>(
     await fetch(new URL(`/benchmark/status/${jobId}`, getApiBaseUrl()))
@@ -158,10 +180,30 @@ export async function getBenchmarkResult(jobId: string): Promise<BenchmarkResult
   );
 }
 
-/** Direct download URL for the export endpoint (used as an <a href>). */
-export function benchmarkExportUrl(jobId: string, format: "json" | "csv"): string {
+/**
+ * Fetch an export as text, for saving through the platform adapter.
+ *
+ * Deliberately NOT exposed as a URL for an `<a download>`: that attribute is
+ * ignored cross-origin, and the Tauri webview has no download handler, so such
+ * a link silently did nothing on desktop. Fetching over the same channel every
+ * other API call uses (allowed by the webview's connect-src) works in both
+ * environments.
+ */
+export async function fetchBenchmarkExport(
+  jobId: string,
+  format: "json" | "csv"
+): Promise<string> {
   const url = new URL("/benchmark/export", getApiBaseUrl());
   url.searchParams.set("jobId", jobId);
   url.searchParams.set("format", format);
-  return url.toString();
+
+  const response = await fetch(url);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail = (body as { detail?: unknown } | null)?.detail;
+    throw new Error(
+      typeof detail === "string" ? detail : `Export failed: ${response.status}`
+    );
+  }
+  return response.text();
 }

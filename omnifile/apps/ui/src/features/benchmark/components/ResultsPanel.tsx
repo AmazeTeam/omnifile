@@ -1,9 +1,12 @@
-import { DownloadIcon } from "lucide-react";
+import { useState } from "react";
+import { DownloadIcon, Loader2Icon } from "lucide-react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { ResultsTable } from "@/features/benchmark/components/ResultsTable";
 import { Stat } from "@/features/benchmark/components/primitives";
-import { benchmarkExportUrl, type BenchmarkResult } from "@/lib/api/real-benchmark";
+import { fetchBenchmarkExport, type BenchmarkResult } from "@/lib/api/real-benchmark";
+import { platform } from "@/lib/platform";
 
 /**
  * Results for one completed run: a headline metric row per dataset, the full
@@ -87,23 +90,49 @@ export function ResultsPanel({ result }: { result: BenchmarkResult }) {
         </dl>
 
         <div className="mt-3 flex gap-2">
-          <Button size="sm" variant="outline" asChild>
-            <a href={benchmarkExportUrl(result.jobId, "json")} download>
-              <DownloadIcon aria-hidden="true" />
-              JSON
-            </a>
-          </Button>
-          {results && (
-            <Button size="sm" variant="outline" asChild>
-              <a href={benchmarkExportUrl(result.jobId, "csv")} download>
-                <DownloadIcon aria-hidden="true" />
-                CSV
-              </a>
-            </Button>
-          )}
+          <ExportButton jobId={result.jobId} format="json" />
+          {results && <ExportButton jobId={result.jobId} format="csv" />}
         </div>
       </div>
     </div>
+  );
+}
+
+const MIME_TYPES = { json: "application/json", csv: "text/csv" } as const;
+
+/** Fetches the export, then hands it to the platform to save (native Save
+ * dialog on desktop, blob download in the browser). */
+function ExportButton({ jobId, format }: { jobId: string; format: "json" | "csv" }) {
+  const [saving, setSaving] = useState(false);
+
+  async function onClick() {
+    setSaving(true);
+    try {
+      const contents = await fetchBenchmarkExport(jobId, format);
+      const saved = await platform.saveFile({
+        suggestedName: `benchmark_${jobId.slice(0, 8)}.${format}`,
+        contents,
+        mimeType: MIME_TYPES[format],
+      });
+      if (saved) toast.success(`Exported ${format.toUpperCase()}`);
+    } catch (error) {
+      toast.error("Export failed", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Button size="sm" variant="outline" onClick={onClick} disabled={saving}>
+      {saving ? (
+        <Loader2Icon className="animate-spin" aria-hidden="true" />
+      ) : (
+        <DownloadIcon aria-hidden="true" />
+      )}
+      {format.toUpperCase()}
+    </Button>
   );
 }
 
