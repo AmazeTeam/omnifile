@@ -165,7 +165,15 @@ API layer lands it will need its own refresh policy.
 
 ## Evaluating it
 
-`scripts/eval_beir.py` is the **only** benchmark in the project. It runs a real IR benchmark with
+> **There are now two evaluation tools, both also reachable from the desktop
+> app's Retrieval Evaluation page (test mode only).** BEIR — described below,
+> and still the only way to compare against published baselines — and **Corpus
+> Evaluation**, which measures retrieval on the user's *own* documents with
+> generated queries and their own relevance judgments. See
+> **`benchmarks/README.md`** for both (data layout, code map, invariants) and
+> `docs/components/desktop_app.md` for the UI.
+
+`scripts/eval_beir.py` is the **public-dataset** benchmark. It runs a real IR benchmark with
 real relevance judgments, which is the only way to answer *"is our retrieval implementation
 correct?"* rather than just *"which of my three strategies wins on examples I wrote myself?"*
 

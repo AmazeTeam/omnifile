@@ -7,6 +7,167 @@ commit for the full diff and reasoning.
 
 ---
 
+## Retrieval Evaluation: desktop Benchmark page, Corpus Evaluation, Auto Judge
+
+Adds a **Retrieval Evaluation** page to the desktop app hosting two tools, and
+fixes several real bugs found while building it. All of it is **test-mode
+only**: with the flags unset the page, its route and its code are absent from
+the bundle, and the endpoints are not registered.
+
+### Running it
+
+```bash
+OMNIFILE_ENABLE_BENCHMARK=1 python -m uvicorn omnifile.apps.api.main:app --port 8000
+cd omnifile/apps/ui && pnpm tauri:test    # or pnpm dev:test for the browser
+```
+
+`main.py` calls `load_local_env()` at **import** time so the flag can come from
+the repo-root `.env` — the router-registration check runs before `lifespan`.
+`VITE_ENABLE_BENCHMARK` must live in `omnifile/apps/ui/.env` (Vite only reads
+env from the UI directory, so a `VITE_*` var in the repo-root `.env` does
+nothing). Query generation and Auto Judge need `GROQ_API_KEY`.
+
+Full detail: **`benchmarks/README.md`** (data layout, code map, invariants) and
+**`docs/components/desktop_app.md`** (the page itself).
+
+### Standard Benchmarks (BEIR) — now in the desktop app
+
+- **New `apps/api/routes/benchmark.py`**, a thin wrapper over the existing
+  `modules/benchmark/service.py` (no benchmark logic duplicated), plus a shared
+  background-job runner: one job at a time (409 otherwise), polled via
+  `GET /benchmark/status/{id}`, cancellable via `POST /benchmark/cancel/{id}`.
+- **Fixed: every dataset indexed 0 vectors.** A stale schema, not the pipeline.
+  `index_dataset` dropped the *permanent* tables but never the *buffer* tables,
+  and buffer init uses `CREATE TABLE IF NOT EXISTS`, which cannot add
+  newly-introduced columns to an existing table. A per-dataset database created
+  by an older build therefore kept a `chunks_buffer` with no
+  `image_index`/`source_kind`, so every chunk insert failed
+  (`column "image_index" does not exist`), nothing was embedded, and the run
+  ended with zero vectors. The reset now drops the buffers too. Verified on the
+  real broken `omnifile_beir_nfcorpus`: 0 vectors → 15,658.
+- **Fixed: NUL bytes aborted indexing.** Real corpora (BEIR/nfcorpus) contain
+  `\x00`, which PostgreSQL `text` rejects; because chunk inserts run through
+  `executemany` (psycopg pipeline mode) this aborted the pipeline and produced a
+  wall of "pipeline aborted" noise while the document silently failed.
+  `ExtractionOrchestrator.extract` now strips NUL at the extraction boundary —
+  before chunking, so chunk offsets stay consistent.
+- **Fixed: the progress bar never moved.** Both index and score spend most of
+  their wall clock *before* any countable unit exists (corpus download, BM25
+  build over every chunk), so `total` stayed 0: the bar sat at 0% then jumped to
+  100%. The service now emits a `phase_cb` alongside `progress_cb`, the API
+  tracks `phase_started_at` so ETA comes from the current phase's own rate, and
+  the status exposes `indeterminate`. `batch_run` also never forwarded a score
+  progress callback, so batch froze during every scoring phase.
+- **Added** JSON/CSV export and a batch mode (index + score every dataset),
+  surfaced in the desktop page, the Streamlit view, and `eval_beir.py batch`.
+
+### Corpus Evaluation — retrieval quality on your own documents
+
+Second tool on the same page (`modules/benchmark/application/corpus_eval.py` +
+`apps/api/routes/corpus_eval.py`). Guided sequence: **corpus → generate →
+review → retrieve → judge → metrics**. Reuses the existing evaluation engine
+wholesale — same entities, metrics, JSONL stores, `EvaluationService`, exporter
+— and a "project" is just a dataset id, so every store works on it unchanged.
+
+- **Isolated index per project** (`omnifile_eval_<id>`), as BEIR does per
+  dataset. The reason matters: search never writes, so this is about *scoping*
+  retrieval to the corpus being measured — metrics are meaningless otherwise —
+  not about protecting the product index.
+- **Queries grounded in a source chunk.** Each generated query is written *from*
+  a specific chunk, whose id is stored on the query and pre-seeded as a
+  `generated` judgment. That is the only near-certain ground truth available
+  without a human, and it turns the job from "label everything" into "confirm or
+  correct", giving a real baseline before any manual work.
+- **One labelling pass scores every strategy.** Judgments are keyed by
+  (query, chunk), independent of which retriever surfaced the chunk; dense,
+  sparse and hybrid are all scored from the same set, and the judging queue is
+  their deduplicated union (measured: 20 raw results → 8 to judge).
+- **nDCG@k** added to `domain/metrics.py` using the graded `Label` gains the
+  schema already carried, alongside Precision@k / Hit-Rate@k / MRR.
+- **Judging progress** throughout: queries judged, results judged,
+  confirmed-by-you vs auto-seeded, and queries with no relevant result found.
+
+### Auto Judge
+
+An LLM labels every unjudged result as a **suggestion**. `JudgmentSource` now
+has three values — `human` (authoritative), `generated`, `auto`; the unverified
+kinds are marked in the UI and rendered dashed, and any click rewrites the label
+as `human`. Human labels are never overwritten.
+
+Cost is the design constraint: one call per (query, result), ~32-token
+instruction, passage truncated to 700 chars, `temperature=0` and `max_tokens=5`
+on a **separate client** from the answering one. Nothing but the label is
+requested. A reply that is not one of the three labels is retried once then left
+unjudged; the parser matches "Not Relevant" before "Relevant" so they cannot be
+confused.
+
+**Rate limits, not model quality, are the real failure mode.** On Groq's free
+tier (30 RPM) six concurrent workers failed 192 of 475 calls to 429s — surfacing
+misleadingly as "unusable output". Transient failures now retry with linear
+backoff and concurrency is capped at 3; the same run then labelled 392. On the
+live project this took coverage 10% → 87%, which lifted Precision@k off its 1/k
+ceiling (P@10 0.1000 → ~0.25). Note: with one known-relevant chunk per query,
+P@k *cannot* exceed 1/k and is not a measurement — nDCG/MRR/Hit-Rate are the
+meaningful numbers until more results are judged.
+
+### Bugs fixed while verifying the above
+
+- **Export buttons did nothing.** The backend was fine (200 + correct headers).
+  `<a href download>` is not portable: the attribute is ignored cross-origin and
+  the Tauri webview has no download handler. Exports now fetch over the same
+  channel every other API call uses and save through a new
+  `PlatformAdapter.saveFile` — native Save dialog on desktop
+  (`dialog.save` + `fs.writeTextFile`, scoped to the picked file), blob download
+  in the browser.
+- **Judge buttons did nothing.** `vector_id` is a 63-bit blake2b hash, beyond
+  JavaScript's 2^53 safe-integer range, so it was silently rounded in the
+  browser and the judgment written against a chunk that does not exist. The tell
+  was in the data: every human judgment ended in `00`. Chunk ids now cross the
+  wire as **strings**. The judge mutation also had no `onError`, which is why it
+  failed silently — added.
+- **Local images never rendered.** Three things must agree and two were missing:
+  `app.security.assetProtocol.enable` (off by default in Tauri v2), the
+  `protocol-asset` cargo feature, and an `img-src` CSP listing **both**
+  `https://asset.localhost` *and* `http://asset.localhost` — `convertFileSrc`
+  returns the `http` form on Windows/Linux. This also fixes Search's image
+  thumbnails, which had never worked on Windows.
+- **Image chunks were under-sampled for query generation.** A flat 200-char
+  floor kept 78% of text chunks but only 48% of image chunks (VLM captions are
+  legitimately shorter), biasing query sets away from images. The floor is now
+  per-modality (text 200, image 80): 8/12 → 12/12 on the test corpus. Image
+  results also now show the **actual image** while judging — its caption is the
+  thing under test, not evidence — and generation uses an image-specific prompt.
+- **`File_Discoverer` now accepts a single file**, not only a directory, so an
+  explicit selection of documents can be indexed. Deliberate contract change:
+  the test asserting `NotADirectoryError` was updated to the new behaviour
+  rather than worked around.
+
+### Desktop usability
+
+- **UI zoom** — `Ctrl/Cmd +/-/0` and a stepper in Settings → General, persisted
+  with the other durable UI preferences. Implemented by scaling the **root font
+  size**: Tailwind sizing is rem-based so type, spacing and controls scale
+  together, while viewport units keep resolving against the real window. CSS
+  `zoom` was rejected because it also scales `h-svh`, making the shell taller
+  than the window and adding an outer scrollbar above 100%.
+- **Completion notifications** for indexing and benchmark runs
+  (`lib/notifications.ts`). Two deliberately non-redundant channels: an in-app
+  toast always fires; an OS notification fires *only* when the window is hidden
+  or unfocused. Delivery goes through `PlatformAdapter.notify` (Tauri
+  notification plugin / browser Notification API), requests permission lazily on
+  first real use, and never throws — a blocked notification must not fail the
+  task that triggered it.
+
+### Known issue, pre-existing
+
+`tests/unit/test_retrieval.py::test_dense_on_empty_index_returns_empty` and
+`::test_hybrid_finds_rare_token_that_dense_alone_ranks_poorly` fail. Verified
+unrelated to this work: they reproduce on a clean database, and none of the
+modules they import were modified. Looks like test isolation against the shared
+`vectors` table.
+
+---
+
 ## Library rename + real empty states for Search and Ask
 
 UI/UX only, no backend changes.
