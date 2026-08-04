@@ -1,5 +1,14 @@
 # OmniFile Testing UI — Execution Plan
 
+> **Historical.** This planned the *Streamlit* testing console (`e2e/app.py`),
+> which was built and still runs, but the product UI is now the React + Tauri
+> desktop app (`omnifile/apps/ui`) and evaluation lives in its Retrieval
+> Evaluation page. Details here are stale in two ways worth flagging: the vector
+> store is PostgreSQL + pgvector, not FAISS on disk (so the "single-writer"
+> ground rule no longer applies), and `data/beir/<dataset>/` now holds only
+> `manifest.json`. Kept for the reasoning; see
+> [`../benchmarks/README.md`](../benchmarks/README.md) for what exists today.
+
 **For the next coding session: read this top-to-bottom, then execute Workstreams 1→5 in order.**
 Goal: run *everything* from the Streamlit UI (no terminal) — folder indexing, LLM answering, and
 the BEIR benchmark — reusing the existing factories. This is a testing/demo tool.

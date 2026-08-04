@@ -6,7 +6,15 @@ drifting back into separate tracks.
 
 ## Running the full stack locally
 
-You need up to three processes, depending on what you're working on:
+Start the database first. It runs in Docker; nothing else does (the API and
+the Tauri app stay native so they can read your local files — the reasoning
+is in [`DOCKER.md`](DOCKER.md)):
+
+```bash
+docker compose up -d --wait      # returns only once Postgres accepts connections
+```
+
+Then up to three processes, depending on what you're working on:
 
 ```bash
 # Desktop backend (port 8000) -- needs METADATA_DATABASE_URL configured
@@ -17,8 +25,16 @@ python -m uvicorn omnifile.apps.api.main:app --reload
 python -m uvicorn omnifile.apps.api_cloud.main:app --host localhost --port 8001
 
 # The UI (port 1420) -- the one frontend for both
-cd omnifile/apps/ui && pnpm dev
+cd omnifile/apps/ui && pnpm dev          # browser
+cd omnifile/apps/ui && pnpm tauri dev    # native window (needs Rust)
 ```
+
+`pnpm dev` is the faster loop for anything that isn't Tauri-specific, but it
+has **no native folder picker** — Add folder does nothing there. Index from the
+CLI instead (`python -m omnifile.apps.worker.main <folder>`); Search and Ask
+read the same database either way. Anything touching `platform/tauri.ts`,
+the asset protocol, notifications, or the file dialog must be verified under
+`pnpm tauri dev`, since `platform/web.ts` stubs those.
 
 You don't need all three at once — the UI's Settings page lets you switch
 between desktop and cloud mode at runtime, and each mode only needs its own
@@ -62,6 +78,8 @@ config value isn't loading.
   currently trips a native `pyarrow` access-violation under Python 3.14 in
   this environment (see `HANDOFF.md`'s Known Issues). Not a code bug.
 - `tests/integration/` — real Postgres, full pipeline.
+- The suite collects **242 tests** today; the pass/fail counts quoted below
+  date from when it was 237 and are illustrative, not a target.
 
 **Point the tests at a database this codebase owns.** The desktop schema
 (`modules/shared/postgres_init.py`) is the only thing that should ever have
@@ -124,6 +142,38 @@ python -c "import omnifile.apps.api.main as m; import sys; print('api_cloud load
 ```
 Must print `False`. This is not optional — it's the enforcement mechanism
 for the isolation invariants in `DESKTOP_CLOUD_INTEGRATION.md`.
+
+## Working on the evaluation tooling
+
+Both retrieval-evaluation tools are **test-mode only**, behind two separate
+flags that must both be set — they are not one flag read twice:
+
+| Flag | Lives in | Effect |
+|---|---|---|
+| `OMNIFILE_ENABLE_BENCHMARK=1` | repo-root `.env` | `apps/api/main.py` registers `/benchmark/*` and `/eval/*`. Unset → the routes do not exist |
+| `VITE_ENABLE_BENCHMARK=1` | `omnifile/apps/ui/.env` | the nav entry and the whole feature are tree-shaken out of the build when unset |
+
+They live in **different files on purpose**: Vite only reads env from
+`omnifile/apps/ui/`, never the repo root. Putting `VITE_ENABLE_BENCHMARK` in
+the root `.env` does nothing, and putting `OMNIFILE_ENABLE_BENCHMARK` in the
+UI one does nothing — both have been mistaken for a broken feature.
+
+The backend flag is read at **module import time**, which is why
+`apps/api/main.py` calls `load_local_env()` at import and not only inside
+`lifespan()` (lifespan runs after the routers are registered). That call uses
+`override=True`, so `.env` beats an injected environment variable — if you try
+to disable the feature by exporting `OMNIFILE_ENABLE_BENCHMARK=0` while `.env`
+says `1`, `.env` wins.
+
+`pnpm dev:test` / `pnpm tauri:test` set the frontend flag for you.
+
+Data isolation: BEIR indexes into `omnifile_beir_<dataset>` and corpus
+evaluation into its own `omnifile_eval_*` database, both auto-created and both
+distinct from `METADATA_DATABASE_URL`. Neither can touch your real index. See
+[`../benchmarks/README.md`](../benchmarks/README.md) for the invariants worth
+knowing before changing any of it — in particular that chunk ids cross the wire
+as **strings** (they are 63-bit and lose precision in JavaScript numbers), and
+that only `human` judgments are authoritative.
 
 ## Before adding a new feature
 

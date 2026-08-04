@@ -1,175 +1,389 @@
 # OmniFile
 
-OmniFile turns a folder of unstructured files into answerable knowledge: index a folder, then
-**search** it (dense + BM25 hybrid retrieval) or **ask questions** answered — with citations —
-from your own documents.
+OmniFile turns a folder of unstructured files into answerable knowledge: point it at a
+folder, then **search** it (hybrid dense + BM25 retrieval) or **ask questions** answered —
+with citations — from your own documents. Images inside those documents are read by a
+vision model and become searchable text too.
 
-The product is a **React/Tauri app** backed by a **FastAPI** service; both are covered below.
-(`e2e/`'s Streamlit app and the CLI tools are older internal tooling — see [Other tools](#other-tools).)
+The product is a **React + Tauri desktop app** talking to a local **FastAPI** backend.
+Everything runs on your machine; documents never leave it except for the LLM calls you
+configure.
 
 ---
 
-## Install dependencies
+## Quick start
 
-Two separate ecosystems — a Python install and a Node install can't be merged into a single
-command, so this is as few commands as it can be: one per side.
+From a fresh clone, four steps. Details for each are in the sections below.
 
 ```bash
-# Backend (Python)
+# 1. Database (Docker) — PostgreSQL with pgvector, nothing to install
+docker compose up -d --wait
+
+# 2. Backend dependencies
 python -m venv .venv && . .venv/bin/activate    # Windows: .\.venv\Scripts\Activate.ps1
 pip install -e .
 
-# Frontend (Node)
+# 3. Configuration
+cp .env.example .env                            # Windows: Copy-Item .env.example .env
+#    then put your Groq key in .env (only needed for Ask)
+
+# 4. Frontend dependencies
+corepack enable pnpm
 cd omnifile/apps/ui && pnpm install
 ```
 
-`pip install -e .` alone is everything the backend needs — FastAPI, retrieval, embedding, all of
-it. `pytest` / `streamlit` / BEIR's `datasets` are separate opt-in extras (`.[dev]`, `.[demo]`,
-`.[eval]`) for the tooling under [Other tools](#other-tools), not the website.
-
-### Prerequisites
-
-- **Python 3.10+**
-- **Node.js + [pnpm](https://pnpm.io/installation)**
-- **PostgreSQL** with the `pgvector` extension available
-- **A free [Groq API key](https://console.groq.com/keys)** — only needed for Ask; Search works without it
-- **Desktop app only:** the Rust toolchain — [rustup.rs](https://rustup.rs); on Windows also the "Desktop development with C++" workload from [VS Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-
-## Configure
+Then run the two processes, in separate terminals:
 
 ```bash
-createdb omnifile_test              # a throwaway Postgres database
-cp .env.example .env                # Windows: Copy-Item .env.example .env
+python -m uvicorn omnifile.apps.api.main:app --port 8000
+```
+```bash
+cd omnifile/apps/ui && pnpm tauri dev
 ```
 
-> **`createdb: command not found`?** On Windows, Postgres's installer often doesn't add its
-> `bin/` folder to PATH. Add it (e.g. `C:\Program Files\PostgreSQL\16\bin`), or create the
-> database with any client you already have: `CREATE DATABASE omnifile_test;`
-Pick only the extras you need — they combine:
+The desktop window opens. Add a folder in **Library**, then use **Search** and **Ask**.
 
-| Command | Adds | For |
+---
+
+## Prerequisites
+
+| Needed for | Requirement |
+|---|---|
+| Everything | **Python 3.10+** |
+| Everything | **Node.js 18+** (pnpm comes from `corepack enable pnpm`) |
+| Database | **Docker Desktop** — *or* a local PostgreSQL with `pgvector` available |
+| Ask, image analysis, query generation | A free **[Groq API key](https://console.groq.com/keys)**. Search works without it |
+| Desktop window only | **Rust** ([rustup.rs](https://rustup.rs)); on Windows also the *Desktop development with C++* workload from [VS Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) |
+
+You can skip Rust entirely and run the UI in a browser with `pnpm dev` — everything works
+except the native folder picker (see [Usage](#usage)).
+
+---
+
+## Installation
+
+### Database
+
+Docker is the recommended path — it gives you PostgreSQL with the `pgvector` extension
+already present, which is the fiddly part of a manual install:
+
+```bash
+docker compose up -d --wait      # returns only once the database is genuinely ready
+```
+
+The defaults match `.env.example`, so no configuration is needed. Only PostgreSQL is
+containerised; the backend and desktop app run natively so they can read your local files.
+See [`docs/DOCKER.md`](docs/DOCKER.md) — **especially if you already have PostgreSQL on
+port 5432**, which is the most common setup problem.
+
+<details>
+<summary>Prefer a local PostgreSQL install?</summary>
+
+Create an empty database; OmniFile creates its own tables and the `vector` extension on
+first connect.
+
+```bash
+createdb omnifile_test
+```
+
+On Windows, `createdb` is often not on PATH — add PostgreSQL's `bin/` folder (e.g.
+`C:\Program Files\PostgreSQL\17\bin`), or run `CREATE DATABASE omnifile_test;` from any
+client. The `pgvector` extension must be installed for the server.
+</details>
+
+### Backend
+
+```bash
+python -m venv .venv && . .venv/bin/activate    # Windows: .\.venv\Scripts\Activate.ps1
+pip install -e .
+```
+
+`pip install -e .` is everything the app needs. Optional extras add tooling only, and
+combine (`pip install -e ".[dev,demo]"`):
+
+| Extra | Adds | For |
 |---|---|---|
-| `pip install -e .` | runtime only | indexing, search, LLM answers |
-| `pip install -e ".[dev]"` | `pytest` | running the tests |
-| `pip install -e ".[demo]"` | `streamlit` | the browser UI |
-| `pip install -e ".[eval]"` | `datasets` | the BEIR benchmark |
+| `.[dev]` | `pytest` | running the tests |
+| `.[demo]` | `streamlit` | the Streamlit console (`e2e/`) |
+| `.[eval]` | `datasets`, `ragas` | BEIR benchmarking |
+| `.[agentic]` | `langgraph` | the folder-organization agent |
+| `.[cloud]` | `authlib`, `cryptography`, … | the separate cloud backend |
 
 > Always run `python` / `pytest` through the virtualenv. A `ModuleNotFoundError` for
-> `sentence_transformers`, `pgvector`, etc. almost always means a different interpreter — check with
-> `python -c "import sys; print(sys.executable)"`.
+> `sentence_transformers` or `pgvector` almost always means a different interpreter —
+> check with `python -c "import sys; print(sys.executable)"`.
+
+### Frontend
+
+```bash
+corepack enable pnpm                  # pnpm ships with Node via corepack
+cd omnifile/apps/ui && pnpm install
+```
 
 ### GPU acceleration (optional)
 
-`pip install -e .` always resolves `torch` to the **CPU-only** build — PyPI doesn't host CUDA
-wheels, and pinning one here would break installs on machines with no NVIDIA GPU (or a different
-CUDA version). If you have a CUDA-capable GPU, install the matching build afterwards:
+`pip install -e .` always resolves `torch` to the **CPU-only** build — PyPI hosts no CUDA
+wheels, and pinning one would break machines without an NVIDIA GPU. To use a GPU:
 
 ```bash
-# check your driver's max supported CUDA version first
-nvidia-smi                           # look for "CUDA Version: X.Y" in the header
+nvidia-smi          # note the "CUDA Version: X.Y" in the header
 
-# then install a torch build for a CUDA version <= that (cu126/cu130/cu132 etc.)
-# --force-reinstall is required: `pip install -e .` already satisfied "torch==2.13.0"
-# with the CPU build, and pip matches on version number only (ignoring the +cpu/+cu130
-# local suffix), so without this flag it reports "already satisfied" and installs nothing
+# install a torch build for a CUDA version <= that. --force-reinstall is required:
+# pip matches on version number alone (ignoring the +cpu/+cu130 suffix), so without it
+# pip reports "already satisfied" and installs nothing.
 pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 --force-reinstall
 ```
-
-`sentence-transformers` auto-detects CUDA — no code changes needed. Verify it took:
 
 ```bash
 python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 ```
 
-Confirmed working: `torch==2.13.0+cu130` on a GTX 1650 SUPER, ~6x embedding throughput vs CPU.
+`sentence-transformers` auto-detects CUDA; no code changes needed. Confirmed working:
+`torch==2.13.0+cu130` on a GTX 1650 SUPER, ~6× embedding throughput vs CPU.
 
 ---
 
-## Configuration (`.env`)
+## Configuration
 
-Fill in `.env`:
+All configuration lives in a gitignored `.env` at the repo root. Copy the template and
+edit:
+
+```bash
+cp .env.example .env                # Windows: Copy-Item .env.example .env
+```
+
+The two that matter for normal use:
 
 ```dotenv
-METADATA_DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/omnifile_test
+METADATA_DATABASE_URL=postgresql://postgres:123@localhost:5432/omnifile_test
 GROQ_API_KEY=gsk_your_key_here
 ```
 
-The schema (including the `vector` extension) is created automatically on first connect.
+- **`METADATA_DATABASE_URL`** — already matches the Docker defaults. Change it only if you
+  moved the database port or use a local PostgreSQL with different credentials.
+- **`GROQ_API_KEY`** — needed for Ask, image analysis, and query generation. Search works
+  without it.
+- **`GROQ_API_KEYS`** *(optional)* — a comma-separated list. Image analysis rotates across
+  them, which matters because a large index makes far more VLM calls than one key's rate
+  limit allows.
+- **`OMNIFILE_ENABLE_BENCHMARK=1`** *(optional)* — exposes the evaluation tooling; see
+  [Retrieval evaluation](#retrieval-evaluation-test-mode).
 
-## Run the server
+`.env.example` documents every variable, including the cloud-only ones.
 
-```bash
-python -m uvicorn omnifile.apps.api.main:app --port 8000    # leave this running
-```
-
-Confirm it's up: `curl http://127.0.0.1:8000/health` → `{"reachable":true}`.
-
-In a second terminal:
-
-```bash
-cd omnifile/apps/ui
-pnpm dev           # http://localhost:1420 in a browser — see the note below
-# or, for the desktop app window (needs the Rust toolchain prerequisite above):
-pnpm tauri dev
-```
-
-> **`pnpm tauri dev` fails with `cargo metadata ... program not found` (or `'cargo' is not
-> recognized`)?** The Rust toolchain isn't installed, or your terminal was opened before
-> installing it. Install it from [rustup.rs](https://rustup.rs) (Windows also needs the "Desktop
-> development with C++" workload from
-> [VS Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)), then open a new
-> terminal and retry. If you don't need the desktop window, `pnpm dev` needs none of this.
-
-## Use the website
-
-- **Library** — click **Add folder** and pick a folder of documents (`.txt .md .csv .pdf .docx .pptx`). Indexing runs in the background with live status.
-  - *Browser mode only:* folder picking isn't built for the web yet, so **Add folder** won't work there. Index from the command line instead: `python -m omnifile.apps.worker.main /path/to/folder` (with the backend's `.env` pointed at the same database). Search and Ask will see the results — Library's own list just won't, since folder tracking there is a desktop-only concept for now.
-- **Search** — hybrid (keyword + semantic) search over everything indexed, grouped by file.
-- **Ask** — ask a question in plain language; answers cite the source documents they came from.
-- **Settings** — AI provider (Groq cloud / local Ollama), model, temperature, default result count. Changes apply immediately, no restart needed.
-
-### Troubleshooting
-
-- **"Backend unavailable"** — the backend isn't running, or crashed on startup; check its terminal output.
-- **Ask says it can't answer** — nothing is indexed yet, or your query doesn't match any indexed content.
-- **Test Connection fails in Settings** — check `GROQ_API_KEY` in `.env`, or that Ollama is running locally if you switched providers.
+> `.env` is authoritative: it **overrides** variables already exported in your shell. That
+> is deliberate (an exported value silently shadowing the file has cost real debugging
+> time), but it means a deployment should ship without a `.env` file rather than rely on
+> environment variables winning.
 
 ---
 
-## Other tools
+## Running
 
-Older/internal tooling — not the product above.
+Two processes, two terminals.
 
-| Tool | Command | Needs |
-|---|---|---|
-| CLI indexer | `python -m omnifile.apps.worker.main <folder>` (`--no-recursive` for top level only) | PostgreSQL |
-| Housekeeping | `python -m omnifile.apps.scheduler.main [database_url]` — clean finished jobs, recover stuck ones | PostgreSQL |
-| Streamlit demo | `pip install -e ".[demo]"` then `streamlit run e2e/app.py` | PostgreSQL |
-| BEIR benchmark | `pip install -e ".[eval]"` then `python scripts/eval_beir.py run --dataset nfcorpus` | PostgreSQL |
+```bash
+# Terminal 1 — backend (leave running)
+python -m uvicorn omnifile.apps.api.main:app --port 8000
+```
 
-`scripts/eval_beir.py` scores dense vs. sparse vs. hybrid retrieval against BEIR datasets with
-real relevance judgments (nDCG@10, Recall@k, MRR, latency). Indexing and scoring are separate —
-build an index once (`... index --dataset X`), score it many times (`... score --dataset X`). Each
-dataset gets its own isolated database (`omnifile_beir_<dataset>`, auto-created). See
-[`docs/retrieval.md`](docs/retrieval.md).
+Confirm it is up: `curl http://127.0.0.1:8000/health` → `{"reachable":true}`. First start
+takes a while — it loads the embedding model.
 
-## Tests
+```bash
+# Terminal 2 — desktop app
+cd omnifile/apps/ui
+pnpm tauri dev        # native window (needs Rust)
+# or
+pnpm dev              # browser at http://localhost:1420 (no Rust needed)
+```
+
+### Usage
+
+- **Library** — **Add folder** picks a folder of documents (`.txt .md .csv .pdf .docx
+  .pptx` and image files). Indexing runs in the background with live progress.
+- **Search** — hybrid keyword + semantic search over everything indexed, grouped by file.
+- **Ask** — a plain-language question; the answer cites the documents it came from, and
+  refuses rather than guessing when nothing relevant is indexed.
+- **Settings** — AI provider (Groq or a local Ollama), model, temperature, result count,
+  interface scale. Changes apply immediately, no restart.
+
+**Browser mode caveat:** `pnpm dev` has no native folder picker, so **Add folder** does
+nothing there. Index from the command line instead — Search and Ask will see the results:
+
+```bash
+python -m omnifile.apps.worker.main /path/to/folder      # --no-recursive for top level only
+```
+
+### Keyboard
+
+`Ctrl/Cmd +` / `-` / `0` — zoom the interface. The level persists across restarts.
+
+---
+
+## Development
 
 ```bash
 pip install -e ".[dev]"
-pytest                       # whole suite
-pytest tests/unit            # unit tests only — no database required
-pytest tests/integration     # end-to-end pipeline tests — needs PostgreSQL
+pytest                       # whole suite (242 tests)
+pytest tests/unit            # no database required
+pytest tests/integration     # needs PostgreSQL
 ```
 
-DB-backed tests skip automatically when `METADATA_DATABASE_URL` is unset. Don't run the tests and
-the BEIR benchmark at the same time — they share the database.
+```bash
+cd omnifile/apps/ui
+pnpm build                   # tsc -b && vite build
+pnpm lint
+pnpm test                    # vitest
+```
+
+Database-backed tests skip themselves when `METADATA_DATABASE_URL` is unset. Don't run the
+test suite and a BEIR benchmark simultaneously — they share the database.
+
+[`docs/DEVELOPMENT_WORKFLOW.md`](docs/DEVELOPMENT_WORKFLOW.md) covers day-to-day work
+across the whole stack.
+
+### Optional background services
+
+```bash
+python -m omnifile.apps.scheduler.main       # housekeeping: prune buffers, retry failures
+streamlit run e2e/app.py                     # Streamlit console (needs .[demo])
+```
+
+The scheduler is optional for normal use — the indexing engine already reclaims stuck jobs
+on startup. It matters for buffer cleanup and retry backoff over long runs.
+
+---
+
+## Retrieval evaluation (test mode)
+
+OmniFile ships two tools for measuring retrieval quality. Both are **test-mode only** —
+with the flags unset, the page, its route, and its code are absent from the build and the
+endpoints are not registered.
+
+```bash
+# backend
+OMNIFILE_ENABLE_BENCHMARK=1 python -m uvicorn omnifile.apps.api.main:app --port 8000
+#   (or just set OMNIFILE_ENABLE_BENCHMARK=1 in .env)
+
+# frontend
+cd omnifile/apps/ui && pnpm tauri:test        # or: pnpm dev:test for the browser
+```
+
+A **Retrieval Evaluation** entry appears in the nav, hosting:
+
+- **Standard Benchmarks (BEIR)** — public datasets with published relevance judgments, so
+  scoring is automatic. Answers *"how does our retrieval compare?"*
+- **Corpus Evaluation** — your own documents, with LLM-generated queries and your own
+  relevance judgments, plus an LLM **Auto Judge** that pre-labels results as suggestions.
+  Answers *"how well does it work on my data?"*
+
+BEIR is also available headless:
+
+```bash
+pip install -e ".[eval]"
+python scripts/eval_beir.py list
+python scripts/eval_beir.py index --dataset scifact --embed-workers 8   # build once
+python scripts/eval_beir.py score --dataset scifact                     # score many times
+python scripts/eval_beir.py batch --export results.csv                  # all datasets
+```
+
+Each dataset is indexed into its own database (`omnifile_beir_<dataset>`, auto-created), so
+benchmarking never touches your own index. Full detail:
+[`benchmarks/README.md`](benchmarks/README.md).
+
+---
+
+## Troubleshooting
+
+**`docker compose up` fails to bind port 5432**
+Something already listens there — usually a local PostgreSQL install. Either stop it, or
+move the container and update `METADATA_DATABASE_URL` to match. Both routes, with commands,
+are in [`docs/DOCKER.md`](docs/DOCKER.md).
+
+**The app shows "Backend unavailable"**
+The backend isn't running or crashed at startup. Check its terminal. It also takes tens of
+seconds on first start while the embedding model loads — `/health` doesn't answer until
+then.
+
+**`pnpm: command not found`**
+Run `corepack enable pnpm` (Node ships corepack). On Windows this may need an
+Administrator terminal once.
+
+**`pnpm tauri dev` fails with `cargo metadata … program not found`**
+Rust isn't installed, or your terminal predates the install. Install from
+[rustup.rs](https://rustup.rs), then open a **new** terminal. Windows also needs the
+*Desktop development with C++* workload. If you don't need the native window, `pnpm dev`
+requires none of this.
+
+**Library is empty after switching to Docker**
+The container is a different, empty database — anything indexed earlier lives in your old
+PostgreSQL. Re-index, or migrate with `pg_dump`/`psql` ([`docs/DOCKER.md`](docs/DOCKER.md)).
+
+**Ask says it can't answer**
+Nothing indexed yet, or the query matches nothing. Ask deliberately refuses instead of
+answering from the model's own knowledge.
+
+**Settings → Test Connection fails**
+Check `GROQ_API_KEY` in `.env`, or that Ollama is running if you switched providers.
+
+**`ModuleNotFoundError` for an installed package**
+Wrong interpreter. Verify with `python -c "import sys; print(sys.executable)"`.
+
+---
+
+## Project structure
+
+```
+omnifile/
+├── apps/            runnable entry points
+│   ├── api/         FastAPI backend for the desktop app
+│   ├── api_cloud/   separate cloud backend (Google Drive)
+│   ├── ui/          React + Tauri frontend (serves both backends)
+│   ├── worker/      CLI indexer
+│   └── scheduler/   housekeeping loop
+├── modules/         the domain, hexagonal (contracts / domain / application / infrastructure)
+│   ├── text_indexing/   the pipeline: discovery → extract → embed → store
+│   ├── image_analysis/  VLM captioning + OCR for images
+│   ├── retrieval/       dense + BM25 + RRF fusion, reranking
+│   ├── generation/      LLM answering with citations
+│   ├── benchmark/       BEIR + corpus evaluation
+│   └── ...
+└── config/          all tunables, detached from implementation
+```
+
+Business logic lives in `modules/` behind explicit ports; `apps/` only wires and runs it.
+
+---
 
 ## Documentation
 
-- [`docs/1.SYSTEM.md`](docs/1.SYSTEM.md) — high-level design · [`docs/2.DECISIONS.md`](docs/2.DECISIONS.md) — architectural decisions · [`docs/3.COMPONENTS.md`](docs/3.COMPONENTS.md) — subsystems · [`docs/indexing/`](docs/indexing/) — the indexing engine and pipeline stages.
-- [`docs/retrieval.md`](docs/retrieval.md) — the retrieval layer, chunk store, and benchmark **as built**. [`docs/retrieval_design.md`](docs/retrieval_design.md) is the earlier design draft (see the banner at its top).
-- [`docs/image_indexing.md`](docs/image_indexing.md) — how images (standalone or embedded in documents) are analysed by a VLM and indexed as searchable text, **as built**.
-- [`omnifile/apps/api_cloud/HANDOFF.md`](omnifile/apps/api_cloud/HANDOFF.md) — the cloud backend: architecture, full setup (Google Cloud Console + PostgreSQL), environment variables, milestone log, known issues. Separate process, separate database, separate install extra (`pip install -e ".[cloud]"`) from everything above — desktop is unaffected by it. Architecture rationale: [`omnifile/apps/api_cloud/adr/`](omnifile/apps/api_cloud/adr/).
-- [`omnifile/apps/ui`](omnifile/apps/ui) is the one frontend for **both** backends — a Settings-page toggle switches it between desktop's `apps/api` and cloud's `apps/api_cloud` (`pnpm dev`, `http://localhost:1420`). See the cloud `HANDOFF.md`'s Milestone 4 section for what that integration covers.
-- **OmniFile is one product, not separate desktop/cloud/UI tracks.** [`docs/DESKTOP_CLOUD_INTEGRATION.md`](docs/DESKTOP_CLOUD_INTEGRATION.md) is the authoritative statement of that policy and what's actually shared vs. kept separate. [`docs/UI_ARCHITECTURE.md`](docs/UI_ARCHITECTURE.md), [`docs/CLOUD_ARCHITECTURE.md`](docs/CLOUD_ARCHITECTURE.md), and [`docs/SETTINGS_ARCHITECTURE.md`](docs/SETTINGS_ARCHITECTURE.md) cover the frontend, cloud backend, and the one Settings page that spans both, respectively. [`docs/DEVELOPMENT_WORKFLOW.md`](docs/DEVELOPMENT_WORKFLOW.md) covers running/testing/extending the whole stack day to day.
+**Start here**
+- [`docs/CHANGELOG.md`](docs/CHANGELOG.md) — what changed and *why*, newest first
+- [`docs/DEVELOPMENT_WORKFLOW.md`](docs/DEVELOPMENT_WORKFLOW.md) — day-to-day development
+- [`docs/DOCKER.md`](docs/DOCKER.md) — the containerised database
+
+**Architecture**
+- [`docs/1.SYSTEM.md`](docs/1.SYSTEM.md) · [`docs/2.DECISIONS.md`](docs/2.DECISIONS.md) ·
+  [`docs/3.COMPONENTS.md`](docs/3.COMPONENTS.md) — design, decisions, subsystems
+- [`docs/components/`](docs/components/) — per-subsystem detail, including
+  [`desktop_app.md`](docs/components/desktop_app.md)
+- [`docs/indexing/`](docs/indexing/) — the indexing engine and each pipeline stage
+- [`docs/retrieval.md`](docs/retrieval.md) — retrieval and the chunk store, as built
+  ([`retrieval_design.md`](docs/retrieval_design.md) is the earlier design draft)
+- [`docs/image_indexing.md`](docs/image_indexing.md) — how images become searchable text
+- [`docs/UI_ARCHITECTURE.md`](docs/UI_ARCHITECTURE.md) ·
+  [`docs/SETTINGS_ARCHITECTURE.md`](docs/SETTINGS_ARCHITECTURE.md)
+
+**Evaluation**
+- [`benchmarks/README.md`](benchmarks/README.md) — both evaluation tools, data layout, and
+  the invariants to know before changing them
+
+**Cloud** — a separate backend, separate database, separate install extra; desktop is
+unaffected by it.
+- [`omnifile/apps/api_cloud/HANDOFF.md`](omnifile/apps/api_cloud/HANDOFF.md) — setup and
+  architecture · [`docs/CLOUD_ARCHITECTURE.md`](docs/CLOUD_ARCHITECTURE.md) ·
+  [`docs/DESKTOP_CLOUD_INTEGRATION.md`](docs/DESKTOP_CLOUD_INTEGRATION.md) — what is shared
+  vs. deliberately kept separate
+
+**Working with Claude** — [`CLAUDE.md`](CLAUDE.md) is the onboarding brief for AI sessions.

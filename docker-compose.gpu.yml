@@ -1,0 +1,25 @@
+# GPU overlay for Ollama. Kept separate from docker-compose.yml because GPU
+# reservations fail on hosts without the NVIDIA Container Toolkit, and the base
+# file must stay runnable everywhere (notably macOS, which cannot pass a GPU to
+# a container at all).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml \
+#     --profile ollama up -d
+#
+# Requires: an NVIDIA GPU + driver, and the NVIDIA Container Toolkit
+# (Linux natively, Windows via the WSL2 backend). Verify with:
+#   docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi
+#
+# Note this accelerates OLLAMA only. OmniFile's own embedding model runs in the
+# natively-hosted API process, so it uses the host GPU directly if you
+# installed a CUDA build of torch -- nothing here affects that.
+
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

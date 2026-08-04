@@ -1,0 +1,107 @@
+# OmniFile local infrastructure.
+#
+# Scope, deliberately: this containerises the BACKING SERVICES only --
+# PostgreSQL (with pgvector) and, optionally, Ollama. The FastAPI backend and
+# the Tauri desktop app keep running natively on the host.
+#
+# Why the API is not here: OmniFile is a local-first file indexer. `POST /index`
+# takes a path from the OS file picker (e.g. D:\Docs\reports) and walks it. A
+# containerised API cannot see that path, and the file paths it stored would be
+# container paths the desktop app could not open or render thumbnails for. The
+# backing services have no such tie to the host filesystem, so they are exactly
+# the part worth containerising -- it removes the fiddly part of setup (a
+# PostgreSQL install with the pgvector extension available) without touching
+# how documents reach the app.
+#
+#   docker compose up -d                       # PostgreSQL
+#   docker compose --profile ollama up -d      # + local LLM/VLM
+#   docker compose --profile tools up -d       # + Adminer DB browser
+#
+# Then, on the host:
+#   python -m uvicorn omnifile.apps.api.main:app --port 8000
+#   cd omnifile/apps/ui && pnpm tauri dev
+#
+# Defaults below match the repo's existing .env
+# (postgresql://postgres:123@localhost:5432/omnifile_test), so no configuration
+# change is needed. See docs/DOCKER.md -- in particular if you already have a
+# native PostgreSQL on 5432.
+
+name: omnifile
+
+services:
+  postgres:
+    # NOT plain `postgres:17` -- the app runs `CREATE EXTENSION IF NOT EXISTS
+    # vector` on first connect (modules/shared/postgres_init.py), which only
+    # succeeds on an image that ships pgvector.
+    image: pgvector/pgvector:pg17
+    container_name: omnifile-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123}
+      # Created on first start. The app creates its own tables (and the vector
+      # extension) when it connects, so there is no schema to seed here.
+      POSTGRES_DB: ${POSTGRES_DB:-omnifile_test}
+    ports:
+      # Published on the host because the API runs natively. Override
+      # OMNIFILE_POSTGRES_PORT if a native PostgreSQL already owns 5432 --
+      # and remember to match it in METADATA_DATABASE_URL.
+      - "${OMNIFILE_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Gates `docker compose up --wait`, so the API is never started against a
+      # server that is still initialising.
+      test:
+        ["CMD-SHELL",
+         "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-omnifile_test}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+    # The app creates additional databases at runtime -- omnifile_beir_<dataset>,
+    # omnifile_eval_<project>, and (cloud) omnifile_tenant_<user> -- so the role
+    # needs CREATEDB. The default `postgres` superuser has it; a custom
+    # POSTGRES_USER must be granted it explicitly.
+
+  ollama:
+    # Optional local LLM/VLM provider. Off by default: OmniFile targets Groq
+    # out of the box, and this image pulls multi-GB models on first use.
+    profiles: ["ollama"]
+    image: ollama/ollama:latest
+    container_name: omnifile-ollama
+    ports:
+      # 11434 is what GenerationConfig.for_ollama()/ImageAnalysisConfig
+      # .for_ollama() already default to, so the host API needs no config change.
+      - "${OMNIFILE_OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  adminer:
+    # Browser-based PostgreSQL client, handy for inspecting chunks/vectors and
+    # the per-dataset benchmark databases without a local psql.
+    profiles: ["tools"]
+    image: adminer:latest
+    container_name: omnifile-adminer
+    ports:
+      - "${OMNIFILE_ADMINER_PORT:-8081}:8080"
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  # Named volumes, not bind mounts: database files and model blobs are opaque
+  # binary state that Docker should own. Everything a human edits or inspects
+  # (data/, benchmarks/) stays on the host, written by the natively-running API.
+  pgdata:
+  ollama:

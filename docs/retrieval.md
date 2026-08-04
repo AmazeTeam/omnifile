@@ -11,12 +11,12 @@ which predates integration and differs in its storage-layer proposal.
 
 ## Why a chunk store exists at all
 
-A FAISS search returns `int64` vector ids and nothing else. Those ids are produced by
+A vector search returns `int64` vector ids and nothing else. Those ids are produced by
 `chunk_vector_id(job_id, chunk_index)` — a **blake2b hash**, which is one-way. Given a search hit
-you cannot recover which job or chunk it came from, and the FAISS index stores no payload
-alongside the vector.
+you cannot recover which job or chunk it came from, and the `vectors` table stores no payload
+alongside the embedding.
 
-Chunk text used to live only in `chunks_buffer` (transient SQLite), which housekeeping deletes
+Chunk text used to live only in `chunks_buffer` (a transient buffer table), which housekeeping deletes
 after its retention window. So once buffers were cleaned there was **no way to cite a result** —
 the id could not be resolved and the text no longer existed anywhere.
 
@@ -35,7 +35,7 @@ chunks. `chunks.job_id` is a foreign key to `metadata.job_id` with `ON DELETE CA
 a file's metadata removes its chunks automatically.
 
 DDL lives in [`shared/postgres_init.py`](../omnifile/modules/shared/postgres_init.py), alongside
-`buffers_init.py` which does the same job for the transient SQLite buffers.
+`buffers_init.py` which does the same job for the transient buffer tables (also PostgreSQL).
 
 ```sql
 CREATE TABLE IF NOT EXISTS chunks (
@@ -58,11 +58,6 @@ CREATE TABLE IF NOT EXISTS chunks (
 images (via the VLM) — see [`docs/image_indexing.md`](image_indexing.md). A chunk is keyed by
 `(job_id, image_index, chunk_index)`, not just `(job_id, chunk_index)`, so a document's text and
 its images' text can coexist under one job without their indices colliding.
-
-> This document otherwise still describes the vector store as FAISS in places; the storage layer
-> has since moved to PostgreSQL + pgvector (`PgVectorStore`, table `vectors`). Only the chunk-schema
-> section above has been brought current — the rest of this file is a known, separate documentation
-> gap, not addressed here.
 
 ### The `ChunkStore` port
 
@@ -89,10 +84,10 @@ contiguous.
 ```
 _persist_metadata(job_id)   # FK parent — must exist first
 _persist_chunks(job_id)     # durable, citable text keyed by vector_id
-_persist_vectors(job_id)    # FAISS
+_persist_vectors(job_id)    # pgvector
 ```
 
-Chunk rows and FAISS vectors are keyed by the same `chunk_vector_id(job_id, chunk_index)`, so the
+Chunk rows and vectors are keyed by the same `chunk_vector_id(job_id, chunk_index)`, so the
 two can never disagree about which id belongs to which chunk.
 
 ## The read path
@@ -100,7 +95,7 @@ two can never disagree about which id belongs to which chunk.
 ```
 Query(text, top_k, strategy)
         │
-        ├── DenseRetriever   embed query → FAISS search        → candidates
+        ├── DenseRetriever   embed query → pgvector search      → candidates
         └── BM25Retriever    tokenize → BM25 over the corpus   → candidates
                     │
               reciprocal_rank_fusion(...)        (hybrid only)
@@ -131,12 +126,12 @@ comparable scale and cannot be meaningfully added. Implemented in
 ### Orphaned vectors
 
 A vector id with no chunk row is logged and **skipped** rather than raised. This happens when a
-FAISS vector outlives its chunk row — for example a superseded document version. An omitted result
+a vector outlives its chunk row — for example a superseded document version. An omitted result
 is better than an uncitable one.
 
 ## Staleness: dense is live, sparse is not
 
-`DenseRetriever` queries FAISS directly, so it is always current. `BM25Retriever` holds a
+`DenseRetriever` queries pgvector directly, so it is always current. `BM25Retriever` holds a
 **materialised, in-memory copy** of the corpus and goes stale the moment new documents are indexed.
 
 `ISearchService.refresh()` exists for exactly this, and **must be called after an ingestion run**:
@@ -199,7 +194,8 @@ normally reported.
 - Each dataset gets its **own PostgreSQL database** `omnifile_beir_<dataset>`, derived from
   `METADATA_DATABASE_URL` and **auto-created**. The benchmark never touches your test database, and
   the test suite never touches the benchmark.
-- Artifacts (FAISS index + manifest) persist under `data/beir/<dataset>/` (gitignored). `score`
+- Vectors live in that database; the accompanying `manifest.json` persists under
+  `data/beir/<dataset>/` (gitignored). `score`
   reads them **read-only**; `index` **refuses to overwrite** an existing index without `--force`, so
   a completed index can't be wiped by accident.
 - The manifest records the filename→doc-id map, so `score` reconstructs which document each result
@@ -267,7 +263,7 @@ cannot tell a weak implementation from a genuine finding.
 | `config/retrieval.py` | `RetrievalConfig` |
 | `modules/retrieval/application/factory.py` | composition root — `build_search_service` |
 | `modules/retrieval/application/search_services.py` | `HybridSearchService` |
-| `modules/retrieval/application/dense_retriever.py` | FAISS retrieval |
+| `modules/retrieval/application/dense_retriever.py` | dense (pgvector) retrieval |
 | `modules/retrieval/application/sparse_retriever.py` | BM25 retrieval |
 | `modules/retrieval/domain/fusion.py` | RRF |
 | `modules/retrieval/contracts/search_interface.py` | `IRetriever`, `ISearchService` |
