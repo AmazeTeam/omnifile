@@ -198,3 +198,17 @@ app.include_router(indexing_router)
 app.include_router(settings_router)
 app.include_router(organize_router)
 app.include_router(preview_router)
+
+# Retrieval-evaluation endpoints are TEST-MODE ONLY: registered solely when
+# OMNIFILE_ENABLE_BENCHMARK=1, so a normal backend never exposes them. This is
+# the server-side half of the frontend's VITE_ENABLE_BENCHMARK gate, and the
+# counterpart to the corpus_eval_service built in lifespan() above -- without
+# it that service is constructed but unreachable, and the desktop app's
+# Retrieval Evaluation page reports "Benchmark backend unavailable".
+if os.environ.get("OMNIFILE_ENABLE_BENCHMARK") == "1":
+    from omnifile.apps.api.routes.benchmark import router as benchmark_router
+    from omnifile.apps.api.routes.corpus_eval import router as corpus_eval_router
+
+    app.include_router(benchmark_router)
+    app.include_router(corpus_eval_router)
+    logger.info("apps/api: benchmark + corpus-eval endpoints ENABLED (test mode).")
