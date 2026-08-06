@@ -17,11 +17,28 @@ export interface IndexStatusFailedFile {
   errorMessage: string | null;
 }
 
+/** A document that finished indexing but lost some of its images to a failed
+ * VLM call. Its text is searchable; those images' content is not. */
+export interface IndexStatusPartialFile {
+  path: string;
+  totalImages: number;
+  failedImages: number;
+  errorMessage: string | null;
+}
+
 export interface IndexStatus {
   counts: Record<string, number>;
   enqueued: number;
   discoveryDone: boolean;
   active: boolean;
+  /** Files in the PERMANENT store -- the only trustworthy answer to "is there
+   * anything to search?". `counts` reads the transient jobs buffer, which
+   * housekeeping prunes, so it reports zero for a fully-indexed corpus. */
+  indexedFiles: number;
+  /** The file and pipeline stage currently in flight, when active. */
+  currentFile: string | null;
+  currentStage: string | null;
+  partialFiles: IndexStatusPartialFile[];
   /** Every currently-failed job across the whole index, not scoped to one
    * folder -- there's no backend concept of "this source's" failures
    * (same reason there's no "list sources"). Callers attribute these to a

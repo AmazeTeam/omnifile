@@ -86,7 +86,10 @@ def _resolve_vector_dimension(database_url: str, embedding_model_name: str) -> i
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     load_local_env()
 
-    from omnifile.modules.buffer.infrastructure.buffer import JobsBuffer
+    from omnifile.modules.buffer.infrastructure.buffer import (
+        ExtractedImagesQueue,
+        JobsBuffer,
+    )
     from omnifile.modules.embedding.infrastructure.local_embedding import (
         LocalEmbeddingService,
     )
@@ -120,6 +123,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.metadata_db = PostgresMetadataDB(worker_config.metadata_database_url)
     app.state.chunk_store = PostgresChunkStore(worker_config.metadata_database_url)
     app.state.jobs_queue = JobsBuffer(worker_config.metadata_database_url)
+    # Read-only here: Library reports which documents completed with an image
+    # that permanently failed analysis. The pipeline owns writing to it.
+    app.state.image_queue = ExtractedImagesQueue(worker_config.metadata_database_url)
     app.state.vector_store = PgVectorStore(
         dimension=_resolve_vector_dimension(
             worker_config.metadata_database_url, worker_config.embedding_model_name

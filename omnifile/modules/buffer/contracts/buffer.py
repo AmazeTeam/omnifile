@@ -81,6 +81,18 @@ class IImageJobQueue(ABC):
         """Get all extracted images belonging to one parent document job."""
         pass
 
+    def list_by_status(self, status: str) -> List[dict]:
+        """All image rows currently in ``status`` (oldest first).
+
+        Promoted from the concrete queue so callers outside the claim loop can
+        depend on the port: a document whose image permanently failed still
+        completes (the barrier releases it), so this is the only way to tell a
+        fully-indexed document from one that silently lost a diagram.
+
+        Concrete default so lightweight test fakes need not implement it.
+        """
+        return []
+
     @abstractmethod
     def delete_by_job_id(self, job_id: str) -> None:
         """Clean up all extracted-image records for a completed job."""

@@ -47,6 +47,19 @@ class MetadataDB(ABC):
         """
         pass
 
+    def count_files(self) -> int:
+        """How many files are permanently indexed.
+
+        Answers "is there anything to search?" -- which the job queue cannot,
+        because it is transient: housekeeping prunes completed jobs after their
+        retention window, so a fully-indexed corpus reports zero jobs. Only the
+        permanent store knows.
+
+        Concrete default (like ``update_path``) so lightweight test fakes need
+        not implement it.
+        """
+        return 0
+
     def update_path(self, job_id: str, new_path: str) -> None:
         """Update a file's stored path after it is moved on disk.
 

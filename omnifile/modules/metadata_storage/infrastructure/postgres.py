@@ -112,6 +112,13 @@ class PostgresMetadataDB(MetadataDB):
             conn.commit()
             return cursor.rowcount > 0
 
+    def count_files(self) -> int:
+        # Aliased: this connection uses a dict row factory, so positional
+        # indexing raises KeyError rather than returning the count.
+        with self._connect() as conn:
+            row = conn.execute("SELECT count(*) AS n FROM metadata").fetchone()
+        return int(row["n"]) if row else 0
+
     def update_path(self, job_id: str, new_path: str) -> None:
         """Persist a file's new path after the organization agent moved it."""
         with self._connect() as conn:
