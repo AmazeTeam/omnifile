@@ -7,6 +7,55 @@ commit for the full diff and reasoning.
 
 ---
 
+## Indexing can be paused, resumed and tuned from the Library
+
+Asked for: pause/resume that "integrates cleanly with a future job
+scheduling/queue system", plus the worker configuration surfaced in the UI.
+
+- **Built as admission control, not a stop switch.** The engine had no held
+  state — jobs move `queued → active → terminal` via atomic claiming — so the
+  question was where the decision belongs. It is now a single `AdmissionGate`
+  (`text_indexing/application/admission.py`) asked *before* every claim, by the
+  worker loop and the discovery producer alike. That is deliberately the seam a
+  real scheduler takes over: priorities, per-source ordering, concurrency caps
+  and time windows all replace the body of one method, while the orchestrator
+  and stage workers never change, because they already ask rather than assume.
+  A boolean on the engine would have left every caller reading engine state
+  directly — the coupling that makes scheduling a rewrite later.
+- **Drain-safe by construction.** Because the gate is consulted before claiming
+  and never during, a `run_once()` already underway always completes. Pausing
+  therefore cannot abandon a job mid-stage, tear a write, or strand a row in a
+  `*-ing` state needing recovery — which is what makes it safe to expose as a
+  button at all. Threads stay alive and no job state changes, so resume is
+  instant. Discovery honours the same gate, so a paused run stops enqueuing
+  instead of racing ahead with work nothing may claim; both loops use a
+  *bounded* wait so a stop issued while paused still lands promptly.
+  `tests/unit/test_admission.py` pins all of this, including stop-while-paused.
+- **Configuration is honest about when it applies.** Thread counts are fixed
+  when the orchestrator spins up its threads, so `PUT /index/config` returns
+  `409` during an active run and the panel disables the fields rather than
+  accepting a change that would silently do nothing. Bounds are served
+  alongside the values so the UI cannot drift from what the backend enforces;
+  the embedding model is shown but not settable (FR-13.8).
+- **Fixed an N+1 introduced by the previous entry's `partialFiles`.** Root
+  cause: it looked up the job row and image count *per affected job*, on
+  `/index/status` — an endpoint two hooks poll every couple of seconds, against
+  a shared pool of 10 connections. Under normal polling the pool was exhausted
+  and the backend returned 500s with `psycopg_pool.PoolTimeout`, then failed to
+  start at all. Replaced with two aggregate queries (`IJobQueue.get_many`,
+  `IImageJobQueue.counts_by_job`, both single-statement overrides of concrete
+  port defaults), and `_current_work` now derives its stage from counts already
+  fetched — so the endpoint issues a fixed handful of queries regardless of how
+  many documents have failed images.
+- **Verified:** `pnpm build`, `pnpm lint` (no new problems — the single error is
+  the pre-existing one in `document-preview-dialog.tsx`), `pnpm test` 21/21, and
+  `tests/unit/test_admission.py` 5/5. **Not yet verified live:** the local
+  PostgreSQL service was stopped partway through, so pause/resume was exercised
+  against the API once (pause held `analyzing_images` flat for 12s) but the
+  resume half and the config endpoints have not been driven end-to-end.
+
+---
+
 ## Search/Ask/Library claimed an empty index while search returned results
 
 A UI/UX review of the desktop app. One finding was a real correctness bug; the

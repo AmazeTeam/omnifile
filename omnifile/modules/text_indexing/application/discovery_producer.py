@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.shared.schemas import BasicMetadata
     from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
+    from omnifile.modules.text_indexing.application.admission import AdmissionGate
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +73,13 @@ class DiscoveryProducer:
         metadata_buffer: "IArtifactBuffer",
         metadata_db: "MetadataDB",
         config: "WorkerConfig",
+        gate: "AdmissionGate | None" = None,
     ) -> None:
         """
         Purpose: inject collaborators (no work here).
-        Inputs: discoverer, jobs, metadata_buffer, metadata_db, config.
+        Inputs: discoverer, jobs, metadata_buffer, metadata_db, config, and the
+            admission gate consulted before each enqueue (optional -- absent
+            means "always admit", which is what a one-shot CLI run wants).
         Outputs: None.
         Called by: text_indexing.application.engine.TextIndexingEngine.
         """
@@ -84,6 +88,7 @@ class DiscoveryProducer:
         self._metadata_buffer = metadata_buffer
         self._metadata_db = metadata_db
         self._config = config
+        self._gate = gate
 
     def seed(
         self,
@@ -110,6 +115,18 @@ class DiscoveryProducer:
             if stop_event is not None and stop_event.is_set():
                 logger.info("Discovery: stop requested; halting after %d job(s).", enqueued)
                 break
+
+            # Hold the walk while paused, rather than racing ahead filling the
+            # queue with work nothing is allowed to claim. Re-checks stop_event
+            # each tick so a stop while paused is still honoured immediately.
+            while self._gate is not None and not self._gate.may_admit():
+                if stop_event is not None and stop_event.is_set():
+                    logger.info(
+                        "Discovery: stop requested while paused; halting after %d job(s).",
+                        enqueued,
+                    )
+                    return enqueued
+                self._gate.wait_until_open(self._config.poll_interval_seconds)
 
             file_path = str(meta.path)
 

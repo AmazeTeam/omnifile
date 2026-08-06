@@ -8,6 +8,7 @@ import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
 import { ApplyOrganizationDialog } from "@/features/library/components/ApplyOrganizationDialog";
 import { CloudIndexPanel } from "@/features/library/components/CloudIndexPanel";
+import { IndexingControlPanel } from "@/features/library/components/IndexingControlPanel";
 import { LibrarySourceRow } from "@/features/library/components/LibrarySourceRow";
 import { OrganizationTree } from "@/features/library/components/OrganizationTree";
 import { RemoveFolderDialog } from "@/features/library/components/RemoveFolderDialog";
@@ -346,17 +347,22 @@ export function LibraryPage() {
             onAnalyze={() => void runAnalysis()}
           />
         ) : (
-          <div className="rounded-lg border border-border/60">
-            {sources.map((source) => (
-              <div key={source.id} className="px-4">
-                <LibrarySourceRow
-                  source={source}
-                  onSync={() => void sync(source)}
-                  onRemoveRequest={() => setPendingRemoval(source)}
-                  busy={removing && pendingRemoval?.id === source.id}
-                />
-              </div>
-            ))}
+          <div className="flex flex-col gap-4">
+            {/* Engine-wide, so it sits above the list rather than on a row:
+                there is one pipeline, and pausing pauses all of it. */}
+            <IndexingControlPanel />
+            <div className="rounded-lg border border-border/60">
+              {sources.map((source) => (
+                <div key={source.id} className="px-4">
+                  <LibrarySourceRow
+                    source={source}
+                    onSync={() => void sync(source)}
+                    onRemoveRequest={() => setPendingRemoval(source)}
+                    busy={removing && pendingRemoval?.id === source.id}
+                  />
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

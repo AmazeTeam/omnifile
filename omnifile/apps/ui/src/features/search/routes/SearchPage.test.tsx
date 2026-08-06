@@ -38,6 +38,7 @@ function backendIndexStatus(indexedFiles: number) {
     currentFile: null,
     currentStage: null,
     partialFiles: [],
+    paused: false,
   };
 }
 

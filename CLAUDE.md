@@ -70,6 +70,20 @@ validate → call a service → shape a response, it is in the wrong place.
   analysis is indistinguishable from a complete one unless you check
   `partialFiles`. Rate limits make this common, not theoretical: one sample
   run finished with a document at 3 of 30 images indexed.
+- **Pause is admission control, not shutdown.** `AdmissionGate`
+  (`text_indexing/application/admission.py`) is asked before every claim, so a
+  `run_once()` already underway always finishes — pausing can never strand a
+  job in a `*-ing` state. One gate instance is shared by the engine, the
+  orchestrator and the discovery producer; building one per collaborator makes
+  `pause()` close a gate nothing reads. This is the seam a real scheduler
+  replaces, which is why worker counts and ordering belong behind it rather
+  than in a flag on the engine.
+- **Anything on `/index/status` runs on a polled endpoint.** It is fetched
+  every couple of seconds by two hooks, against a shared pool of **10**
+  connections. A per-job lookup added there is an N+1 that exhausts the pool
+  and takes the whole backend down with `PoolTimeout` — which already happened
+  once. Aggregate instead (`IJobQueue.get_many`,
+  `IImageJobQueue.counts_by_job`).
 - **`discoveryDone` is an in-process engine flag, not database state.** A
   backend that did not itself start the run reports `false` forever, so the
   UI's completion branch never fires and a source shows "indexing" until

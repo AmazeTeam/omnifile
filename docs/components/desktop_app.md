@@ -73,6 +73,35 @@ until discovery has finished and at least three files have completed — before
 that the total is still climbing and the estimate swings far enough to read as
 broken.
 
+## Library: pause, resume and pipeline tuning
+
+`IndexingControlPanel` sits above the source list, not on a row, because the
+backend runs **one** pipeline — pausing pauses all of it. It shows the live
+stage and file, and appears with controls only when there is something to act
+on (work in flight, or a paused engine that needs un-pausing).
+
+| Endpoint | Effect |
+|---|---|
+| `POST /index/pause` | Stop admitting new work. In-flight files finish. |
+| `POST /index/resume` | Start admitting again. Idempotent. |
+| `GET /index/config` | Current worker counts, batch size, poll interval, and their bounds |
+| `PUT /index/config` | Update them; `409` while a run is active |
+
+**Pause is not stop.** No job state changes and the worker threads stay alive,
+so resuming is instant and needs no recovery pass — see
+[`indexing/engine/worker_orchestrator.md`](../indexing/engine/worker_orchestrator.md)
+for the admission-gate design and its drain-safety guarantee. `paused` is
+reported independently of `active`, because a just-paused run is briefly both
+while its in-flight jobs finish.
+
+**Configuration applies to the next run.** Thread counts are fixed when the
+orchestrator spins up its threads, so changing them mid-run would silently do
+nothing; the API returns `409` and the panel disables the fields while active
+rather than pretending otherwise. Bounds are served *with* the values so the UI
+never hardcodes a range that can drift from what the backend enforces. The
+embedding model is shown but not settable — changing it would invalidate every
+stored vector (FR-13.8).
+
 **Known gap:** the completion branch also requires `discoveryDone`, which is an
 in-process engine flag rather than database state. A backend that did not
 itself start the run reports `false` indefinitely, so a source attached to a

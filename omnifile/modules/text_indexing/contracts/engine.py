@@ -38,6 +38,28 @@ class ITextIndexingEngine(ABC):
     def stop(self) -> None:
         """Request a graceful shutdown: stop discovery + workers and join their threads."""
 
+    def pause(self) -> None:
+        """Stop admitting new work; let everything in flight finish.
+
+        Distinct from ``stop``: threads stay alive and no job state changes, so
+        resuming is free and needs no recovery pass. This is admission control
+        -- the seam a real scheduler (priorities, ordering, windows) would take
+        over -- which is why it is a lifecycle operation of this port rather
+        than a flag callers read off the engine.
+
+        Concrete no-op default so an engine that cannot pause is still a valid
+        implementation of this port; the real one overrides it.
+        """
+        return None
+
+    def resume(self) -> None:
+        """Resume admitting work. Idempotent; see ``pause``."""
+        return None
+
     @abstractmethod
     def status(self) -> dict:
-        """Return a {job_status: count} snapshot of the run for monitoring."""
+        """Return a {job_status: count} snapshot of the run for monitoring.
+
+        Includes ``paused`` (bool) alongside the counts, ``enqueued``,
+        ``discovery_done`` and ``active`` keys.
+        """
