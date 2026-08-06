@@ -1,0 +1,1608 @@
+openapi: 3.1.0
+
+info:
+  title: OmniFile Desktop API
+  version: "1.0.0"
+  summary: Local HTTP API backing the OmniFile desktop application.
+  description: |
+    The single interface between the OmniFile desktop application and the
+    system's capabilities: search, question answering, indexing, settings,
+    folder organization and document preview.
+
+    **This specification documents `omnifile.apps.api` only** — the local
+    desktop backend. The separate multi-tenant cloud backend
+    (`omnifile.apps.api_cloud`) has its own surface and is not covered here.
+
+    ## Authentication
+
+    **There is none.** The API requires no token, no session and no
+    credential of any kind. Every endpoint is unauthenticated.
+
+    The only access control present is a CORS origin allow-list, and it is
+    important to understand what that does and does not do. CORS is enforced
+    *by browsers*, on browser-originated requests. It prevents a web page
+    served from an unlisted origin from reading responses. It does not
+    prevent, and is not intended to prevent, a request from `curl`, a script,
+    or any other local process — none of which consult CORS headers.
+
+    In practice this means: any process running as the user can read the
+    entire index, ask questions of it, render any indexed document, change
+    the model configuration, start or cancel indexing, delete indexed data,
+    and move files on disk via the organization endpoints. The design assumes
+    a single-user machine on which the backend is reachable only over
+    loopback. Note that binding to loopback is a deployment choice — nothing
+    in the application code enforces it, and `uvicorn --host 0.0.0.0` will
+    expose the API to the network with no authentication in front of it.
+
+    ## Conventions
+
+    - Request and response bodies are `application/json` unless stated.
+    - Response field names are `camelCase`; query parameters are `snake_case`
+      except where noted per-endpoint.
+    - Errors use FastAPI's standard shape: `{"detail": "..."}`.
+    - Long-running work returns `202 Accepted` with a job handle, polled
+      separately. Only one such job runs at a time.
+    - Identifiers that exceed JavaScript's safe-integer range are strings
+      where a browser must round-trip them. See the note on `vectorId`.
+
+  contact:
+    name: OmniFile documentation
+    url: https://github.com/omnifile/omnifile
+  license:
+    name: Proprietary
+
+servers:
+  - url: http://127.0.0.1:8000
+    description: Local desktop backend (default)
+  - url: "{scheme}://{host}:{port}"
+    description: Custom local deployment
+    variables:
+      scheme: { default: "http", enum: ["http", "https"] }
+      host: { default: "127.0.0.1" }
+      port: { default: "8000" }
+
+tags:
+  - name: System
+    description: Liveness.
+  - name: Search
+    description: Retrieval over the index.
+  - name: Ask
+    description: Cited question answering, streamed.
+  - name: Indexing
+    description: Starting, monitoring and removing indexed content.
+  - name: Settings
+    description: Runtime configuration of the answering layer.
+  - name: Organization
+    description: Approval-gated semantic reorganization of a folder.
+  - name: Preview
+    description: Rendering a cited page of an indexed document.
+  - name: Benchmark (test mode)
+    description: |
+      Registered **only** when the backend is started with
+      `OMNIFILE_ENABLE_BENCHMARK=1`. Absent from a normal backend; requests
+      return `404`.
+  - name: Corpus evaluation (test mode)
+    description: |
+      Registered **only** when the backend is started with
+      `OMNIFILE_ENABLE_BENCHMARK=1`. Absent from a normal backend; requests
+      return `404`.
+
+paths:
+
+  # ───────────────────────────── System ─────────────────────────────
+  /health:
+    get:
+      tags: [System]
+      summary: Liveness check
+      operationId: getHealth
+      description: |
+        Returns as soon as the application is serving. Note that the backend
+        does not answer at all until startup completes, and startup loads the
+        embedding model — first start can take tens of seconds. A connection
+        failure during that window is expected, not an error condition.
+      responses:
+        "200":
+          description: The backend is serving.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reachable: { type: boolean, const: true }
+                required: [reachable]
+              example: { reachable: true }
+
+  # ───────────────────────────── Search ─────────────────────────────
+  /search:
+    get:
+      tags: [Search]
+      summary: Search the index
+      operationId: search
+      description: |
+        Runs retrieval and resolves each hit to its chunk text and the file
+        metadata needed to display it.
+
+        A result whose job has no metadata record is **dropped from the
+        response** rather than returned incomplete, so the returned array may
+        be shorter than `top_k` even when that many candidates were retrieved.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Query text.
+          schema: { type: string, minLength: 1 }
+          example: "hybrid retrieval fusion"
+        - name: top_k
+          in: query
+          required: false
+          description: |
+            Number of results. Omitted, the live `defaultTopK` setting applies
+            (see `GET /settings`), not a value fixed by this endpoint.
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: strategy
+          in: query
+          required: false
+          description: Retrieval strategy.
+          schema:
+            $ref: "#/components/schemas/SearchStrategy"
+      responses:
+        "200":
+          description: Ranked results, best first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/SearchResult" }
+              example:
+                - vectorId: 6633491387699310345
+                  jobId: "9f2c1a7e4b"
+                  chunkIndex: 3
+                  text: "Fusion is over ranks, not raw scores, because cosine similarity and BM25 scores are not on a comparable scale."
+                  score: 0.0327
+                  rank: 1
+                  sources: ["dense", "sparse"]
+                  pageNumber: 4
+                  sectionTitle: "Reciprocal Rank Fusion"
+                  path: "C:/docs/retrieval.pdf"
+                  modifiedAt: "2026-07-30T11:02:44"
+                  indexedAt: "2026-08-01T09:14:03.221000"
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  # ────────────────────────────── Ask ───────────────────────────────
+  /ask:
+    post:
+      tags: [Ask]
+      summary: Ask a question, answered from indexed content with citations
+      operationId: ask
+      description: |
+        Streams the answer as **Server-Sent Events**. The response is
+        `text/event-stream`, not JSON, and cannot be consumed with a plain
+        JSON client.
+
+        Frame sequence:
+
+        | Event   | Occurrences | Payload |
+        |---------|-------------|---------|
+        | `delta` | zero or more | `{"text": "..."}` — an increment to append |
+        | `done`  | exactly one, on success | the full answer and its citations |
+        | `error` | instead of `done`, on failure | `{"message": "..."}` |
+
+        A `done` or `error` frame terminates the stream. If the client
+        disconnects mid-stream, generation is cancelled and **no terminal
+        frame is sent** — a consumer must treat connection close as a
+        possible outcome rather than waiting for `done`.
+
+        The answer is grounded only in indexed content. Where nothing
+        relevant is retrieved the model is instructed to decline rather than
+        answer from its own knowledge; that refusal arrives as a normal
+        `done` frame, not an error.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AskRequest" }
+            example: { question: "Why is fusion done over ranks?", topK: 5 }
+      responses:
+        "200":
+          description: |
+            An SSE stream. Note that a failure occurring after the stream has
+            opened is reported as an `error` *frame* with HTTP status 200 —
+            the status code alone does not indicate success.
+          content:
+            text/event-stream:
+              schema: { type: string }
+              examples:
+                success:
+                  summary: Deltas followed by a terminal done frame
+                  value: |
+                    event: delta
+                    data: {"text": "Because cosine"}
+
+                    event: delta
+                    data: {"text": " and BM25 scores"}
+
+                    event: done
+                    data: {"text": "Because cosine and BM25 scores are not comparable [1].", "citations": [{"marker": 1, "vectorId": 6633491387699310345, "jobId": "9f2c1a7e4b", "path": "C:/docs/retrieval.pdf", "pageNumber": 4, "sectionTitle": "Reciprocal Rank Fusion"}], "finishReason": "stop", "promptTokens": 1834, "completionTokens": 92}
+
+                failure:
+                  summary: Error frame in place of done
+                  value: |
+                    event: error
+                    data: {"message": "Couldn't generate a response: connection refused"}
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  # ──────────────────────────── Indexing ────────────────────────────
+  /index:
+    post:
+      tags: [Indexing]
+      summary: Start indexing a folder
+      operationId: startIndex
+      description: |
+        Starts a background indexing pass over `path` and returns the initial
+        status immediately. Progress is polled from `GET /index/status`.
+
+        Only one pass runs at a time. A request made while a pass is active is
+        rejected with `409`; the caller is expected to wait and retry, which
+        is how the desktop application queues folders.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IndexRequest" }
+            example: { path: "C:/Users/me/Documents/papers" }
+      responses:
+        "202":
+          description: Indexing started. Body is the status at the moment of starting.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IndexStatus" }
+        "409":
+          description: An indexing run is already active.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { detail: "An indexing run is already active." }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+    delete:
+      tags: [Indexing]
+      summary: Remove a folder and everything indexed from it
+      operationId: removeIndexedFolder
+      description: |
+        Deletes every artifact belonging to files under `path`: metadata,
+        chunks, vectors and job records.
+
+        **Matching is by string prefix, not by path boundary.** A `path` of
+        `C:/docs` therefore also matches `C:/docs-archive`. Pass the exact
+        folder path.
+
+        If any file under the path is still mid-pipeline, the default is to
+        refuse with `409` rather than delete data out from under a running
+        worker. Passing `cancel=true` drains the active run first — this
+        stops **all** indexing, since the backend runs one pass at a time —
+        and then deletes.
+      parameters:
+        - name: path
+          in: query
+          required: true
+          description: Folder path whose indexed content should be removed.
+          schema: { type: string }
+        - name: cancel
+          in: query
+          required: false
+          description: Cancel an active indexing run rather than refusing.
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Removal completed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RemoveResult" }
+              example: { deletedCount: 42, cancelled: false }
+        "409":
+          description: Files under this path are still being indexed and `cancel` was not set.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                detail: "3 file(s) under this folder are still being indexed. Wait for indexing to finish before removing it."
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /index/status:
+    get:
+      tags: [Indexing]
+      summary: Current indexing progress
+      operationId: getIndexStatus
+      description: |
+        Reports global indexing state — the backend tracks one indexing run,
+        not one per folder, so these counts are not scoped to any particular
+        source.
+
+        `failedFiles` lists **every** failed job currently in the queue, not
+        only those from the current run.
+      responses:
+        "200":
+          description: Current status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IndexStatus" }
+              example:
+                counts: { done: 128, failed: 2, embedding: 4, queued_store: 1 }
+                enqueued: 135
+                discoveryDone: true
+                active: true
+                failedFiles:
+                  - path: "C:/docs/scan.pdf"
+                    errorCode: "ERR_EXTRACT_EMPTY"
+                    errorMessage: "No text or images could be extracted."
+
+  # ──────────────────────────── Settings ────────────────────────────
+  /settings:
+    get:
+      tags: [Settings]
+      summary: Read the current configuration
+      operationId: getSettings
+      responses:
+        "200":
+          description: Current settings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Settings" }
+              example:
+                provider: "groq"
+                model: "llama-3.3-70b-versatile"
+                baseUrl: "https://api.groq.com/openai/v1"
+                temperature: 0.2
+                maxTokens: 1024
+                contextTokens: 6000
+                defaultTopK: 10
+                apiKeyPresent: true
+
+    post:
+      tags: [Settings]
+      summary: Update configuration and apply it immediately
+      operationId: updateSettings
+      description: |
+        Every field is optional; omitted fields keep their current value. The
+        change takes effect at once — the answering service is rebuilt in
+        place, so the next `/ask` uses the new configuration without a
+        restart.
+
+        Behaviours worth knowing before sending a value:
+
+        - **Changing `provider` resets that provider's defaults first**, so a
+          model name belonging to the previous provider does not linger.
+          Other fields in the same request still override those defaults.
+        - **Zero is treated as "not supplied"** for `model`, `baseUrl`,
+          `maxTokens` and `contextTokens` — these are applied with a falsy
+          check, so `maxTokens: 0` and `""` are silently ignored rather than
+          rejected. `temperature: 0` and `defaultTopK: 0` *are* applied, as
+          those two are checked against null.
+        - **`defaultTopK` is not range-checked here.** A value above the
+          retrieval maximum is stored, though `GET /search` still rejects a
+          `top_k` above 100 in its own query validation.
+        - The embedding model is deliberately not exposed: changing it would
+          invalidate every stored vector.
+        - The API key is never accepted or returned here. It is read from the
+          environment; `apiKeyPresent` reports only whether one is set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SettingsUpdate" }
+            example: { temperature: 0.1, maxTokens: 2048 }
+      responses:
+        "200":
+          description: The settings after applying the update.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Settings" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /settings/test-connection:
+    post:
+      tags: [Settings]
+      summary: Verify the configured model endpoint
+      operationId: testConnection
+      description: |
+        Performs a real round-trip to the configured endpoint and reports the
+        outcome. Takes no request body.
+
+        A failure is reported as `success: false` with **HTTP 200** — the
+        failure is the result, not an error in the call. The provider's own
+        message is passed through, truncated to 300 characters.
+      responses:
+        "200":
+          description: Test outcome, successful or not.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TestConnectionResult" }
+              examples:
+                ok:
+                  value: { success: true, latencyMs: 412, message: "Connected to llama-3.3-70b-versatile (412ms)." }
+                failed:
+                  value: { success: false, latencyMs: null, message: "Connection error." }
+
+  # ─────────────────────────── Organization ─────────────────────────
+  /organize:
+    post:
+      tags: [Organization]
+      summary: Analyse a folder and propose a semantic scheme
+      operationId: analyzeOrganization
+      description: |
+        Runs the organization agent's planning phase — scan, profile, propose,
+        plan moves — and pauses at its approval gate.
+
+        **This endpoint moves nothing.** It returns the proposed scheme and a
+        `planId`; applying it is a separate, explicit call.
+
+        The paused plan is held server-side, keyed by `planId`, in a bounded
+        set of **8**. A ninth analysis evicts the oldest. A plan is also lost
+        if the backend restarts. Either way the `planId` becomes unusable and
+        `/organize/apply` answers `404`.
+
+        `warnings` reports conditions the user should see before approving —
+        for example that files were classified from filename alone because
+        they are not indexed, or that the target folder is not writable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OrganizeRequest" }
+            example: { path: "C:/Users/me/Downloads" }
+      responses:
+        "200":
+          description: The proposed scheme and the handle needed to approve it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrganizeResponse" }
+              example:
+                planId: "3f8a1c9e2b7d4a06"
+                folders:
+                  - name: "Computer Vision"
+                    rationale: "Papers about image models and detection."
+                    files:
+                      - { path: "C:/Users/me/Downloads/yolo.pdf", name: "yolo.pdf" }
+                warnings: ["4 file(s) are not indexed and were grouped by name and type."]
+        "404":
+          description: The folder does not exist or is not a directory.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { detail: "Folder not found: C:/nope" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /organize/apply:
+    post:
+      tags: [Organization]
+      summary: Approve a proposed scheme and move the files
+      operationId: applyOrganization
+      description: |
+        Approves the plan identified by `planId` and performs its moves. This
+        **writes to the filesystem**.
+
+        Guarantees enforced by the agent, not by the caller: every destination
+        stays inside the analysed folder; no existing file is overwritten or
+        deleted (a collision is resolved by renaming); and every move is
+        journalled so it can be reversed.
+
+        A plan can be applied once. A second attempt returns `409`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlanRef" }
+            example: { planId: "3f8a1c9e2b7d4a06" }
+      responses:
+        "200":
+          description: What actually happened, per move.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplyResponse" }
+              example:
+                moved:
+                  - { src: "C:/Users/me/Downloads/yolo.pdf", dst: "C:/Users/me/Downloads/Computer Vision/yolo.pdf", reason: "Computer Vision", error: null }
+                skipped: []
+                failed: []
+                summary: "4 moved, 0 skipped, 0 failed."
+                canUndo: true
+        "404": { $ref: "#/components/responses/UnknownPlan" }
+        "409":
+          description: The plan has already been applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { detail: "That plan has already been applied." }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /organize/undo:
+    post:
+      tags: [Organization]
+      summary: Reverse an applied plan
+      operationId: undoOrganization
+      description: |
+        Restores the layout from the execution journal, including removing
+        directories the agent created that are now empty. Removing an empty
+        directory is the only deletion the system performs.
+
+        The journal is spent by a successful undo: a second call returns
+        `409`, because repeating the journal would move the files again in the
+        same direction rather than undoing anything. The response always has
+        `canUndo: false`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlanRef" }
+      responses:
+        "200":
+          description: What was restored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplyResponse" }
+        "404": { $ref: "#/components/responses/UnknownPlan" }
+        "409":
+          description: The plan was never applied, or has already been undone.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                notApplied: { value: { detail: "That plan has not been applied yet." } }
+                alreadyUndone: { value: { detail: "There is nothing to undo for that plan." } }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  # ───────────────────────────── Preview ────────────────────────────
+  /preview/page:
+    get:
+      tags: [Preview]
+      summary: Render one page as a PNG with the cited passage highlighted
+      operationId: previewPage
+      description: |
+        Returns an image, not JSON.
+
+        **Locating the passage.** The strongest identifier supplied wins, in
+        order: explicit `text`; then `vectorId` (whose own stored page
+        overrides `page`); then `jobId` combined with `page`. With none of
+        them, the requested page renders unhighlighted.
+
+        **Browser callers should pass `jobId`, not `vectorId`.** A vector id
+        is a 63-bit hash, well beyond JavaScript's exact-integer range, so it
+        arrives silently rounded, matches no chunk, and the page renders with
+        nothing marked. `jobId` is a string and survives the trip.
+
+        **`page` is a hint, not an absolute.** For office formats the indexed
+        pagination scale differs from the render scale — a 75-slide deck may
+        index as 248 pages. When the passage is not on the requested page, the
+        document is scanned and the page where it actually occurs is rendered
+        instead. Check `X-Page` for where it landed.
+
+        `X-Highlights: 0` means the passage could not be located on the
+        rendered page. This is a normal outcome — for instance when a chunk
+        came from a screenshot embedded in a slide rather than from text.
+      parameters:
+        - name: path
+          in: query
+          required: true
+          description: Absolute path of an indexed document.
+          schema: { type: string }
+        - name: page
+          in: query
+          required: false
+          description: 1-based page number. Treated as a hint; see above.
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: jobId
+          in: query
+          required: false
+          description: Job of the citation. Preferred identifier for browser clients.
+          schema: { type: string }
+        - name: vectorId
+          in: query
+          required: false
+          description: Exact chunk id. Only for clients that can carry a 63-bit integer exactly.
+          schema: { type: integer, format: int64 }
+        - name: text
+          in: query
+          required: false
+          description: The passage to highlight. Strongest identifier when available.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The rendered page.
+          headers:
+            X-Page:
+              description: The page actually rendered, which may differ from the one requested.
+              schema: { type: integer }
+            X-Page-Count:
+              description: Total pages in the rendered document.
+              schema: { type: integer }
+            X-Highlights:
+              description: Number of highlight regions drawn. Zero means the passage was not found.
+              schema: { type: integer }
+            Cache-Control:
+              description: Always `private, max-age=3600` — the URL carries every input, so the render is stable.
+              schema: { type: string }
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        "400":
+          description: The document has no renderable pages.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: |
+            Not an indexed document. One response covers both "never indexed"
+            and "no longer on disk", deliberately — probing this route reveals
+            nothing about the filesystem that the caller did not already know.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Rendering failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { detail: "Couldn't render that page: bad quads entry" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  # ══════════════════ TEST MODE ONLY BELOW THIS LINE ═════════════════
+  /benchmark/datasets:
+    get:
+      tags: [Benchmark (test mode)]
+      summary: List benchmark datasets and their indexed state
+      operationId: listBenchmarkDatasets
+      description: |
+        Also reports the product database name, so a caller can display which
+        database is the product's and which belongs to the benchmark — each
+        dataset is indexed into its own isolated database.
+      responses:
+        "200":
+          description: Datasets, their isolated databases, and the product database.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  datasets:
+                    type: array
+                    items: { $ref: "#/components/schemas/BenchmarkDataset" }
+                  productDatabase: { type: string }
+                  known: { type: array, items: { type: string } }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /benchmark/run:
+    post:
+      tags: [Benchmark (test mode)]
+      summary: Start an index, score or batch run
+      operationId: runBenchmark
+      description: |
+        Starts a background job and returns its id. One job at a time across
+        both `/benchmark/*` and `/eval/*` — they share a single job manager,
+        so a running corpus-evaluation job also blocks a benchmark run.
+
+        `index` builds a dataset's index; `score` evaluates an already-built
+        one; `batch` scores several. Separating them means a large index is
+        built once and scored repeatedly.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BenchmarkRunRequest" }
+            example: { operation: "score", dataset: "scifact", queries: 50, topK: 10 }
+      responses:
+        "202":
+          description: Job accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobHandle" }
+        "409":
+          description: A job is already running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: |
+            Validation failed — including the case where `index` or `score`
+            was requested without a `dataset`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /benchmark/cancel/{job_id}:
+    post:
+      tags: [Benchmark (test mode)]
+      summary: Request cancellation of a running job
+      operationId: cancelBenchmark
+      description: |
+        Co-operative: a flag is set and the runner stops at its next check,
+        keeping everything already committed. Runners must opt in, so not
+        every operation stops promptly.
+
+        Always returns `200`. `cancelled: false` means the job was not
+        running — it is not an error.
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Whether a cancellation request was delivered.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { cancelled: { type: boolean } }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /benchmark/status/{job_id}:
+    get:
+      tags: [Benchmark (test mode)]
+      summary: Poll job progress
+      operationId: getBenchmarkStatus
+      description: |
+        Only the running job and the most recently finished one are
+        retrievable; older jobs return `404`.
+
+        `indeterminate: true` marks a phase with no countable unit — a corpus
+        download, or building the BM25 index. Render an indeterminate
+        indicator rather than 0%.
+
+        `etaSeconds` is derived from the rate within the *current phase*, not
+        from total elapsed time, because most of a run's wall-clock time
+        precedes the first countable unit.
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Job status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobStatus" }
+        "404":
+          description: Unknown job id, or test mode is disabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /benchmark/result/{job_id}:
+    get:
+      tags: [Benchmark (test mode)]
+      summary: Fetch a completed job's result
+      operationId: getBenchmarkResult
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: |
+            Result plus run provenance — embedding model, chunk configuration,
+            fusion weights, top_k, git commit and timestamp.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobId: { type: string }
+                  operation: { type: string }
+                  provenance: { $ref: "#/components/schemas/RunProvenance" }
+                  result:
+                    type: object
+                    description: A manifest for `index`; a scored results object for `score`/`batch`.
+                    additionalProperties: true
+        "400":
+          description: The job failed; the body carries its error.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown job id, or test mode is disabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The job is still running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /benchmark/export:
+    get:
+      tags: [Benchmark (test mode)]
+      summary: Download a completed result
+      operationId: exportBenchmark
+      description: |
+        Returns a file attachment. An `index` job has a manifest rather than
+        scores, so it exports as JSON regardless of the requested `format`.
+      parameters:
+        - name: jobId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [json, csv], default: json }
+      responses:
+        "200":
+          description: The exported result as an attachment.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            application/json: { schema: { type: string } }
+            text/csv: { schema: { type: string } }
+        "404":
+          description: No completed result for that job id, or test mode is disabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /eval/projects:
+    get:
+      tags: [Corpus evaluation (test mode)]
+      summary: List evaluation projects
+      operationId: listEvalProjects
+      responses:
+        "200":
+          description: Projects.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projects: { type: array, items: { type: object, additionalProperties: true } }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+    post:
+      tags: [Corpus evaluation (test mode)]
+      summary: Create an evaluation project
+      operationId: createEvalProject
+      description: |
+        `paths` may name individual files as well as folders. The project is
+        indexed into its own database, leaving the product index untouched.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                paths: { type: array, items: { type: string }, minItems: 1 }
+              required: [name, paths]
+      responses:
+        "201":
+          description: The created project.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "422":
+          description: No paths were supplied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}:
+    parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Corpus evaluation (test mode)]
+      summary: Fetch one project
+      operationId: getEvalProject
+      responses:
+        "200":
+          description: The project.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404":
+          description: Unknown project, or test mode is disabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      tags: [Corpus evaluation (test mode)]
+      summary: Delete a project
+      operationId: deleteEvalProject
+      responses:
+        "200":
+          description: "Deleted. Returns `{\"ok\": true}` whether or not the project existed."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ok" }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}/build:
+    post:
+      tags: [Corpus evaluation (test mode)]
+      summary: Index the project's corpus
+      operationId: buildEvalCorpus
+      parameters: [{ name: project_id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "202":
+          description: Job accepted. Poll `/benchmark/status/{jobId}`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobHandle" }
+        "409":
+          description: A job is already running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}/generate:
+    post:
+      tags: [Corpus evaluation (test mode)]
+      summary: Generate queries from the corpus
+      operationId: generateEvalQueries
+      description: |
+        Each generated query is written from a specific source chunk, and that
+        chunk is recorded on the query and pre-seeded as a `generated`
+        judgment — so a baseline score exists before any manual labelling.
+      parameters: [{ name: project_id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { count: { type: integer, default: 20 } }
+      responses:
+        "202":
+          description: Job accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobHandle" }
+        "409":
+          description: A job is already running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}/run:
+    post:
+      tags: [Corpus evaluation (test mode)]
+      summary: Run retrieval for every strategy
+      operationId: runEvalRetrieval
+      description: Dense, sparse and hybrid are all run, and later scored from one shared set of judgments.
+      parameters: [{ name: project_id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { topK: { type: integer, default: 10 } }
+      responses:
+        "202":
+          description: Job accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobHandle" }
+        "409":
+          description: A job is already running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}/queries:
+    parameters: [{ name: project_id, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [Corpus evaluation (test mode)]
+      summary: List the project's queries
+      operationId: listEvalQueries
+      responses:
+        "200":
+          description: Queries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queries: { type: array, items: { type: object, additionalProperties: true } }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+    post:
+      tags: [Corpus evaluation (test mode)]
+      summary: Add a query by hand
+      operationId: addEvalQuery
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QueryText" }
+      responses:
+        "200":
+          description: The created query.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "422":
+          description: Query text was empty.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}/queries/{query_id}:
+    parameters:
+      - { name: project_id, in: path, required: true, schema: { type: string } }
+      - { name: query_id, in: path, required: true, schema: { type: string } }
+    put:
+      tags: [Corpus evaluation (test mode)]
+      summary: Edit a query's text
+      operationId: updateEvalQuery
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QueryText" }
+      responses:
+        "200":
+          description: The updated query.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404":
+          description: Unknown query, or test mode is disabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      tags: [Corpus evaluation (test mode)]
+      summary: Delete a query
+      operationId: deleteEvalQuery
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ok" }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}/judging:
+    get:
+      tags: [Corpus evaluation (test mode)]
+      summary: The judging queue
+      operationId: getJudgingQueue
+      description: |
+        The deduplicated union of every strategy's results — a chunk surfaced
+        by all three is judged once. Each entry carries its current label and
+        that label's source (`human`, `generated` or `auto`), so unverified
+        suggestions can be marked distinctly.
+
+        `vectorId` is serialised as a **string** here and must be sent back as
+        one; see `POST .../judge`.
+      parameters:
+        - { name: project_id, in: path, required: true, schema: { type: string } }
+        - name: strategy
+          in: query
+          required: false
+          description: Restrict the queue to one strategy's results.
+          schema: { $ref: "#/components/schemas/SearchStrategy" }
+      responses:
+        "200":
+          description: Queries with their results awaiting judgment.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queries: { type: array, items: { type: object, additionalProperties: true } }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}/auto-judge:
+    post:
+      tags: [Corpus evaluation (test mode)]
+      summary: Label unjudged results with an LLM
+      operationId: autoJudge
+      description: |
+        Produces **suggestions only**. A human label is never overwritten,
+        even with `overwriteExisting: true` — that flag re-runs over previous
+        automatic and pre-seeded suggestions, nothing more.
+
+        Cancellable via `/benchmark/cancel/{jobId}`; committed labels survive.
+      parameters: [{ name: project_id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { overwriteExisting: { type: boolean, default: false } }
+      responses:
+        "202":
+          description: Job accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobHandle" }
+        "409":
+          description: A job is already running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}/judge:
+    post:
+      tags: [Corpus evaluation (test mode)]
+      summary: Record a human judgment
+      operationId: recordJudgment
+      description: |
+        Writing a label here marks it `human`, after which it is
+        indistinguishable from any other hand-made judgment and will not be
+        overwritten by Auto Judge.
+
+        `vectorId` **must be a string.** Sent as a JSON number it is rounded
+        by the browser before it ever reaches the server, and the judgment is
+        stored against a chunk that does not exist — which presents as the
+        label silently never appearing.
+      parameters: [{ name: project_id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/JudgeRequest" }
+            example: { queryId: "q-014", vectorId: "6633491387699310345", label: "relevant" }
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ok" }
+        "422":
+          description: '`vectorId` was not an integer string.'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}/metrics:
+    get:
+      tags: [Corpus evaluation (test mode)]
+      summary: Scored metrics for the project
+      operationId: getEvalMetrics
+      description: |
+        nDCG@k, Precision@k, Hit-Rate@k and MRR per strategy, plus judging
+        coverage — how much of the score rests on confirmed human labels
+        rather than unverified suggestions. nDCG uses linear gain, the
+        trec_eval convention, so figures are comparable with published
+        baselines.
+      parameters: [{ name: project_id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200":
+          description: Metrics.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+  /eval/projects/{project_id}/export:
+    get:
+      tags: [Corpus evaluation (test mode)]
+      summary: Export the project's results
+      operationId: exportEvalProject
+      parameters:
+        - { name: project_id, in: path, required: true, schema: { type: string } }
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [json, csv], default: json }
+      responses:
+        "200":
+          description: The export as an attachment.
+          headers:
+            Content-Disposition: { schema: { type: string } }
+          content:
+            application/json: { schema: { type: string } }
+            text/csv: { schema: { type: string } }
+        "404": { $ref: "#/components/responses/TestModeDisabled" }
+
+components:
+
+  responses:
+    ValidationError:
+      description: |
+        Request validation failed. FastAPI's detailed shape, listing each
+        offending field.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/HTTPValidationError" }
+    UnknownPlan:
+      description: |
+        The plan id is unknown — it was evicted from the bounded set of 8, or
+        the backend restarted since the analysis. The plan cannot be
+        reconstructed; analyse again.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            detail: "That analysis is no longer available. Run the organization analysis again."
+    TestModeDisabled:
+      description: |
+        The route is not registered, because the backend was not started with
+        `OMNIFILE_ENABLE_BENCHMARK=1`.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { detail: "Not Found" }
+
+  schemas:
+
+    Error:
+      type: object
+      description: The error shape used by every endpoint.
+      properties:
+        detail:
+          type: string
+          description: Human-readable explanation, intended to be shown to the user.
+      required: [detail]
+
+    HTTPValidationError:
+      type: object
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            properties:
+              loc:
+                type: array
+                items: { anyOf: [{ type: string }, { type: integer }] }
+              msg: { type: string }
+              type: { type: string }
+      example:
+        detail:
+          - loc: ["query", "q"]
+            msg: "String should have at least 1 character"
+            type: "string_too_short"
+
+    Ok:
+      type: object
+      properties: { ok: { type: boolean, const: true } }
+      required: [ok]
+
+    SearchStrategy:
+      type: string
+      enum: [dense, sparse, hybrid]
+      default: hybrid
+      description: |
+        `dense` reads the vector store live. `sparse` is BM25 over an
+        in-memory copy of the corpus. `hybrid` runs both concurrently and
+        fuses them by reciprocal rank.
+
+    SearchResult:
+      type: object
+      description: |
+        One retrieved passage with everything needed to display and cite it.
+
+        Note that `sourceKind` and `imageIndex` are carried internally but are
+        **not** part of this response, so a client cannot currently tell from
+        `/search` whether a hit came from document text or from text a vision
+        model read out of an image.
+      properties:
+        vectorId:
+          type: integer
+          format: int64
+          description: |
+            The chunk's id — a 63-bit hash. Emitted here as a JSON **number**;
+            a JavaScript client will round it and must not send it back as an
+            identifier. Use `jobId` for that.
+        jobId:
+          type: string
+          description: The indexing job, i.e. the source file. Safe to round-trip.
+        chunkIndex: { type: integer }
+        text: { type: string, description: The passage itself. }
+        score: { type: number, format: float, description: "Fused score for hybrid; the retriever's own score otherwise." }
+        rank: { type: integer, description: 1-based position in the returned list. }
+        sources:
+          type: array
+          items: { type: string, enum: [dense, sparse] }
+          description: Which retrievers contributed this result.
+        pageNumber: { type: [integer, "null"] }
+        sectionTitle: { type: [string, "null"], description: Nearest preceding heading. }
+        path: { type: string, description: Absolute path of the source file. }
+        modifiedAt: { type: [string, "null"], format: date-time }
+        indexedAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the metadata record was written during indexing.
+      required: [vectorId, jobId, chunkIndex, text, score, rank, sources, path]
+
+    AskRequest:
+      type: object
+      properties:
+        question: { type: string }
+        topK: { type: integer, default: 5, description: How many passages to retrieve as context. }
+      required: [question]
+
+    Citation:
+      type: object
+      description: One citation in a completed answer.
+      properties:
+        marker: { type: integer, description: The bracketed number used in the answer text. }
+        vectorId: { type: integer, format: int64 }
+        jobId: { type: string }
+        path: { type: string }
+        pageNumber: { type: [integer, "null"] }
+        sectionTitle: { type: [string, "null"] }
+
+    AskDoneEvent:
+      type: object
+      description: Payload of the terminal `done` SSE frame.
+      properties:
+        text: { type: string, description: The complete answer. }
+        citations: { type: array, items: { $ref: "#/components/schemas/Citation" } }
+        finishReason: { type: [string, "null"], description: "e.g. `stop`, `length`." }
+        promptTokens: { type: [integer, "null"] }
+        completionTokens: { type: [integer, "null"] }
+
+    IndexRequest:
+      type: object
+      properties:
+        path: { type: string, description: Absolute path of the folder to index. }
+      required: [path]
+
+    FailedFile:
+      type: object
+      properties:
+        path: { type: string }
+        errorCode:
+          type: [string, "null"]
+          description: |
+            Classifies the failure and selects its retry policy. Observed
+            values include `ERR_EXTRACT_EMPTY`, `ERR_EXTRACT_UNSUPPORTED`,
+            `ERR_EXTRACT_CORRUPT`, `ERR_EXTRACT_LOCKED_FILE`,
+            `ERR_EXTRACT_FAILED`, `ERR_IMAGE_ANALYSIS_UNSUPPORTED`,
+            `ERR_IMAGE_ANALYSIS_FAILED`, `ERR_EMBED_OOM`, `ERR_EMBED_FAILED`,
+            `ERR_STORE_DISK_FULL`, `ERR_STORE_VECTOR_DB_LOCK`,
+            `ERR_STORE_FAILED`, `ERR_DISCOVERY_FAILED`.
+        errorMessage: { type: [string, "null"] }
+      required: [path]
+
+    IndexStatus:
+      type: object
+      properties:
+        counts:
+          type: object
+          additionalProperties: { type: integer }
+          description: |
+            Job counts keyed by pipeline status: `queued_extract`,
+            `extracting`, `queued_analyze_image`, `analyzing_image`,
+            `analyzing_images`, `queued_embed`, `embedding`, `queued_store`,
+            `storing`, `done`, `failed`.
+        enqueued: { type: integer, description: Total jobs enqueued for this run. }
+        discoveryDone: { type: boolean, description: Whether the folder walk has finished. }
+        active: { type: boolean, description: Whether a run is currently in progress. }
+        failedFiles:
+          type: array
+          items: { $ref: "#/components/schemas/FailedFile" }
+          description: Every failed job in the queue, not only this run's.
+      required: [counts, enqueued, discoveryDone, active, failedFiles]
+
+    RemoveResult:
+      type: object
+      properties:
+        deletedCount: { type: integer, description: Files removed from the permanent index. }
+        cancelled:
+          type: boolean
+          description: |
+            Whether an active indexing run had to be cancelled. The caller
+            cannot predict this, since indexing state is global rather than
+            per-folder.
+      required: [deletedCount, cancelled]
+
+    Settings:
+      type: object
+      properties:
+        provider: { type: string, enum: [groq, ollama] }
+        model: { type: string }
+        baseUrl: { type: string }
+        temperature: { type: number, format: float }
+        maxTokens: { type: integer }
+        contextTokens: { type: integer, description: Token budget for retrieved context. }
+        defaultTopK: { type: integer, description: Applied by `/search` when `top_k` is omitted. }
+        apiKeyPresent:
+          type: boolean
+          description: Whether a credential is configured. The credential itself is never returned.
+      required: [provider, model, baseUrl, temperature, maxTokens, contextTokens, defaultTopK, apiKeyPresent]
+
+    SettingsUpdate:
+      type: object
+      description: Every field optional; omitted fields are left unchanged.
+      properties:
+        provider: { type: [string, "null"], enum: [groq, ollama, null] }
+        model: { type: [string, "null"] }
+        baseUrl: { type: [string, "null"] }
+        temperature: { type: [number, "null"], format: float }
+        maxTokens: { type: [integer, "null"] }
+        contextTokens: { type: [integer, "null"] }
+        defaultTopK: { type: [integer, "null"] }
+
+    TestConnectionResult:
+      type: object
+      properties:
+        success: { type: boolean }
+        latencyMs: { type: [integer, "null"], description: Present only on success. }
+        message: { type: string, description: Provider message on failure, truncated to 300 characters. }
+      required: [success, message]
+
+    OrganizeRequest:
+      type: object
+      properties:
+        path: { type: string, description: Folder to analyse. }
+      required: [path]
+
+    OrganizeFile:
+      type: object
+      properties:
+        path: { type: string }
+        name: { type: string }
+      required: [path, name]
+
+    OrganizeFolder:
+      type: object
+      properties:
+        name: { type: string, description: Proposed folder name. }
+        rationale: { type: string, description: Why these files belong together. }
+        files: { type: array, items: { $ref: "#/components/schemas/OrganizeFile" } }
+      required: [name, rationale, files]
+
+    OrganizeResponse:
+      type: object
+      properties:
+        folders: { type: array, items: { $ref: "#/components/schemas/OrganizeFolder" } }
+        warnings:
+          type: array
+          items: { type: string }
+          description: Conditions to surface before approval, such as unindexed files or a read-only target.
+        planId:
+          type: string
+          description: Handle for `/organize/apply`. Valid until evicted or the backend restarts.
+      required: [folders, warnings, planId]
+
+    PlanRef:
+      type: object
+      properties:
+        planId: { type: string }
+      required: [planId]
+
+    Move:
+      type: object
+      properties:
+        src: { type: string }
+        dst: { type: string }
+        reason: { type: string, description: The proposed folder this move realizes. }
+        error: { type: [string, "null"], description: Present on a failed move. }
+      required: [src, dst, reason]
+
+    ApplyResponse:
+      type: object
+      properties:
+        moved: { type: array, items: { $ref: "#/components/schemas/Move" } }
+        skipped: { type: array, items: { $ref: "#/components/schemas/Move" } }
+        failed: { type: array, items: { $ref: "#/components/schemas/Move" } }
+        summary: { type: string }
+        canUndo:
+          type: boolean
+          description: |
+            Whether `/organize/undo` can still reverse this run. Always
+            `false` in an undo response — the journal is spent.
+      required: [moved, skipped, failed, summary, canUndo]
+
+    JobHandle:
+      type: object
+      description: Returned by every `202` background operation.
+      properties:
+        jobId: { type: string }
+        status: { type: string, description: "`running` at creation." }
+        operation: { type: string, description: "`index`, `score`, `batch`, `build`, `generate`, `retrieve` or `auto-judge`." }
+      required: [jobId, status, operation]
+
+    JobStatus:
+      type: object
+      properties:
+        jobId: { type: string }
+        operation: { type: string }
+        status: { type: string, enum: [running, done, error] }
+        phase: { type: string, description: "e.g. `downloading`, `preparing`, `indexing`, `building retriever`, `scoring`." }
+        current: { type: integer }
+        total: { type: integer, description: Zero while the phase has no countable unit. }
+        indeterminate: { type: boolean, description: True when running with no countable total; show an indeterminate indicator. }
+        docsPerSec: { type: number, format: float }
+        elapsedSeconds: { type: number, format: float }
+        phaseElapsedSeconds: { type: number, format: float }
+        etaSeconds: { type: [number, "null"], format: float, description: Estimated from the current phase's own rate. }
+        datasetsTotal: { type: integer, description: Batch runs only. }
+        datasetsDone: { type: integer, description: Batch runs only. }
+        currentDataset: { type: [string, "null"] }
+        cancelled: { type: boolean }
+        error: { type: [string, "null"] }
+        log: { type: array, items: { type: string }, description: Last 100 lines. }
+      required: [jobId, operation, status, phase, current, total, indeterminate]
+
+    BenchmarkRunRequest:
+      type: object
+      properties:
+        operation: { type: string, enum: [index, score, batch] }
+        dataset: { type: [string, "null"], description: Required for `index` and `score`. }
+        datasets: { type: [array, "null"], items: { type: string }, description: "`batch` only; null means all known datasets." }
+        docs:
+          type: integer
+          default: 0
+          description: |
+            Corpus subset size for `index`. Non-zero removes distractors,
+            inflates every score and breaks comparability with published
+            baselines — use only for a fast shake-out.
+        queries:
+          type: integer
+          default: 50
+          description: Query sample size for `score`. Zero scores every query — the definitive figure.
+        topK: { type: integer, default: 10 }
+        force: { type: boolean, default: false, description: Permit overwriting an existing index. }
+        useReranker: { type: boolean, default: false }
+        rerankerModel: { type: string, default: "cross-encoder/ms-marco-MiniLM-L-6-v2" }
+        extractWorkers: { type: integer, default: 2 }
+        embedWorkers: { type: integer, default: 8 }
+        storeWorkers: { type: integer, default: 1 }
+      required: [operation]
+
+    BenchmarkDataset:
+      type: object
+      properties:
+        name: { type: string }
+        dbName: { type: string, description: The dataset's own isolated database. }
+        dataDir: { type: string }
+      additionalProperties: true
+
+    RunProvenance:
+      type: object
+      description: Captured at run time so a result can be reproduced and compared.
+      properties:
+        embeddingModel: { type: string }
+        topK: { type: integer }
+        useReranker: { type: boolean }
+        rerankerModel: { type: [string, "null"] }
+        chunkConfig:
+          type: object
+          properties:
+            chunkSize: { type: integer }
+            chunkOverlap: { type: integer }
+        retrievalConfig:
+          type: object
+          properties:
+            denseWeight: { type: number, format: float }
+            sparseWeight: { type: number, format: float }
+            rrfK: { type: integer }
+            candidateMultiplier: { type: integer }
+        gitCommit: { type: [string, "null"], description: Best-effort; null where git is unavailable. }
+        timestamp: { type: string, format: date-time }
+
+    QueryText:
+      type: object
+      properties:
+        text: { type: string, minLength: 1 }
+      required: [text]
+
+    JudgeRequest:
+      type: object
+      properties:
+        queryId: { type: string }
+        vectorId:
+          type: string
+          description: The chunk id **as a string**. A JSON number is rounded by browsers and will label a non-existent chunk.
+        label: { type: string, enum: [relevant, not_relevant, highly_relevant] }
+      required: [queryId, vectorId, label]

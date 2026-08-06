@@ -1,9 +1,16 @@
 import { useState } from "react";
-import { ChevronDownIcon, Loader2Icon, RefreshCwIcon, XIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ImageOffIcon,
+  Loader2Icon,
+  RefreshCwIcon,
+  XIcon,
+} from "lucide-react";
 
 import { IconButton } from "@/components/shared/icon-button";
 import { StatusBadge } from "@/components/shared/status-badge";
 import type { LibrarySource } from "@/lib/api";
+import { formatDuration } from "@/lib/format";
 import { cn, formatRelativeTime } from "@/lib/utils";
 
 interface LibrarySourceRowProps {
@@ -17,6 +24,26 @@ interface LibrarySourceRowProps {
 
 function fileNameOf(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+/**
+ * Turn a raw vision-model error into something a user can act on.
+ *
+ * The provider returns a JSON blob naming an internal organization id and a
+ * billing upgrade link -- accurate, but it answers "what does the API think"
+ * rather than "what do I do". Rate limits dominate in practice and have a real
+ * answer (re-sync later), so they are worth naming; anything unrecognised
+ * falls through unchanged rather than being flattened into a vague apology.
+ */
+function humanizeImageError(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  if (raw.includes("rate_limit_exceeded") || raw.includes("429")) {
+    return "Vision model rate limit reached — re-sync later to index these images.";
+  }
+  if (raw.includes("413") || raw.includes("too large")) {
+    return "Image too large for the vision model.";
+  }
+  return raw;
 }
 
 /**
@@ -41,7 +68,12 @@ export function LibrarySourceRow({
 }: LibrarySourceRowProps) {
   const synced = formatRelativeTime(source.lastIndexedAt);
   const [failuresOpen, setFailuresOpen] = useState(false);
+  const [partialsOpen, setPartialsOpen] = useState(false);
   const hasFailures = !!source.failedCount && source.failedCount > 0;
+  const partials = source.partialFiles ?? [];
+  const detail = source.progressDetail;
+  const pct =
+    source.progress != null ? Math.min(100, Math.max(0, Math.round(source.progress * 100))) : null;
 
   return (
     <div className="border-b border-border/60 py-3 last:border-b-0">
@@ -70,6 +102,48 @@ export function LibrarySourceRow({
           </p>
           {source.health === "failed" && source.errorMessage && (
             <p className="mt-1 text-xs text-destructive">{source.errorMessage}</p>
+          )}
+
+          {/* Live detail while indexing. A determinate bar appears only once
+              discovery has produced a total worth dividing by; before that the
+              stage line alone carries the "something is happening" signal,
+              rather than a bar pinned at 0% that reads as stuck. */}
+          {source.health === "indexing" && detail && (
+            <div className="mt-2 flex flex-col gap-1">
+              {pct != null && (
+                <div
+                  className="h-1 w-full overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-valuenow={pct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={`Indexing ${source.displayName}`}
+                >
+                  <div
+                    className="h-full bg-accent transition-[width] duration-500"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+                {detail.currentStage && (
+                  <span className="font-medium text-foreground">{detail.currentStage}</span>
+                )}
+                {detail.total > 0 && (
+                  <span>
+                    {detail.completed} of {detail.total} files
+                  </span>
+                )}
+                {detail.etaSeconds != null && (
+                  <span>· {formatDuration(detail.etaSeconds)} left</span>
+                )}
+              </div>
+              {detail.currentFile && (
+                <p className="truncate font-mono text-[11px] text-muted-foreground" title={detail.currentFile}>
+                  {fileNameOf(detail.currentFile)}
+                </p>
+              )}
+            </div>
           )}
         </div>
 
@@ -126,6 +200,51 @@ export function LibrarySourceRow({
                 <li key={f.path} className="text-xs">
                   <span className="font-medium text-foreground">{fileNameOf(f.path)}</span>
                   <span className="text-muted-foreground"> — {f.reason}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* Partial success is a WARNING, not an error: these documents indexed
+          and are searchable -- only some of their images' content is missing.
+          Toned apart from the destructive failure list above so the two read
+          as different severities rather than one longer error. */}
+      {partials.length > 0 && (
+        <div className="mt-2">
+          <button
+            type="button"
+            onClick={() => setPartialsOpen((v) => !v)}
+            aria-expanded={partialsOpen}
+            className="flex items-center gap-1 font-mono text-[11px] text-warning"
+          >
+            <ChevronDownIcon
+              className={cn("size-3 transition-transform", partialsOpen && "rotate-180")}
+              aria-hidden="true"
+            />
+            <ImageOffIcon className="size-3" aria-hidden="true" />
+            {partials.length} document{partials.length !== 1 ? "s" : ""} missing image content
+          </button>
+          {partialsOpen && (
+            <ul className="mt-1.5 space-y-1 border-l border-warning/30 pl-3">
+              {partials.map((f) => (
+                <li key={f.path} className="text-xs">
+                  <span className="font-medium text-foreground">{fileNameOf(f.path)}</span>
+                  <span className="text-muted-foreground">
+                    {" "}
+                    — {f.totalImages - f.failedImages} of {f.totalImages} images indexed
+                  </span>
+                  {f.reason && (
+                    // title keeps the raw provider message reachable for
+                    // anyone debugging, without putting it on screen.
+                    <p
+                      className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground"
+                      title={f.reason}
+                    >
+                      {humanizeImageError(f.reason)}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>

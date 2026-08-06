@@ -93,7 +93,16 @@ would be the "fake parity" this project explicitly avoids (see
   (search results, Ask streams, backend health, cloud account, Drive
   connection, settings). Query keys used today: `["backend-health"]`,
   `["cloud-account"]`, `["drive-connection"]`, `["cloud-index-status"]`,
-  `["settings"]`.
+  `["settings"]`, `["index-file-count"]`.
+- **`useLibraryStore` is not evidence that anything is indexed.** It records
+  folders added through *this client's* Add-folder button and nothing else, so
+  it is empty for an index built by the CLI worker or restored from a dump.
+  "Is there anything to search?" belongs to
+  `features/library/hooks/use-indexed-file-count.ts`, which reads
+  `indexedFiles` (the permanent metadata count) from `GET /index/status`;
+  `useHasIndexedContent` ORs the two so a folder mid-first-run still doesn't
+  flash the empty state. Gating an empty state on the store alone is the bug
+  that told users with a populated index that it was empty.
 - **Zustand**: client-only state that must survive navigation or a reload —
   `useUIStore` (nav collapse), `useLibraryStore` (desktop's local Source
   list — a frontend-only concept, no backend equivalent), `useBackendModeStore`

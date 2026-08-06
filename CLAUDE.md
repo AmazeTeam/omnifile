@@ -56,6 +56,24 @@ validate → call a service → shape a response, it is in the wrong place.
   to do nothing for exactly this reason.
 - **`load_local_env()` uses `override=True`.** `.env` beats exported environment
   variables. Deliberate, but it inverts the usual expectation.
+- **"Is anything indexed?" has exactly one correct source: `indexedFiles` on
+  `GET /index/status`,** which counts the permanent `metadata` table. Not
+  `counts` — that reads the transient jobs buffer, which housekeeping prunes,
+  so a fully-indexed corpus reports `counts={}`. And not the frontend's
+  `sources` list, which only records folders added through *this client's*
+  Add-folder button; an index built by the CLI worker or restored from a dump
+  leaves it empty. Search/Ask/Library each got this wrong and told users with
+  a populated index that it was empty.
+- **A document can be `done` and still be missing content.** The fan-in
+  barrier releases a parent once every image reaches a terminal state,
+  including permanently failed — so a document whose diagrams all failed VLM
+  analysis is indistinguishable from a complete one unless you check
+  `partialFiles`. Rate limits make this common, not theoretical: one sample
+  run finished with a document at 3 of 30 images indexed.
+- **`discoveryDone` is an in-process engine flag, not database state.** A
+  backend that did not itself start the run reports `false` forever, so the
+  UI's completion branch never fires and a source shows "indexing" until
+  reloaded. Known, unfixed.
 - **Vite reads env only from `omnifile/apps/ui/`,** never the repo root. The two
   benchmark flags therefore live in two different files (see below).
 - **`pnpm dev` has no native folder picker.** Anything touching

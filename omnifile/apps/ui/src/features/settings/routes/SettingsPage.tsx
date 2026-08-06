@@ -58,11 +58,42 @@ const FIELD_LABELS: Record<FieldKey, string> = {
   defaultTopK: "Default results",
 };
 
+/** Bounds for the numeric fields, in one place so the input's own `min`/`max`,
+ * the validation message and the helper text can never disagree.
+ *
+ * These are real constraints, not decoration: a context budget above the
+ * model's window makes every subsequent Ask fail, and the field existed with
+ * no visible bound at all -- nothing stopped a user typing 999999999 and
+ * tabbing away. */
+const NUMERIC_BOUNDS = {
+  temperature: { min: 0, max: 2, label: "0–2" },
+  maxTokens: { min: 1, max: 32000, label: "1–32,000" },
+  contextTokens: { min: 256, max: 128000, label: "256–128,000" },
+  defaultTopK: { min: 1, max: 100, label: "1–100" },
+} as const;
+
+type NumericFieldKey = keyof typeof NUMERIC_BOUNDS;
+
+/** Returns an error message when `raw` is not an acceptable value, else null. */
+function validateNumeric(field: NumericFieldKey, raw: string): string | null {
+  const { min, max, label } = NUMERIC_BOUNDS[field];
+  if (raw.trim() === "") return `Enter a number (${label}).`;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return `Enter a number (${label}).`;
+  if (value < min || value > max) return `Must be between ${label}.`;
+  if (field !== "temperature" && !Number.isInteger(value)) return "Must be a whole number.";
+  return null;
+}
+
 /** Tiny inline per-field save indicator -- deliberately not a badge and not
  * plain color, so it reads as a distinct signal from both the API-key
  * StatusBadge (persistent state) and the Test Connection result (action
  * outcome). Icon-only + aria-hidden; the actual announcement goes through
- * the shared live region below so screen readers hear it once, not twice. */
+ * the shared live region below so screen readers hear it once, not twice.
+ *
+ * "Saved" is spelled out rather than left as a bare checkmark: saving happens
+ * on blur, which is the same instant the user's attention moves elsewhere, so
+ * a 3.5px glyph in the field they just left was easy to miss entirely. */
 function FieldStatusIcon({ status }: { status?: FieldSaveStatus }) {
   if (status === "saving") {
     return (
@@ -73,7 +104,15 @@ function FieldStatusIcon({ status }: { status?: FieldSaveStatus }) {
     );
   }
   if (status === "success") {
-    return <CheckIcon className="size-3.5 shrink-0 text-success" aria-hidden="true" />;
+    return (
+      <span
+        className="flex shrink-0 items-center gap-1 text-[11px] font-medium text-success"
+        aria-hidden="true"
+      >
+        <CheckIcon className="size-3.5 shrink-0" />
+        Saved
+      </span>
+    );
   }
   if (status === "error") {
     return <CircleAlertIcon className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />;
@@ -86,12 +125,16 @@ function Field({
   htmlFor,
   helper,
   status,
+  error,
   children,
 }: {
   label: string;
   htmlFor?: string;
   helper?: string;
   status?: FieldSaveStatus;
+  /** Client-side validation message. Shown instead of the helper, and the
+   * value is never sent while this is set. */
+  error?: string;
   children: ReactNode;
 }) {
   return (
@@ -102,9 +145,13 @@ function Field({
       <div className="flex flex-col gap-1">
         <div className="flex items-center gap-1.5">
           {children}
-          <FieldStatusIcon status={status} />
+          {!error && <FieldStatusIcon status={status} />}
         </div>
-        {helper && <p className="text-[11px] leading-snug text-muted-foreground">{helper}</p>}
+        {error ? (
+          <p className="text-[11px] leading-snug font-medium text-destructive">{error}</p>
+        ) : (
+          helper && <p className="text-[11px] leading-snug text-muted-foreground">{helper}</p>
+        )}
       </div>
     </div>
   );
@@ -163,6 +210,7 @@ export function SettingsPage() {
   }
 
   const [fieldStatus, setFieldStatus] = useState<Partial<Record<FieldKey, FieldSaveStatus>>>({});
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<NumericFieldKey, string>>>({});
   const [liveMessage, setLiveMessage] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
@@ -173,6 +221,20 @@ export function SettingsPage() {
   // in-flight request -- the AI section's provider-dependent controls stay
   // disabled until this settles.
   const switchingProvider = fieldStatus.provider === "saving";
+
+  /** Blur handler for the numeric fields: validate first, and only save when
+   * the value is actually acceptable. Previously any typed value went straight
+   * to the backend on blur, so an out-of-range one was only rejected after a
+   * round trip -- or silently accepted. */
+  function saveNumeric(field: NumericFieldKey, raw: string, toPartial: (n: number) => Partial<Settings>) {
+    const error = validateNumeric(field, raw);
+    setFieldErrors((s) => ({ ...s, [field]: error ?? undefined }));
+    if (error) {
+      setLiveMessage(`${FIELD_LABELS[field]}: ${error}`);
+      return;
+    }
+    void save(field, toPartial(Number(raw)));
+  }
 
   async function save(field: FieldKey, partial: Partial<Settings>) {
     if (!draft) return;
@@ -372,17 +434,18 @@ export function SettingsPage() {
                   label="Temperature"
                   htmlFor="temperature-input"
                   status={fieldStatus.temperature}
+                  error={fieldErrors.temperature}
                   helper="Lower is more focused and consistent; higher is more varied. Range 0–2."
                 >
                   <Input
                     id="temperature-input"
                     type="number"
-                    min={0}
-                    max={2}
+                    min={NUMERIC_BOUNDS.temperature.min}
+                    max={NUMERIC_BOUNDS.temperature.max}
                     step={0.1}
                     defaultValue={draft.temperature}
                     onBlur={(e) =>
-                      void save("temperature", { temperature: Number(e.target.value) })
+                      saveNumeric("temperature", e.target.value, (n) => ({ temperature: n }))
                     }
                     disabled={switchingProvider}
                     className="h-8 w-24 text-sm"
@@ -442,13 +505,18 @@ export function SettingsPage() {
                   label="Max answer tokens"
                   htmlFor="max-tokens-input"
                   status={fieldStatus.maxTokens}
+                  error={fieldErrors.maxTokens}
+                  helper={`Longest answer the model may produce. Range ${NUMERIC_BOUNDS.maxTokens.label}.`}
                 >
                   <Input
                     id="max-tokens-input"
                     type="number"
-                    min={1}
+                    min={NUMERIC_BOUNDS.maxTokens.min}
+                    max={NUMERIC_BOUNDS.maxTokens.max}
                     defaultValue={draft.maxTokens}
-                    onBlur={(e) => void save("maxTokens", { maxTokens: Number(e.target.value) })}
+                    onBlur={(e) =>
+                      saveNumeric("maxTokens", e.target.value, (n) => ({ maxTokens: n }))
+                    }
                     className="h-8 w-28 text-sm"
                   />
                 </Field>
@@ -456,15 +524,17 @@ export function SettingsPage() {
                   label="Context budget"
                   htmlFor="context-tokens-input"
                   status={fieldStatus.contextTokens}
-                  helper="Maximum tokens of retrieved context sent to the model per answer."
+                  error={fieldErrors.contextTokens}
+                  helper={`Maximum tokens of retrieved context sent to the model per answer. Range ${NUMERIC_BOUNDS.contextTokens.label} — keep it below your model's context window.`}
                 >
                   <Input
                     id="context-tokens-input"
                     type="number"
-                    min={1}
+                    min={NUMERIC_BOUNDS.contextTokens.min}
+                    max={NUMERIC_BOUNDS.contextTokens.max}
                     defaultValue={draft.contextTokens}
                     onBlur={(e) =>
-                      void save("contextTokens", { contextTokens: Number(e.target.value) })
+                      saveNumeric("contextTokens", e.target.value, (n) => ({ contextTokens: n }))
                     }
                     className="h-8 w-28 text-sm"
                   />
@@ -473,16 +543,17 @@ export function SettingsPage() {
                   label="Default results"
                   htmlFor="default-top-k-input"
                   status={fieldStatus.defaultTopK}
-                  helper="Number of results returned when a search doesn't specify a count."
+                  error={fieldErrors.defaultTopK}
+                  helper={`Number of results returned when a search doesn't specify a count. Range ${NUMERIC_BOUNDS.defaultTopK.label}.`}
                 >
                   <Input
                     id="default-top-k-input"
                     type="number"
-                    min={1}
-                    max={100}
+                    min={NUMERIC_BOUNDS.defaultTopK.min}
+                    max={NUMERIC_BOUNDS.defaultTopK.max}
                     defaultValue={draft.defaultTopK}
                     onBlur={(e) =>
-                      void save("defaultTopK", { defaultTopK: Number(e.target.value) })
+                      saveNumeric("defaultTopK", e.target.value, (n) => ({ defaultTopK: n }))
                     }
                     className="h-8 w-28 text-sm"
                   />

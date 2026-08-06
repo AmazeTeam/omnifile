@@ -1,4 +1,7 @@
-/** Human-readable duration for progress readouts (elapsed / ETA). */
+/** Human-readable duration for progress readouts (elapsed / ETA).
+ *
+ * Shared: both the benchmark's ProgressPanel and Library's indexing progress
+ * render an ETA, and they must read identically. */
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "—";
   if (seconds < 60) return `${Math.round(seconds)}s`;

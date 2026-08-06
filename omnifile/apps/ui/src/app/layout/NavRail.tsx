@@ -1,5 +1,5 @@
 import { NavLink } from "react-router-dom";
-import { HelpCircleIcon, PanelLeftIcon, type LucideIcon } from "lucide-react";
+import { PanelLeftIcon, type LucideIcon } from "lucide-react";
 
 import {
   AskIcon,
@@ -94,16 +94,11 @@ export function NavRail() {
               <span className={cn("truncate", collapsed && "sr-only")}>Settings</span>
             </NavLink>
           </li>
-          <li>
-            {/* Static, not a link: there is no help/support destination in
-                the app today. Present for the sidebar's visual structure,
-                deliberately not styled as interactive (no hover state) so
-                it doesn't imply functionality that isn't there yet. */}
-            <div className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm font-medium text-sidebar-foreground/50">
-              <HelpCircleIcon className="size-4 shrink-0" aria-hidden="true" />
-              <span className={cn("truncate", collapsed && "sr-only")}>Help &amp; Support</span>
-            </div>
-          </li>
+          {/* A "Help & Support" row used to sit here with no destination. Its
+              dimmed styling read as "disabled right now" rather than "does not
+              exist", which is a different and misleading promise next to five
+              working links. Removed until there is something real to point at
+              -- an item that does nothing costs more trust than a missing one. */}
         </ul>
 
         {/* Status appears only when actionable -- no permanently-visible

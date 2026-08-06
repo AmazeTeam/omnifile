@@ -7,6 +7,79 @@ commit for the full diff and reasoning.
 
 ---
 
+## Search/Ask/Library claimed an empty index while search returned results
+
+A UI/UX review of the desktop app. One finding was a real correctness bug; the
+rest are clarity and feedback fixes in the same pass.
+
+- **"No documents indexed yet" was answering the wrong question.** Root cause:
+  `useHasIndexedContent` returned `sources.length > 0`, and `sources` is
+  populated *only* by this client's own "Add folder" button (Source is a
+  frontend-only concept — see `library-store.ts`). So it reported "did I
+  personally click Add folder", not "is anything indexed". Anyone who indexed
+  with the CLI worker — the route `README.md` documents for browser mode,
+  which has no folder picker — restored a database, or switched machines was
+  told their populated index was empty. Confirmed live: `GET /search?q=time
+  series` returned ranked results with page numbers while the Search page
+  showed the empty state.
+- **The obvious fix would not have worked.** `GET /index/status`'s `counts`
+  reads the *transient* jobs buffer, which housekeeping prunes after the
+  retention window, so a fully-indexed corpus reports `counts={}` forever.
+  Only the permanent store can answer this, so `MetadataDB.count_files()` was
+  added (concrete default returning 0, like `update_path`, so test fakes need
+  not implement it) and surfaced as `indexedFiles`. The hook now ORs that with
+  the local list, so a folder mid-first-run — enqueued, nothing committed yet
+  — still doesn't flash the empty state. Regression test added for the exact
+  case: backend has files, local list empty.
+- **Indexing progress named nothing.** The poll loop only wrote to the store
+  on *completion*, so a long run showed an indeterminate spinner for its whole
+  duration. `currentFile` and `currentStage` were added to the status payload
+  (stages checked furthest-along first, so the reported stage is the real
+  one), and the loop now publishes every tick. ETA is computed from observed
+  throughput but withheld until discovery has finished *and* 3 files have
+  completed — with one or two samples it swings between "2 minutes" and "40
+  minutes", which is worse than no estimate. Verified live: "Analyzing images
+  · 6 of 7 files · The Explanatory Gap.pptx".
+- **A document that lost images looked identical to a complete one.** The
+  fan-in barrier releases a parent once every image reaches a terminal state,
+  *including permanently failed* (FR-7.7) — so the document is `done` and
+  nothing said otherwise. `partialFiles` now reports them, grouped by parent
+  job, via `IImageJobQueue.list_by_status` (promoted to the port; the concrete
+  queue already had it). Found real damage on the sample corpus: 211/217,
+  105/136, 1/4 and 3/30 images indexed, all four previously shown as clean
+  successes, all lost to Groq rate limits. Raw provider JSON (org ids, billing
+  links) is mapped to an actionable line, with the original kept in `title`.
+- **Settings accepted values it should not have.** Max answer tokens and
+  Context budget had no visible bound and no client-side check — a context
+  budget above the model's window breaks every later Ask. Bounds now live in
+  one `NUMERIC_BOUNDS` map feeding the input's `min`/`max`, the helper text
+  and the validation message, and blur validates before saving. Verified:
+  `999999999` showed "Must be between 256–128,000" and the backend still held
+  `6000`. The save confirmation is now a "Saved" label rather than a 3.5px
+  checkmark, since saving happens on blur — the moment attention moves away.
+- **Two discoverability fixes.** The nav rail's "Help & Support" row had no
+  destination and its dimmed styling read as "disabled right now" rather than
+  "does not exist"; removed until there is something to point at. The
+  Retrieval Evaluation page's pipeline worker counts moved behind an Advanced
+  disclosure — they change indexing speed, never a score — leaving only the
+  controls that affect the result visible by default.
+- **Verified:** `pnpm build`, `pnpm lint` (clean for every touched file),
+  `pnpm test` 21/21, and each item exercised in the running app against a live
+  backend. `pytest` was 224 passed / 4 failed in `tests/integration/`; the
+  module diff is 32 added lines forming three new methods with nothing
+  existing modified, and those tests assert against global job state
+  (`list_by_status(DONE) == []`) — the known non-isolation issue — but the
+  baseline comparison was **not** completed, so treat their pre-existing
+  status as unconfirmed.
+
+Two things found and deliberately **not** fixed here: completion still
+requires `discoveryDone`, an in-process engine flag, so a UI attached to a run
+started elsewhere (or after a backend restart mid-run) shows "indexing"
+forever; and pause/resume was scoped out, since the engine has no held state
+and it belongs with a real job-scheduling design.
+
+---
+
 ## Opening an Ask citation on a slide jumped to the wrong page
 
 Search opened .pptx results correctly while Ask, on the same document, landed

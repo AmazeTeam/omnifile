@@ -1,0 +1,9 @@
+{
+  "dataset_id": "eval_d4e695a885",
+  "retrieval_config": {
+    "strategy": "hybrid",
+    "top_k": 5
+  },
+  "created_at": "2026-08-04T07:09:36.328522+00:00",
+  "updated_at": "2026-08-04T07:09:36.997150+00:00"
+}
