@@ -53,10 +53,10 @@ export function InspectorPanel({ group, query, onOpen }: InspectorPanelProps) {
       {/* Scrolls independently of the fixed action bar below -- a long
           matched-text passage must never push Open/Reveal/Copy Path
           off-screen. */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-5">
-        <div className="mb-4 flex items-start gap-3">
+      <div className="min-h-0 flex-1 overflow-y-auto p-6">
+        <div className="mb-5 flex items-start gap-3">
           <span
-            className={`flex size-10 shrink-0 items-center justify-center rounded-md ${fileType.badgeClassName}`}
+            className={`flex size-12 shrink-0 items-center justify-center rounded-lg ${fileType.badgeClassName}`}
           >
             <fileType.icon className="size-5" aria-hidden="true" />
           </span>
@@ -79,7 +79,7 @@ export function InspectorPanel({ group, query, onOpen }: InspectorPanelProps) {
           <MetaRow label="Type" value={fileType.label} />
         </dl>
 
-        <div className="my-4 h-px bg-border" />
+        <div className="my-5 h-px bg-border" />
 
         <p className="mb-2 font-mono text-[0.64rem] tracking-wide text-accent uppercase">
           Matched text

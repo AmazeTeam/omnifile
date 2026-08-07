@@ -50,7 +50,7 @@ export function AskComposer({
   }
 
   return (
-    <div className="flex items-end gap-2 border-t border-border bg-card px-4 py-3">
+    <div className="flex items-end gap-2 border-t border-border bg-card px-5 py-4">
       <Textarea
         value={value}
         onChange={(e) => onValueChange(e.target.value)}
@@ -60,7 +60,7 @@ export function AskComposer({
         rows={1}
         disabled={disabled}
         className={cn(
-          "min-h-10 max-h-[132px] resize-none overflow-y-auto rounded-lg border-input bg-background py-2 text-sm shadow-none"
+          "min-h-11 max-h-[132px] resize-none overflow-y-auto rounded-xl border-input bg-background py-2.5 text-sm shadow-none"
         )}
       />
       {isStreaming ? (

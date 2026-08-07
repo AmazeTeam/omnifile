@@ -1,12 +1,17 @@
 import { UserRoundIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
+import { motion } from "motion/react";
 
 import { iconMark } from "@/assets/branding";
 import { fileNameOf, fileTypeOf } from "@/features/search/lib/file-type";
 import type { AskTurn } from "@/features/ask/state/ask-store";
 import { renderAnswerText } from "@/features/ask/lib/render-answer";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
 import { DocumentPreviewDialog } from "@/components/shared/document-preview-dialog";
+import { Disclosure, DisclosureContent, DisclosureTrigger } from "@/components/ui/disclosure";
+import { fadeInUp, staggerContainer } from "@/lib/motion";
 import { useSearchSessionStore } from "@/features/search/state/search-store";
 import type { Citation } from "@/lib/api/types";
 
@@ -25,13 +30,16 @@ function formatTimestamp(iso: string): string {
 }
 
 /**
- * Two message blocks per turn -- question, then answer -- sharing one
- * layout (avatar + name + timestamp + content) so the two sides read as
- * one consistent conversation rather than a differently-styled question
- * heading above notebook prose. No like/dislike, no overflow menu: neither
- * has a backend to act on, and a button that does nothing is worse than no
- * button (see docs/UI_ARCHITECTURE.md's note on the Search Inspector's
- * same constraint).
+ * Question stays plain text (quiet, secondary); the answer becomes its own
+ * content block -- a Card, not the identical plain-prose treatment the
+ * question gets. This is a deliberate reversal of the pre-overhaul choice
+ * to style both sides identically "so they read as one conversation": the
+ * brief explicitly asked for the AI answer to read as "a beautiful content
+ * block" in the Perplexity mold, where the answer is visually the star and
+ * the question is just context above it. No like/dislike, no overflow
+ * menu: neither has a backend to act on, and a button that does nothing is
+ * worse than no button (see docs/UI_ARCHITECTURE.md's note on the Search
+ * Inspector's same constraint).
  */
 export function AskEntry({ turn }: AskEntryProps) {
   const navigate = useNavigate();
@@ -48,7 +56,7 @@ export function AskEntry({ turn }: AskEntryProps) {
   }
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-4">
       <Message avatar={<UserAvatar />} name="You" timestamp={timestamp}>
         <p className="text-sm font-medium text-foreground">{turn.question}</p>
       </Message>
@@ -59,82 +67,121 @@ export function AskEntry({ turn }: AskEntryProps) {
             {turn.errorMessage ?? "Couldn't generate a response. Try again."}
           </p>
         ) : (
-          <div
-            className="text-sm leading-[1.7] text-foreground"
-            style={
-              turn.finishReason === "no_context" ? { color: "var(--muted-foreground)" } : undefined
-            }
-          >
-            {renderAnswerText(turn.text)}
-            {turn.status === "streaming" && (
-              <span
-                aria-hidden="true"
-                className="ml-0.5 inline-block h-[13px] w-[6px] animate-pulse rounded-[1px] bg-accent align-[-2px]"
-              />
-            )}
+          <Card className="p-5">
+            <div
+              className="text-sm leading-[1.7] text-foreground"
+              style={
+                turn.finishReason === "no_context"
+                  ? { color: "var(--muted-foreground)" }
+                  : undefined
+              }
+            >
+              {renderAnswerText(turn.text)}
+              {turn.status === "streaming" && (
+                <span
+                  aria-hidden="true"
+                  className="ml-0.5 inline-block h-[13px] w-[6px] animate-pulse rounded-[1px] bg-accent align-[-2px]"
+                />
+              )}
 
-            {turn.status === "cancelled" && (
-              <div className="mt-2.5 flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-                <span className="size-[7px] shrink-0 bg-current" aria-hidden="true" />
-                Response stopped
-              </div>
-            )}
-
-            {turn.status === "done" && turn.finishReason === "no_context" && (
-              <div>
-                <button
-                  type="button"
-                  onClick={searchInstead}
-                  className="mt-2.5 inline-block text-[12.5px] text-primary underline decoration-1 underline-offset-2"
-                >
-                  Search documents →
-                </button>
-              </div>
-            )}
-
-            {turn.status === "done" && turn.citations.length > 0 && (
-              <div className="mt-4">
-                <p className="mb-2 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
-                  Sources ({turn.citations.length})
-                </p>
-                <div className="flex flex-col gap-1.5">
-                  {turn.citations.map((c) => {
-                    const filename = c.path ? fileNameOf(c.path) : "?";
-                    const fileType = c.path ? fileTypeOf(c.path) : null;
-                    const location = c.pageNumber
-                      ? `Page ${c.pageNumber}`
-                      : (c.sectionTitle ?? undefined);
-                    return (
-                      <button
-                        key={c.marker}
-                        type="button"
-                        onClick={() => c.path && setPreviewed(c)}
-                        title={c.path ?? undefined}
-                        disabled={!c.path}
-                        className="flex items-center gap-2 rounded-md border border-border/60 bg-card px-2.5 py-1.5 text-left transition-colors duration-fast ease-standard hover:border-border hover:bg-muted/50 disabled:cursor-default disabled:opacity-60"
-                      >
-                        {fileType && (
-                          <span
-                            className={`flex size-6 shrink-0 items-center justify-center rounded ${fileType.badgeClassName}`}
-                          >
-                            <fileType.icon className="size-3.5" aria-hidden="true" />
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                          [{c.marker}] {filename}
-                        </span>
-                        {location && (
-                          <span className="shrink-0 text-[11px] text-muted-foreground">
-                            {location}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+              {turn.status === "cancelled" && (
+                <div className="mt-2.5 flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                  <span className="size-[7px] shrink-0 bg-current" aria-hidden="true" />
+                  Response stopped
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+
+              {turn.status === "done" && turn.finishReason === "no_context" && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={searchInstead}
+                    className="mt-2.5 inline-block text-[12.5px] text-primary underline decoration-1 underline-offset-2"
+                  >
+                    Search documents →
+                  </button>
+                </div>
+              )}
+
+              {turn.status === "done" && turn.citations.length > 0 && (
+                <Disclosure className="mt-4">
+                  <DisclosureTrigger className="text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
+                    Evidence-based sources ({turn.citations.length})
+                  </DisclosureTrigger>
+                  <DisclosureContent>
+                    {/* Relative to this answer's own top match, not a literal
+                        reading of `score` -- with the default hybrid search
+                        strategy, score is an RRF fusion score
+                        (weight/(k+rank), k=60), so the single best result
+                        scores ~0.016, not ~1.0. Showing that directly as
+                        "2% match" would read as "barely relevant" for what
+                        is actually the strongest citation. Normalizing
+                        against the list's own max gives an honest relative
+                        signal instead of a misleading absolute one. */}
+                    {(() => {
+                      const maxScore = Math.max(...turn.citations.map((c) => c.score), 0);
+                      return (
+                        <motion.div
+                          className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2"
+                          variants={staggerContainer}
+                          initial="hidden"
+                          animate="visible"
+                        >
+                          {turn.citations.map((c) => {
+                            const filename = c.path ? fileNameOf(c.path) : "?";
+                            const fileType = c.path ? fileTypeOf(c.path) : null;
+                            const location = c.pageNumber
+                              ? `Page ${c.pageNumber}`
+                              : (c.sectionTitle ?? undefined);
+                            const matchPercent =
+                              maxScore > 0 ? Math.round((c.score / maxScore) * 100) : null;
+                            return (
+                              <motion.div key={c.marker} variants={fadeInUp}>
+                                <Card interactive={!!c.path} asChild>
+                                  <button
+                                    type="button"
+                                    onClick={() => c.path && setPreviewed(c)}
+                                    title={c.path ?? undefined}
+                                    disabled={!c.path}
+                                    className="flex w-full items-start gap-2.5 p-3 text-left disabled:cursor-default disabled:opacity-60"
+                                  >
+                                    {fileType && (
+                                      <span
+                                        className={`flex size-8 shrink-0 items-center justify-center rounded-md ${fileType.badgeClassName}`}
+                                      >
+                                        <fileType.icon className="size-4" aria-hidden="true" />
+                                      </span>
+                                    )}
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
+                                          [{c.marker}] {filename}
+                                        </span>
+                                        {matchPercent !== null && (
+                                          <Badge variant="secondary" className="shrink-0">
+                                            {matchPercent}%
+                                          </Badge>
+                                        )}
+                                      </div>
+                                      {location && (
+                                        <span className="text-[11px] text-muted-foreground">
+                                          {location}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </button>
+                                </Card>
+                              </motion.div>
+                            );
+                          })}
+                        </motion.div>
+                      );
+                    })()}
+                  </DisclosureContent>
+                </Disclosure>
+              )}
+            </div>
+          </Card>
         )}
       </Message>
 

@@ -13,6 +13,8 @@ function chunk(overrides: Partial<SearchResult>): SearchResult {
     rank: 1,
     sources: ["dense"],
     path: "C:\\file.pdf",
+    sourceKind: "text",
+    imageIndex: -1,
     ...overrides,
   };
 }

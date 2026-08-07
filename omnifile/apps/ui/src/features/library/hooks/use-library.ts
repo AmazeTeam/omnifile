@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { completedFrom, totalFrom } from "@/features/library/lib/progress";
 import { useLibraryStore } from "@/features/library/state/library-store";
 import type { LibraryFailedFile, LibraryPartialFile, LibrarySource } from "@/lib/api";
 import {
@@ -39,17 +40,6 @@ function partialsUnder(path: string, partialFiles: IndexStatusPartialFile[]): Li
       failedImages: f.failedImages,
       reason: f.errorMessage ?? undefined,
     }));
-}
-
-/** Terminal job statuses -- everything else in `counts` is still in flight. */
-const TERMINAL_COUNT_KEYS = ["done", "failed"];
-
-function completedFrom(counts: Record<string, number>): number {
-  return TERMINAL_COUNT_KEYS.reduce((sum, key) => sum + (counts[key] ?? 0), 0);
-}
-
-function totalFrom(counts: Record<string, number>): number {
-  return Object.values(counts).reduce((sum, n) => sum + n, 0);
 }
 
 /**

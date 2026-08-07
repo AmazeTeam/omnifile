@@ -136,6 +136,7 @@ class AnswerService:
                     section_title=result.section_title,
                     source_kind=result.source_kind,
                     image_index=result.image_index,
+                    score=result.score,
                 )
             )
         return citations

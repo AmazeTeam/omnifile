@@ -26,6 +26,8 @@ interface SearchBarProps {
  * The product's primary interaction surface -- deliberately larger and
  * more prominent than a generic form input (58px, not the 32px default).
  * See docs/DESIGN_PRINCIPLES.md and the approved Search Visual Language.
+ * Radius/shadow match Home's search input (visual-overhaul pass) so the
+ * "front door" input reads the same wherever it appears.
  */
 export function SearchBar({
   value,
@@ -70,7 +72,7 @@ export function SearchBar({
   return (
     <InputGroup
       className={cn(
-        "h-[58px] rounded-xl border-border bg-card px-1.5 shadow-sm transition-[box-shadow,border-color] duration-base ease-standard",
+        "h-[58px] rounded-2xl border-border bg-card px-1.5 shadow-[var(--shadow-md)] transition-[box-shadow,border-color] duration-base ease-standard",
         "has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:focus-visible]:ring-3 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/20"
       )}
     >

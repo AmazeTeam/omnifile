@@ -89,6 +89,7 @@
     -apple-system, "Segoe UI", "Segoe UI Variable", system-ui, Roboto, "Helvetica Neue", Arial,
     sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+  --font-serif: "Source Serif 4", Georgia, "Times New Roman", serif;
 
   --text-xs: 0.75rem;
   --text-sm: 0.8125rem;
@@ -97,6 +98,12 @@
   --text-xl: 1.25rem;
   --text-2xl: 1.5rem;
   --text-3xl: 1.875rem;
+  /* Hero/display scale -- added for the visual-overhaul pass. The old 3xl
+     ceiling (30px) reads as "slightly bigger body text," not a genuine
+     headline; these two exist so a screen's one real hero moment (Home's
+     headline today, more later) can actually claim the page. */
+  --text-4xl: 2.25rem;
+  --text-5xl: 3rem;
 
   /* Radius -- restrained, precise; not the "rounded-lg everywhere" default */
   --radius-xs: 0.25rem;
@@ -115,6 +122,12 @@
 
 :root {
   --radius: var(--radius-md);
+
+  /* Global body typeface -- Settings -> Typography (sans/serif). Theme-
+     independent (no .dark override): a reading-style preference, not a
+     color-scheme one. Overridden by [data-typography="serif"] below.
+     Monospace (--font-mono) is never touched by this switch. */
+  --font-body: var(--font-sans);
 
   /* Surfaces */
   --background: var(--color-neutral-50);
@@ -158,6 +171,15 @@
   --shadow-md: 0 4px 12px hsl(var(--shadow-color) / 0.1), 0 2px 4px hsl(var(--shadow-color) / 0.04);
   --shadow-lg:
     0 12px 32px hsl(var(--shadow-color) / 0.14), 0 4px 8px hsl(var(--shadow-color) / 0.05);
+  /* Hover-lift ceiling -- one step past --shadow-lg, for a card actively
+     being interacted with (see components/ui/card.tsx). */
+  --shadow-xl:
+    0 20px 48px hsl(var(--shadow-color) / 0.18), 0 6px 12px hsl(var(--shadow-color) / 0.06);
+  /* Brand-tinted ambient glow -- paired with --shadow-xl on card hover, not
+     used alone. Light: a soft brand/cyan wash. Dark: a faint brand-hue rim
+     rather than a light glow, which would look like a stray light source
+     against a near-black surface. */
+  --shadow-glow: 0 0 0 1px oklch(0.55 0.2 260 / 0.06), 0 8px 24px -4px oklch(0.55 0.2 260 / 0.18);
 
   /* Frost -- subtle, for elevated panels (sidebar, hover cards). Depth cue,
      not a visual effect: low blur, near-opaque. */
@@ -171,6 +193,32 @@
   --glass-blur: 20px;
   --glass-border: color-mix(in oklch, var(--color-neutral-0) 40%, transparent);
   --glass-shadow: var(--shadow-lg);
+
+  /* Ambient background wash -- a distinct concept from frost/glass (those
+     stay reserved for overlays; see DESIGN_PRINCIPLES.md). Applied once,
+     behind <Outlet/> in AppShell, not per-screen. Very low alpha: it should
+     read as "the app has depth," never as a visible gradient someone could
+     screenshot and name. */
+  --bg-wash: radial-gradient(
+    ellipse 1200px 600px at 50% -10%,
+    color-mix(in oklch, var(--color-brand-500) 6%, transparent),
+    transparent 60%
+  ),
+  radial-gradient(
+    ellipse 900px 500px at 100% 0%,
+    color-mix(in oklch, var(--color-cyan-500) 4%, transparent),
+    transparent 55%
+  );
+  --dot-grid-color: color-mix(in oklch, var(--foreground) 8%, transparent);
+  /* Cursor-reactive glow tint (see use-interactive-background.ts). Same
+     brand hue as --shadow-glow uses for its light-mode tint. Kept as raw
+     L/C/H components, not a full oklch() color: the glow's alpha needs to
+     scale with --cursor-glow via oklch()'s own alpha slot at the point of
+     use, and color-mix() (the alternative) triggers a Tailwind CSS
+     @supports fallback rewrite that mishandled an adjacent comment and
+     silently corrupted this whole block during testing -- plain oklch()
+     with a calc()'d alpha channel avoids that path entirely. */
+  --cursor-glow-tint: 0.55 0.2 260;
 
   /* Chart series -- brand + accent first, then desaturated neutrals */
   --chart-1: var(--color-brand-500);
@@ -226,12 +274,34 @@
   --ring: var(--color-brand-400);
 
   --shadow-color: 255 60% 2%;
+  /* Faint brand-hue rim instead of light's soft glow -- a bright glow
+     against a near-black surface reads as a stray light source, not depth. */
+  --shadow-glow: 0 0 0 1px oklch(0.65 0.18 260 / 0.14), 0 8px 24px -4px oklch(0 0 0 / 0.4);
 
   --frost-bg: color-mix(in oklch, var(--surface) 82%, transparent);
   --frost-border: color-mix(in oklch, var(--border) 60%, transparent);
 
   --glass-bg: color-mix(in oklch, var(--surface) 60%, transparent);
   --glass-border: color-mix(in oklch, var(--color-neutral-0) 8%, transparent);
+
+  /* Lower alpha than light mode -- the same 6%/4% wash reads muddy against
+     near-black rather than as a soft highlight. */
+  --bg-wash: radial-gradient(
+    ellipse 1200px 600px at 50% -10%,
+    color-mix(in oklch, var(--color-brand-400) 10%, transparent),
+    transparent 60%
+  ),
+  radial-gradient(
+    ellipse 900px 500px at 100% 0%,
+    color-mix(in oklch, var(--color-cyan-400) 7%, transparent),
+    transparent 55%
+  );
+  --dot-grid-color: color-mix(in oklch, var(--foreground) 6%, transparent);
+  /* Same reasoning as the --shadow-glow dark override: a slightly brighter,
+     more saturated tint reads correctly against near-black instead of
+     washing out. Raw L/C/H components -- see the light-mode definition's
+     comment for why. */
+  --cursor-glow-tint: 0.65 0.18 260;
 
   --chart-1: var(--color-brand-400);
   --chart-2: var(--color-cyan-400);
@@ -247,6 +317,16 @@
   --sidebar-accent-foreground: var(--color-neutral-100);
   --sidebar-border: var(--color-neutral-800);
   --sidebar-ring: var(--color-brand-400);
+}
+
+/* Settings -> Typography. Applies immediately (data attribute, no reload)
+   and independently of light/dark -- see use-typography.ts. Deliberately
+   unlayered (not inside @layer base): --font-body's default lives in the
+   unlayered :root block above, and any rule inside a named layer loses to
+   an unlayered one regardless of specificity, so a base-layer override
+   here would be silently ignored. */
+html[data-typography="serif"] {
+  --font-body: var(--font-serif);
 }
 
 @theme inline {
@@ -277,8 +357,16 @@
   --color-border-subtle: var(--border-subtle);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  /* --radius-md deliberately NOT redefined here: :root's --radius already
+     is `var(--radius-md)` (line ~127), pointing at @theme's primitive
+     0.5rem. Redefining --radius-md as `var(--radius)` here used to create
+     a direct circular reference (--radius -> --radius-md -> --radius),
+     which CSS resolves to invalid/empty -- silently zeroing out
+     border-radius on every `rounded-*` utility across the whole app,
+     found while verifying the new Card primitive's corners weren't
+     rendering. Found and fixed in the visual-overhaul pass, but the bug
+     predates it. */
   --radius-sm: calc(var(--radius) - 0.25rem);
-  --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 0.25rem);
   --radius-xl: calc(var(--radius) + 0.5rem);
   --color-sidebar-ring: var(--sidebar-ring);
@@ -306,7 +394,7 @@
 
   html {
     color-scheme: light;
-    @apply font-sans;
+    font-family: var(--font-body);
   }
   html.dark {
     color-scheme: dark;
@@ -314,7 +402,7 @@
 
   body {
     @apply bg-background text-foreground;
-    font-family: var(--font-sans);
+    font-family: var(--font-body);
     font-size: var(--text-base);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
@@ -330,6 +418,24 @@
 
   ::selection {
     background: color-mix(in oklch, var(--primary) 25%, transparent);
+  }
+
+  /* The visual-overhaul pass (see DESIGN_PRINCIPLES.md) made this the
+     unconditional default -- was previously gated behind a Settings toggle
+     and a `.serif-headlines` class on <html> (both removed). Still scoped
+     to an explicit opt-in attribute, not `h1`/`h2` selectors: several
+     existing h1/h2 elements are small, uppercase, tracked-out SECTION
+     LABELS (Settings' group headers, AskAboutCard's label), not display
+     headings, and DESIGN_PRINCIPLES.md's own typography rule relies on
+     those staying visually secondary. Only genuinely hero-scale headings
+     opt in via data-heading="display".
+
+     Unconditionally serif regardless of Settings -> Typography above: this
+     is a fixed brand/editorial accent on hero headlines, not part of the
+     reading-style choice that switch controls. Selecting "Sans Serif" still
+     leaves these headings serif by design. */
+  [data-heading="display"] {
+    font-family: var(--font-serif);
   }
 }
 
@@ -350,6 +456,31 @@
     -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
     border: 1px solid var(--glass-border);
     box-shadow: var(--glass-shadow);
+  }
+
+  /* Cursor glow + wash + dot texture; see use-interactive-background.ts. */
+  .bg-app-ambient {
+    --cursor-x: 50%;
+    --cursor-y: 40%;
+    --cursor-glow: 0;
+    --dot-shift-x: 0px;
+    --dot-shift-y: 0px;
+    background-image:
+      radial-gradient(
+        480px circle at var(--cursor-x) var(--cursor-y),
+        oklch(var(--cursor-glow-tint) / calc(var(--cursor-glow) * 0.2)) 0%,
+        transparent 70%
+      ),
+      var(--bg-wash),
+      radial-gradient(var(--dot-grid-color) 1px, transparent 1px);
+    background-size:
+      100% 100%,
+      100% 100%,
+      24px 24px;
+    background-position:
+      0 0,
+      0 0,
+      var(--dot-shift-x) var(--dot-shift-y);
   }
 }
 

@@ -1,4 +1,5 @@
 import { getApiBaseUrl, getFetchCredentials } from "./backend-mode";
+import type { SearchOptions } from "./client";
 import type { SearchResult } from "./types";
 
 /**
@@ -10,9 +11,10 @@ import type { SearchResult } from "./types";
  * Hand-written on purpose: not worth an OpenAPI toolchain yet for two
  * routes. Revisit per README.md's swap plan once more routes are real.
  */
-export async function realSearch(query: string): Promise<SearchResult[]> {
+export async function realSearch(query: string, opts?: SearchOptions): Promise<SearchResult[]> {
   const url = new URL("/search", getApiBaseUrl());
   url.searchParams.set("q", query);
+  if (opts?.sourceType) url.searchParams.set("sourceType", opts.sourceType);
 
   // Mode-dependent: cloud needs the session cookie on this cross-origin
   // request, desktop must not ask for credentials at all (see

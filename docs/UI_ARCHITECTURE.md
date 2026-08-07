@@ -104,11 +104,19 @@ would be the "fake parity" this project explicitly avoids (see
   flash the empty state. Gating an empty state on the store alone is the bug
   that told users with a populated index that it was empty.
 - **Zustand**: client-only state that must survive navigation or a reload —
-  `useUIStore` (nav collapse), `useLibraryStore` (desktop's local Source
-  list — a frontend-only concept, no backend equivalent), `useBackendModeStore`
-  (cloud/desktop toggle), `features/search/state/search-store.ts` (session-
-  persisted query text). Not a place to cache backend data — that's Query's
-  job.
+  `useUIStore` (nav collapse, zoom, the "Editorial headings" serif setting —
+  all `persist`-wrapped, so they also survive an app restart),
+  `useLibraryStore` (desktop's local Source list — a frontend-only concept,
+  no backend equivalent), `useBackendModeStore` (cloud/desktop toggle),
+  `features/search/state/search-store.ts` (query text + the source-type
+  filter, **not** `persist`-wrapped — deliberately in-memory only, surviving
+  navigation within a session but not a restart, per its own doc comment),
+  `features/search/state/recent-searches-store.ts` (the one piece of Search
+  state that *is* `persist`-wrapped — a separate store from
+  `search-store.ts` on purpose, so the "session-only by design" comment on
+  that store stays true rather than becoming a stale claim once one field in
+  it started surviving restarts). Not a place to cache backend data — that's
+  Query's job.
 - **Plain `useState`**: everything else. Most component state should stay
   local; reach for Zustand only when a value genuinely needs to outlive the
   component (documented per-store, e.g. search-store.ts's comment on why

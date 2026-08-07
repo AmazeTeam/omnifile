@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { completedFrom, totalFrom } from "@/features/library/lib/progress";
 import {
   getIndexStatus,
   getIndexingConfig,
@@ -43,15 +44,13 @@ export function useIndexingControl() {
   const pause = useMutation({
     mutationFn: pauseIndexing,
     onSuccess: invalidateStatus,
-    onError: (err: Error) =>
-      toast.error("Couldn't pause indexing", { description: err.message }),
+    onError: (err: Error) => toast.error("Couldn't pause indexing", { description: err.message }),
   });
 
   const resume = useMutation({
     mutationFn: resumeIndexing,
     onSuccess: invalidateStatus,
-    onError: (err: Error) =>
-      toast.error("Couldn't resume indexing", { description: err.message }),
+    onError: (err: Error) => toast.error("Couldn't resume indexing", { description: err.message }),
   });
 
   const saveConfig = useMutation({
@@ -69,10 +68,22 @@ export function useIndexingControl() {
       toast.error("Couldn't save indexing settings", { description: err.message }),
   });
 
+  // Same formula use-library.ts already uses for per-source progress: `total`
+  // takes the max of the transient jobs-buffer sum and `enqueued` (the one
+  // field CLAUDE.md's own onboarding notes as reliable even once housekeeping
+  // has pruned `counts`) so a fully-pruned buffer never reads as "0 total,
+  // 100% done" mid-run.
+  const completed = status.data ? completedFrom(status.data.counts) : 0;
+  const total = status.data
+    ? Math.max(totalFrom(status.data.counts), status.data.enqueued, completed)
+    : 0;
+
   return {
     status: status.data,
     isPaused: status.data?.paused ?? false,
     isActive: status.data?.active ?? false,
+    filesRemaining: Math.max(total - completed, 0),
+    progress: total > 0 ? completed / total : undefined,
     config: config.data,
     isLoadingConfig: config.isLoading,
     pause: () => pause.mutate(),

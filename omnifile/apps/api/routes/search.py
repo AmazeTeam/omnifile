@@ -34,6 +34,9 @@ def search(
     q: str = QueryParam(..., min_length=1),
     top_k: Optional[int] = QueryParam(None, ge=1, le=100),
     strategy: SearchStrategy = QueryParam(SearchStrategy.HYBRID),
+    source_type: Optional[str] = QueryParam(
+        None, pattern="^(document|image)$", alias="sourceType"
+    ),
     search_service: "ISearchService" = Depends(get_search_service),
     metadata_db: "MetadataDB" = Depends(get_metadata_db),
 ) -> list[SearchResultOut]:
@@ -43,7 +46,9 @@ def search(
     # disconnected from RetrievalConfig, so changing that setting would have
     # done nothing.
     effective_top_k = top_k if top_k is not None else request.app.state.retrieval_config.default_top_k
-    results = search_service.search(Query(text=q, top_k=effective_top_k, strategy=strategy))
+    results = search_service.search(
+        Query(text=q, top_k=effective_top_k, strategy=strategy, source_type=source_type)
+    )
     resolved = (_to_out(r, metadata_db) for r in results)
     return [r for r in resolved if r is not None]
 
@@ -77,4 +82,6 @@ def _to_out(result: "SearchResult", metadata_db: "MetadataDB") -> Optional[Searc
         path=str(record.basic.path),
         modifiedAt=modified_at,
         indexedAt=indexed_at,
+        sourceKind=result.source_kind,
+        imageIndex=result.image_index,
     )

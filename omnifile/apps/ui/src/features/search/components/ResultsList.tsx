@@ -13,6 +13,7 @@ interface ResultsListProps {
   selectedIndex: number;
   onSelect: (index: number) => void;
   onOpen: (index: number) => void;
+  onReveal: (index: number) => void;
   /** Previous results are still showing while a new query settles -- render dimmed, not hidden. */
   stale?: boolean;
   loading?: boolean;
@@ -24,9 +25,14 @@ export function ResultsList({
   selectedIndex,
   onSelect,
   onOpen,
+  onReveal,
   stale,
   loading,
 }: ResultsListProps) {
+  // Relative to this result set's own top match -- same reasoning as Ask's
+  // evidence-source badges (see AskEntry.tsx): score is an RRF fusion score
+  // under the default hybrid strategy, not a 0-1 confidence.
+  const maxScore = Math.max(...groups.map((g) => g.best.score), 0);
   if (loading) {
     return (
       <div className="flex flex-col gap-3 p-3" aria-hidden="true">
@@ -60,6 +66,8 @@ export function ResultsList({
             selected={index === selectedIndex}
             onSelect={() => onSelect(index)}
             onOpen={() => onOpen(index)}
+            onReveal={() => onReveal(index)}
+            matchPercent={maxScore > 0 ? Math.round((group.best.score / maxScore) * 100) : null}
           />
         ))}
       </div>

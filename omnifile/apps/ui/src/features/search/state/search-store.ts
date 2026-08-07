@@ -1,8 +1,13 @@
 import { create } from "zustand";
 
+export type SourceTypeFilter = "all" | "document" | "image";
+
 interface SearchSessionState {
   query: string;
   setQuery: (query: string) => void;
+
+  sourceTypeFilter: SourceTypeFilter;
+  setSourceTypeFilter: (filter: SourceTypeFilter) => void;
 }
 
 /**
@@ -18,4 +23,7 @@ interface SearchSessionState {
 export const useSearchSessionStore = create<SearchSessionState>((set) => ({
   query: "",
   setQuery: (query) => set({ query }),
+
+  sourceTypeFilter: "all",
+  setSourceTypeFilter: (filter) => set({ sourceTypeFilter: filter }),
 }));

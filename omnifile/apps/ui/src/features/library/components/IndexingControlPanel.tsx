@@ -1,16 +1,11 @@
 import { useState } from "react";
-import {
-  ChevronDownIcon,
-  CpuIcon,
-  Loader2Icon,
-  PauseIcon,
-  PlayIcon,
-  SlidersHorizontalIcon,
-} from "lucide-react";
+import { CpuIcon, Loader2Icon, PauseIcon, PlayIcon, SlidersHorizontalIcon } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Disclosure, DisclosureContent, DisclosureTrigger } from "@/components/ui/disclosure";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
 import { useIndexingControl } from "@/features/library/hooks/use-indexing-control";
 import type { IndexingConfig } from "@/lib/api/real-library";
 import { cn } from "@/lib/utils";
@@ -88,7 +83,12 @@ function NumberField({
           if (n !== value) onCommit(n);
         }}
       />
-      <p className={cn("text-[11px] leading-snug", error ? "text-destructive" : "text-muted-foreground")}>
+      <p
+        className={cn(
+          "text-[11px] leading-snug",
+          error ? "text-destructive" : "text-muted-foreground"
+        )}
+      >
         {error ? `Must be ${error}` : hint}
       </p>
     </div>
@@ -107,6 +107,8 @@ export function IndexingControlPanel({ className }: { className?: string }) {
     status,
     isPaused,
     isActive,
+    filesRemaining,
+    progress,
     config,
     pause,
     resume,
@@ -114,7 +116,6 @@ export function IndexingControlPanel({ className }: { className?: string }) {
     saveConfig,
     isSavingConfig,
   } = useIndexingControl();
-  const [settingsOpen, setSettingsOpen] = useState(false);
 
   // Idle and running normally: nothing worth a permanent control strip. It
   // appears when there is something to act on — work in flight, or a paused
@@ -128,83 +129,83 @@ export function IndexingControlPanel({ className }: { className?: string }) {
   return (
     <section
       className={cn(
-        "rounded-lg border border-border/60 bg-card/40",
-        isPaused && "border-warning/40 bg-warning/5",
+        "rounded-2xl bg-card/40 shadow-[var(--shadow-sm)]",
+        // A real border here, not decorative -- the only visual cue that
+        // the pipeline is paused, so it earns the exception DESIGN_
+        // PRINCIPLES.md's "Cards" section carves out.
+        isPaused && "border border-warning/40 bg-warning/5",
         className
       )}
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <span
-            className={cn(
-              "flex size-7 shrink-0 items-center justify-center rounded-md",
-              isPaused
-                ? "bg-warning/15 text-warning"
-                : isActive
-                  ? "bg-accent/15 text-accent"
-                  : "bg-muted text-muted-foreground"
-            )}
-          >
-            <CpuIcon className="size-4" aria-hidden="true" />
-          </span>
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-foreground">
-              {isPaused ? "Indexing paused" : isActive ? "Indexing" : "Indexing idle"}
-            </p>
-            <p className="truncate text-[11px] text-muted-foreground">
-              {isPaused
-                ? "In-flight files finished; nothing new is being picked up."
-                : isActive
-                  ? (status?.currentStage ?? "Working") +
-                    (status?.currentFile ? ` · ${fileNameOf(status.currentFile)}` : "")
-                  : "Nothing queued right now."}
-            </p>
+      <Disclosure>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <span
+              className={cn(
+                "flex size-7 shrink-0 items-center justify-center rounded-md",
+                isPaused
+                  ? "bg-warning/15 text-warning"
+                  : isActive
+                    ? "bg-accent/15 text-accent"
+                    : "bg-muted text-muted-foreground"
+              )}
+            >
+              <CpuIcon className="size-4" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-foreground">
+                {isPaused ? "Indexing paused" : isActive ? "Indexing" : "Indexing idle"}
+              </p>
+              <p className="truncate text-[11px] text-muted-foreground">
+                {isPaused
+                  ? "In-flight files finished; nothing new is being picked up."
+                  : isActive
+                    ? [
+                        status?.currentStage ?? "Working",
+                        status?.currentFile ? fileNameOf(status.currentFile) : null,
+                        filesRemaining > 0
+                          ? `${filesRemaining.toLocaleString()} file${filesRemaining === 1 ? "" : "s"} remaining`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : "Nothing queued right now."}
+              </p>
+              {isActive && progress !== undefined && (
+                <Progress value={progress * 100} className="mt-1.5 h-1" />
+              )}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {showPauseControls &&
+              (isPaused ? (
+                <Button size="sm" onClick={resume} disabled={isTogglingPause}>
+                  {isTogglingPause ? (
+                    <Loader2Icon className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <PlayIcon aria-hidden="true" />
+                  )}
+                  Resume
+                </Button>
+              ) : (
+                <Button size="sm" variant="outline" onClick={pause} disabled={isTogglingPause}>
+                  {isTogglingPause ? (
+                    <Loader2Icon className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <PauseIcon aria-hidden="true" />
+                  )}
+                  Pause
+                </Button>
+              ))}
+            <DisclosureTrigger className={buttonVariants({ variant: "ghost", size: "sm" })}>
+              <SlidersHorizontalIcon aria-hidden="true" />
+              Settings
+            </DisclosureTrigger>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          {showPauseControls &&
-            (isPaused ? (
-              <Button size="sm" onClick={resume} disabled={isTogglingPause}>
-                {isTogglingPause ? (
-                  <Loader2Icon className="animate-spin" aria-hidden="true" />
-                ) : (
-                  <PlayIcon aria-hidden="true" />
-                )}
-                Resume
-              </Button>
-            ) : (
-              <Button size="sm" variant="outline" onClick={pause} disabled={isTogglingPause}>
-                {isTogglingPause ? (
-                  <Loader2Icon className="animate-spin" aria-hidden="true" />
-                ) : (
-                  <PauseIcon aria-hidden="true" />
-                )}
-                Pause
-              </Button>
-            ))}
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => setSettingsOpen((v) => !v)}
-            aria-expanded={settingsOpen}
-            aria-controls="indexing-settings-panel"
-          >
-            <SlidersHorizontalIcon aria-hidden="true" />
-            Settings
-            <ChevronDownIcon
-              className={cn("size-3.5 transition-transform", settingsOpen && "rotate-180")}
-              aria-hidden="true"
-            />
-          </Button>
-        </div>
-      </div>
-
-      {settingsOpen && (
-        <div
-          id="indexing-settings-panel"
-          className="border-t border-border/60 px-4 py-3"
-        >
+        <DisclosureContent className="border-t border-border/60 px-4 py-3">
           {config ? (
             <>
               <div className="mb-3 flex items-center justify-between gap-2">
@@ -251,24 +252,23 @@ export function IndexingControlPanel({ className }: { className?: string }) {
               <p className="mt-3 text-[11px] leading-snug text-muted-foreground">
                 {isActive ? (
                   <>
-                    Locked while indexing — thread counts are fixed when the pipeline
-                    starts. Pause or wait for the run to finish to change them.
+                    Locked while indexing — thread counts are fixed when the pipeline starts. Pause
+                    or wait for the run to finish to change them.
                   </>
                 ) : (
                   <>Applies to the next indexing run. Affects speed only, never results.</>
                 )}
               </p>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                Embedding model:{" "}
-                <span className="font-mono">{config.embeddingModel}</span> — fixed,
+                Embedding model: <span className="font-mono">{config.embeddingModel}</span> — fixed,
                 because changing it would invalidate every stored vector.
               </p>
             </>
           ) : (
             <p className="text-xs text-muted-foreground">Loading settings…</p>
           )}
-        </div>
-      )}
+        </DisclosureContent>
+      </Disclosure>
     </section>
   );
 }

@@ -57,6 +57,13 @@ export interface SearchResult {
    */
   modifiedAt?: string;
   indexedAt?: string;
+  /** "text" (the document's own text) or "image" (VLM caption/OCR text from
+   * an embedded image) -- imageIndex is -1 for "text", >= 0 for "image".
+   * Powers the Search screen's All/Documents/Images filter. Not equivalent
+   * to file-type.ts's extension-based icon inference: a PDF with embedded
+   * images has image-derived chunks despite a .pdf extension. */
+  sourceKind: "text" | "image";
+  imageIndex: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -71,6 +78,10 @@ export interface Citation {
   path: string | null;
   pageNumber?: number;
   sectionTitle?: string;
+  /** Relevance score of the underlying search result this citation resolved
+   * from -- same scale as SearchResult.score. Powers the evidence-sources
+   * disclosure's match-% badge. */
+  score: number;
 }
 
 export type FinishReason = "stop" | "no_context" | "length" | "error";

@@ -1,4 +1,4 @@
-import type { OmniFileApiClient, StreamedAnswer } from "./client";
+import type { OmniFileApiClient, SearchOptions, StreamedAnswer } from "./client";
 import {
   ASK_ANSWER_WITH_CITATIONS,
   BACKEND_HEALTHY,
@@ -21,7 +21,7 @@ async function* deltaStream(deltas: AnswerDelta[]): AsyncIterable<AnswerDelta> {
 interface MockClientOverrides {
   getBackendHealth?: () => Promise<BackendHealth>;
   listSources?: () => Promise<LibrarySource[]>;
-  search?: (query: string) => Promise<SearchResult[]>;
+  search?: (query: string, opts?: SearchOptions) => Promise<SearchResult[]>;
   askAnswer?: () => Promise<Answer>;
 }
 
@@ -53,9 +53,9 @@ export function createMockClient(overrides: MockClientOverrides = {}): OmniFileA
       };
     },
 
-    async search(query: string) {
+    async search(query: string, opts?: SearchOptions) {
       await wait();
-      return overrides.search ? overrides.search(query) : SEARCH_RESULTS;
+      return overrides.search ? overrides.search(query, opts) : SEARCH_RESULTS;
     },
 
     async ask(_question: string): Promise<StreamedAnswer> {

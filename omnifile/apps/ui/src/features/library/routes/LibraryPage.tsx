@@ -296,17 +296,15 @@ export function LibraryPage() {
               {/* Only offered once there is a plan to apply -- and the plan
                   ids are what make it possible, so an analysis that returned
                   none (cloud, or an older API) simply stays read-only. */}
-              {organizeFolders !== null &&
-                organizeFolders.length > 0 &&
-                planIds.length > 0 && (
-                  <Button
-                    size="sm"
-                    onClick={() => setConfirmingApply(organizeFolders)}
-                    disabled={backendDown || organizing}
-                  >
-                    Apply
-                  </Button>
-                )}
+              {organizeFolders !== null && organizeFolders.length > 0 && planIds.length > 0 && (
+                <Button
+                  size="sm"
+                  onClick={() => setConfirmingApply(organizeFolders)}
+                  disabled={backendDown || organizing}
+                >
+                  Apply
+                </Button>
+              )}
             </>
           )}
           <Button size="sm" onClick={() => void addFolder()} disabled={backendDown}>
@@ -351,7 +349,7 @@ export function LibraryPage() {
             {/* Engine-wide, so it sits above the list rather than on a row:
                 there is one pipeline, and pausing pauses all of it. */}
             <IndexingControlPanel />
-            <div className="rounded-lg border border-border/60">
+            <div className="rounded-2xl border border-border/60 bg-card shadow-[var(--shadow-sm)]">
               {sources.map((source) => (
                 <div key={source.id} className="px-4">
                   <LibrarySourceRow

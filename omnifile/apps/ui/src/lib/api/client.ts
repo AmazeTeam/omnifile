@@ -10,6 +10,9 @@ import type {
 export interface SearchOptions {
   strategy?: SearchStrategy;
   topK?: number;
+  /** "document" | "image", or omitted for unfiltered -- Search screen's
+   * All/Documents/Images filter. */
+  sourceType?: "document" | "image";
 }
 
 export interface AskOptions {

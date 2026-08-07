@@ -7,6 +7,74 @@ commit for the full diff and reasoning.
 
 ---
 
+## UI redesign: filterable Search, evidence-first Ask, calmer indexing status
+
+Asked for: adopt a reference video's design philosophy (answer-first with
+collapsed evidence sources, suggested-query chips, calm motion) without
+copying its branding, scoped to what OmniFile's UI already does well per
+`apps/ui/docs/DESIGN_PRINCIPLES.md` — a refinement pass on specific screens,
+not a rewrite.
+
+- **Search gained an All/Documents/Images filter.** The distinguishing field
+  (`source_kind`/`image_index`: whether a chunk is a document's own text or
+  VLM-derived text from an embedded image) already existed on every
+  `SearchResult` and at rest in the chunk store — it was just never threaded
+  through the query path or exposed on the wire. Added `Query.source_type`,
+  filtered post-fusion in `HybridSearchService.search` (post-resolve, not a
+  retriever-level pre-filter — `IRetriever.retrieve()` has no filter
+  parameter, and `source_kind` isn't known until the chunk is resolved; the
+  already-over-fetched `candidate_k` pool is resolved in full when a filter
+  is active, one batched `chunk_store` call, not per-candidate), and
+  re-ranked the filtered results contiguously from 1 so `rank` never reads
+  "#2, #5, #9" after filtering. `sourceType` mirrored on both desktop and
+  cloud's `/search` routes (structurally identical endpoints, same wire
+  shape from `api_shared/wire.py`).
+- **Ask's sources are now a collapsed "Evidence-based sources (N)"
+  disclosure** (was an always-visible list) with a relevance badge per
+  source. The badge is **relative to that answer's own top citation, not a
+  literal reading of `score`** — with the default hybrid strategy, `score`
+  is an RRF fusion score (`weight/(k+rank)`, k=60), so the single best
+  result scores ~0.016. Showing that as "2% match" would read as "barely
+  relevant" for the strongest citation. Normalizing against the citation
+  list's own max gives an honest relative signal instead of a misleading
+  absolute one.
+- **New `Disclosure` primitive** (`components/ui/disclosure.tsx`, built on
+  Radix Collapsible) replaced three independent hand-rolled copies of the
+  same `useState` + `ChevronDownIcon` pattern (Settings' "Advanced" section,
+  Library's indexing "Settings" panel, and Ask's new evidence disclosure).
+- **Library's indexing status card simplified** to status / files remaining
+  / current file / a progress bar, with detailed per-worker counts moved
+  behind the migrated `Disclosure` — all backed by data already exposed by
+  `getIndexStatus`; ETA was **deliberately left out**, since no backend
+  timing/throughput data exists to back an estimate.
+- **New optional "Editorial headings" setting** (Settings, local-only via
+  `useUIStore`'s persist middleware, not backend-persisted — a pure
+  client-rendering preference with nothing for a server round-trip to do)
+  applies a serif face to genuinely major headings app-wide via an explicit
+  `data-heading="display"` opt-in attribute, **not** a blanket `h1`/`h2` CSS
+  selector — several existing `h1`/`h2` elements are small, uppercase,
+  tracked-out section labels, and a blanket selector would have wrongly
+  restyled them.
+- **Home gained suggested-query chips and Search gained a recent-searches
+  list** (new persisted `recent-searches-store.ts`, capped at 8, deliberately
+  its own store rather than folded into the explicitly in-memory-only
+  `useSearchSessionStore`). Both scoped strictly to Documents + Images — the
+  backend doesn't index video/audio/code yet, so no example query or filter
+  option implies a capability that doesn't exist.
+- **Fixed two pre-existing bugs found while implementing the above:**
+  `apiClient.search`'s mock-client wrapper silently dropped its `opts`
+  parameter (only ever forwarded `query`), which would have made the new
+  Search filter a no-op end to end; and the two-line `completedFrom`/
+  `totalFrom` progress helpers were private to `use-library.ts` despite a
+  second caller now needing them — extracted to
+  `features/library/lib/progress.ts` and both call sites updated.
+- **Verified:** `pnpm build`, `pnpm lint` (no new problems — the sole error
+  and four warnings are all pre-existing, in files this change never
+  touched), `pnpm test` 21/21, `tsc -b --noEmit` clean. Backend:
+  `pytest tests/unit` 229/229, `pytest tests/integration` 4/4.
+
+---
+
 ## Indexing can be paused, resumed and tuned from the Library
 
 Asked for: pause/resume that "integrates cleanly with a future job

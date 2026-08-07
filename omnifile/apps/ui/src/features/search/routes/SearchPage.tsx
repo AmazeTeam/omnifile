@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import {
@@ -7,6 +7,7 @@ import {
 } from "@/components/shared/document-preview-dialog";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
+import { SuggestedQueryChip } from "@/components/shared/suggested-query-chip";
 import { Button } from "@/components/ui/button";
 import { NoIndexedContentEmptyState } from "@/features/library/components/NoIndexedContentEmptyState";
 import { useHasIndexedContent } from "@/features/library/hooks/use-has-indexed-content";
@@ -15,10 +16,12 @@ import { InspectorPanel } from "@/features/search/components/InspectorPanel";
 import { ResultsList, resultRowId } from "@/features/search/components/ResultsList";
 import { SearchBar } from "@/features/search/components/SearchBar";
 import { SearchWorkspace } from "@/features/search/components/SearchWorkspace";
+import { SourceTypeTabs } from "@/features/search/components/SourceTypeTabs";
 import { useResultSelection } from "@/features/search/hooks/use-result-selection";
 import { useSearchResults } from "@/features/search/hooks/use-search-results";
 import { groupResultsByFile } from "@/features/search/lib/group-results";
 import { runPlatformAction } from "@/lib/platform-action";
+import { useRecentSearchesStore } from "@/features/search/state/recent-searches-store";
 import { useSearchSessionStore } from "@/features/search/state/search-store";
 import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
@@ -28,16 +31,28 @@ export function SearchPage() {
   const navigate = useNavigate();
   const query = useSearchSessionStore((s) => s.query);
   const setQuery = useSearchSessionStore((s) => s.setQuery);
+  const sourceTypeFilter = useSearchSessionStore((s) => s.sourceTypeFilter);
+  const setSourceTypeFilter = useSearchSessionStore((s) => s.setSourceTypeFilter);
 
   const health = useBackendHealth();
   const cloudModeEnabled = useBackendModeStore((s) => s.cloudModeEnabled);
   const { hasContent, isLoading: contentLoading } = useHasIndexedContent();
   const { sources } = useLibrary();
-  const search = useSearchResults(query);
+  const search = useSearchResults(query, sourceTypeFilter);
+  const recentSearches = useRecentSearchesStore((s) => s.recentSearches);
+  const addRecentSearch = useRecentSearchesStore((s) => s.addRecentSearch);
 
   const groups = groupResultsByFile(search.data ?? []);
   const selection = useResultSelection(search.debouncedQuery, groups.length);
   const selectedGroup = groups[selection.selectedIndex] ?? null;
+
+  // Records once the debounced query actually commits (search.enabled),
+  // not on every keystroke -- same commit point the search request itself
+  // fires from.
+  useEffect(() => {
+    if (search.enabled) addRecentSearch(search.debouncedQuery);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- addRecentSearch is a stable Zustand action
+  }, [search.debouncedQuery, search.enabled]);
 
   // Opening a result lands on the matched passage, highlighted, rather than
   // on page one of the file -- the same thing clicking an Ask citation does.
@@ -129,9 +144,33 @@ export function SearchPage() {
         </div>
       )}
 
+      {/* Stays visible across every query state (loading, error, zero
+          results, results) once there's a query -- not nested inside the
+          success branch only, which would strand a user who filters into a
+          zero-result state with no visible way back to "All". */}
+      {hasQuery && <SourceTypeTabs value={sourceTypeFilter} onValueChange={setSourceTypeFilter} />}
+
       {!hasQuery ? (
-        <div className="flex flex-1 items-center justify-center">
+        <div className="flex flex-1 flex-col items-center justify-center gap-6">
           <EmptyState title="Start typing to search your files" />
+          {recentSearches.length > 0 && (
+            <div className="w-full max-w-md">
+              <h2 className="mb-2 text-center text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                Recent searches
+              </h2>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {recentSearches.map((recent, i) => (
+                  <SuggestedQueryChip
+                    key={recent}
+                    query={recent}
+                    onClick={() => setQuery(recent)}
+                    className="animate-in fade-in-0 slide-in-from-bottom-1"
+                    style={{ animationDelay: `${i * 40}ms` }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : search.isError ? (
         <div className="flex flex-1 items-center justify-center">
@@ -168,6 +207,7 @@ export function SearchPage() {
               selectedIndex={selection.selectedIndex}
               onSelect={selection.setSelectedIndex}
               onOpen={openIndex}
+              onReveal={revealIndex}
               loading={isInitialLoad}
               stale={search.isFetching && !isInitialLoad}
             />

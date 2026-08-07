@@ -1,11 +1,5 @@
 import { useState } from "react";
-import {
-  ChevronDownIcon,
-  ImageOffIcon,
-  Loader2Icon,
-  RefreshCwIcon,
-  XIcon,
-} from "lucide-react";
+import { ChevronDownIcon, ImageOffIcon, Loader2Icon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { IconButton } from "@/components/shared/icon-button";
 import { StatusBadge } from "@/components/shared/status-badge";
@@ -76,7 +70,7 @@ export function LibrarySourceRow({
     source.progress != null ? Math.min(100, Math.max(0, Math.round(source.progress * 100))) : null;
 
   return (
-    <div className="border-b border-border/60 py-3 last:border-b-0">
+    <div className="border-b border-border/60 py-4 last:border-b-0">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
         <div className="min-w-40 flex-1 basis-40">
           <div className="flex items-center gap-2">
@@ -139,7 +133,10 @@ export function LibrarySourceRow({
                 )}
               </div>
               {detail.currentFile && (
-                <p className="truncate font-mono text-[11px] text-muted-foreground" title={detail.currentFile}>
+                <p
+                  className="truncate font-mono text-[11px] text-muted-foreground"
+                  title={detail.currentFile}
+                >
                   {fileNameOf(detail.currentFile)}
                 </p>
               )}

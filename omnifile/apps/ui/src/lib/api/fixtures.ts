@@ -81,6 +81,8 @@ export const SEARCH_RESULTS: SearchResult[] = [
     path: "D:\\Shared\\Compliance\\Vendor_Renewal_Policy.pdf",
     modifiedAt: "2026-07-18T00:00:00Z",
     indexedAt: "2026-07-21T09:12:00Z",
+    sourceKind: "text",
+    imageIndex: -1,
   },
   // Second chunk from the SAME file as above (job_a1) -- demonstrates why
   // results are grouped by file rather than shown as a flat list; without
@@ -99,6 +101,8 @@ export const SEARCH_RESULTS: SearchResult[] = [
     path: "D:\\Shared\\Compliance\\Vendor_Renewal_Policy.pdf",
     modifiedAt: "2026-07-18T00:00:00Z",
     indexedAt: "2026-07-21T09:12:00Z",
+    sourceKind: "text",
+    imageIndex: -1,
   },
   {
     vectorId: 1002,
@@ -112,6 +116,8 @@ export const SEARCH_RESULTS: SearchResult[] = [
     path: "D:\\Shared\\Compliance\\Master_Services_Agreement.pdf",
     modifiedAt: "2026-06-02T00:00:00Z",
     indexedAt: "2026-07-21T09:12:00Z",
+    sourceKind: "text",
+    imageIndex: -1,
   },
 ];
 
@@ -138,6 +144,7 @@ export const ASK_CITATIONS: Citation[] = [
     path: "D:\\Shared\\Compliance\\Vendor_Renewal_Policy.pdf",
     pageNumber: 4,
     sectionTitle: "Renewal Review Process",
+    score: 0.913,
   },
 ];
 

@@ -40,6 +40,13 @@ interface UIState {
   zoomIn: () => void;
   zoomOut: () => void;
   resetZoom: () => void;
+
+  /** Global body typeface. Applied to the document root by use-typography.ts.
+   * Independent of light/dark theme -- a reading-style preference, not a
+   * color-scheme one. Display headings (data-heading="display") stay serif
+   * regardless of this setting; see index.css. */
+  typography: "sans" | "serif";
+  setTypography: (typography: "sans" | "serif") => void;
 }
 
 export const useUIStore = create<UIState>()(
@@ -54,20 +61,24 @@ export const useUIStore = create<UIState>()(
       zoom: DEFAULT_ZOOM,
       setZoom: (zoom) =>
         set({
-          zoom: Math.min(
-            ZOOM_LEVELS[ZOOM_LEVELS.length - 1],
-            Math.max(ZOOM_LEVELS[0], zoom)
-          ),
+          zoom: Math.min(ZOOM_LEVELS[ZOOM_LEVELS.length - 1], Math.max(ZOOM_LEVELS[0], zoom)),
         }),
       zoomIn: () => set((s) => ({ zoom: stepZoom(s.zoom, 1) })),
       zoomOut: () => set((s) => ({ zoom: stepZoom(s.zoom, -1) })),
       resetZoom: () => set({ zoom: DEFAULT_ZOOM }),
+
+      typography: "sans",
+      setTypography: (typography) => set({ typography }),
     }),
     {
       name: "omnifile-ui-state",
       // Only durable preferences are persisted across launches; transient UI
       // (palette open/closed) should always start closed.
-      partialize: (state) => ({ navCollapsed: state.navCollapsed, zoom: state.zoom }),
+      partialize: (state) => ({
+        navCollapsed: state.navCollapsed,
+        zoom: state.zoom,
+        typography: state.typography,
+      }),
     }
   )
 );

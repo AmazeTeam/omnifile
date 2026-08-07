@@ -22,7 +22,7 @@ export function SearchWorkspace({ resultsPane, inspectorPane }: SearchWorkspaceP
   });
 
   return (
-    <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+    <div className="min-h-0 flex-1 overflow-hidden rounded-2xl border border-border bg-card shadow-[var(--shadow-md)]">
       <ResizablePanelGroup defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged}>
         <ResizablePanel id="results" defaultSize="42" minSize="28" maxSize="60">
           {resultsPane}

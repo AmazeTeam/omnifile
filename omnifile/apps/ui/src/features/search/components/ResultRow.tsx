@@ -1,3 +1,7 @@
+import { EyeIcon, FolderOpenIcon } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
 import { extensionOf, fileNameOf, fileTypeOf, isImagePath } from "@/features/search/lib/file-type";
 import type { GroupedSearchResult } from "@/features/search/lib/group-results";
 import { highlightMatches } from "@/features/search/lib/highlight";
@@ -13,9 +17,35 @@ interface ResultRowProps {
   selected: boolean;
   onSelect: () => void;
   onOpen: () => void;
+  onReveal: () => void;
+  /** Relative to the current result set's own top match, same reasoning as
+   * Ask's evidence-source badges (see AskEntry.tsx) -- score is an RRF
+   * fusion score under the default hybrid strategy, not a 0-1 confidence,
+   * so a literal reading would be misleading. Omitted (no badge) when the
+   * set's max score is 0. */
+  matchPercent: number | null;
 }
 
-export function ResultRow({ id, group, query, selected, onSelect, onOpen }: ResultRowProps) {
+/**
+ * Visual-overhaul pass: each result reads as its own object (Card's
+ * rounded-xl/shadow-sm), not a plain flat row -- but deliberately *not*
+ * Card's hover-lift/glow treatment (`interactive`), which is tuned for a
+ * grid of destinations (Home) and would read as jittery inside a dense,
+ * continuously-scrolling list. Selection/hover stay the row's own
+ * background + accent-bar treatment, layered on top of Card's base
+ * shadow/radius. Hover reveals Open/Reveal quick actions -- previously
+ * only reachable via double-click or the global Ctrl/Cmd+Enter shortcut.
+ */
+export function ResultRow({
+  id,
+  group,
+  query,
+  selected,
+  onSelect,
+  onOpen,
+  onReveal,
+  matchPercent,
+}: ResultRowProps) {
   const path = group.best.path;
   const fileType = fileTypeOf(path);
   const isImage = isImagePath(path);
@@ -32,8 +62,7 @@ export function ResultRow({ id, group, query, selected, onSelect, onOpen }: Resu
     // everything a keyboard user needs. Click/double-click here are the
     // mouse-only equivalent of that same interaction, not a separate,
     // independently-focusable control.
-    // eslint-disable-next-line jsx-a11y/click-events-have-key-events
-    <div
+    <Card
       id={id}
       role="option"
       aria-selected={selected}
@@ -41,7 +70,7 @@ export function ResultRow({ id, group, query, selected, onSelect, onOpen }: Resu
       onClick={onSelect}
       onDoubleClick={onOpen}
       className={cn(
-        "flex cursor-default gap-3 rounded-lg p-3 transition-colors duration-fast ease-standard",
+        "group/row flex cursor-default gap-3 p-3.5 transition-colors duration-fast ease-standard",
         selected ? "bg-accent/10 shadow-[inset_2px_0_0_var(--accent)]" : "hover:bg-muted/70"
       )}
     >
@@ -50,12 +79,12 @@ export function ResultRow({ id, group, query, selected, onSelect, onOpen }: Resu
           src={thumbnailUrl}
           alt=""
           aria-hidden="true"
-          className="size-11 shrink-0 rounded-md border border-border/60 object-cover"
+          className="size-12 shrink-0 rounded-lg border border-border/60 object-cover"
         />
       ) : (
         <span
           className={cn(
-            "flex size-11 shrink-0 items-center justify-center rounded-md",
+            "flex size-12 shrink-0 items-center justify-center rounded-lg",
             fileType.badgeClassName
           )}
         >
@@ -64,13 +93,46 @@ export function ResultRow({ id, group, query, selected, onSelect, onOpen }: Resu
       )}
 
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex items-baseline gap-2">
+        <div className="flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
             {fileNameOf(path)}
           </span>
           <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[0.6rem] font-semibold text-muted-foreground uppercase">
             {extensionOf(path) || fileType.label}
           </span>
+          {matchPercent !== null && (
+            <Badge variant="secondary" className="shrink-0">
+              {matchPercent}%
+            </Badge>
+          )}
+          {/* Hover quick actions -- adds a mouse-accessible path to Open/
+              Reveal without touching the existing double-click/Ctrl+Enter
+              behavior. Hidden until hover/focus-within so the row stays
+              visually calm at rest. */}
+          <div className="ml-1 flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-fast ease-standard group-hover/row:opacity-100">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpen();
+              }}
+              title="Open"
+              className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <EyeIcon className="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onReveal();
+              }}
+              title="Reveal in folder"
+              className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <FolderOpenIcon className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         {snippets.map((chunk) => (
@@ -100,6 +162,6 @@ export function ResultRow({ id, group, query, selected, onSelect, onOpen }: Resu
           </span>
         </div>
       </div>
-    </div>
+    </Card>
   );
 }

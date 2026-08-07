@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import {
   CheckIcon,
-  ChevronDownIcon,
   CircleAlertIcon,
   CheckCircle2Icon,
   Loader2Icon,
@@ -12,6 +11,8 @@ import {
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Disclosure, DisclosureContent, DisclosureTrigger } from "@/components/ui/disclosure";
 import { ErrorState } from "@/components/shared/error-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,6 +23,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { AccountStatus } from "@/features/settings/components/AccountStatus";
 import { CloudModeToggle } from "@/features/settings/components/CloudModeToggle";
@@ -37,6 +39,7 @@ import {
 } from "@/lib/api/real-settings";
 import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
+import { useUIStore } from "@/state/ui-store";
 import { cn } from "@/lib/utils";
 
 const OLLAMA_DEFAULT_MODEL = "llama3.1";
@@ -185,6 +188,8 @@ export function SettingsPage() {
   const backendDown = !health.isLoading && !health.data?.reachable;
   const { theme, setTheme } = useTheme();
   const { account } = useCloudAccount();
+  const typography = useUIStore((s) => s.typography);
+  const setTypography = useUIStore((s) => s.setTypography);
 
   // Desktop always has "current config" (one process-wide AnswerService);
   // cloud only does once a tenant exists, i.e. once someone's signed in --
@@ -212,7 +217,6 @@ export function SettingsPage() {
   const [fieldStatus, setFieldStatus] = useState<Partial<Record<FieldKey, FieldSaveStatus>>>({});
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<NumericFieldKey, string>>>({});
   const [liveMessage, setLiveMessage] = useState("");
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [testing, setTesting] = useState(false);
 
@@ -226,7 +230,11 @@ export function SettingsPage() {
    * the value is actually acceptable. Previously any typed value went straight
    * to the backend on blur, so an out-of-range one was only rejected after a
    * round trip -- or silently accepted. */
-  function saveNumeric(field: NumericFieldKey, raw: string, toPartial: (n: number) => Partial<Settings>) {
+  function saveNumeric(
+    field: NumericFieldKey,
+    raw: string,
+    toPartial: (n: number) => Partial<Settings>
+  ) {
     const error = validateNumeric(field, raw);
     setFieldErrors((s) => ({ ...s, [field]: error ?? undefined }));
     if (error) {
@@ -298,54 +306,90 @@ export function SettingsPage() {
         {liveMessage}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-6">
-        <section className="max-w-lg">
-          <h2 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-            General
-          </h2>
-          <Field label="Theme" htmlFor="theme-select">
-            <Select value={theme} onValueChange={setTheme}>
-              <SelectTrigger id="theme-select" className="w-40">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="light">Light</SelectItem>
-                <SelectItem value="dark">Dark</SelectItem>
-                <SelectItem value="system">System</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field label="Interface scale" htmlFor="zoom-control">
-            <div id="zoom-control">
-              <ZoomControl />
-            </div>
-          </Field>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Also available anywhere with{" "}
-            <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
-              Ctrl
-            </kbd>{" "}
-            +{" "}
-            <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
-              +
-            </kbd>{" "}
-            /{" "}
-            <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
-              −
-            </kbd>{" "}
-            /{" "}
-            <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
-              0
-            </kbd>
-            .
-          </p>
-        </section>
+      <div className="flex flex-1 flex-col gap-6 overflow-y-auto p-6">
+        <Card className="max-w-lg">
+          <CardHeader>
+            <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              General
+            </h2>
+          </CardHeader>
+          <CardContent>
+            <Field label="Theme" htmlFor="theme-select">
+              <Select value={theme} onValueChange={setTheme}>
+                <SelectTrigger id="theme-select" className="w-40">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="light">Light</SelectItem>
+                  <SelectItem value="dark">Dark</SelectItem>
+                  <SelectItem value="system">System</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label="Interface scale" htmlFor="zoom-control">
+              <div id="zoom-control">
+                <ZoomControl />
+              </div>
+            </Field>
+            <Field
+              label="Typography"
+              htmlFor="typography-switch"
+              helper="Applies everywhere, immediately. Code and file paths always stay monospace."
+            >
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={cn(
+                    "text-xs",
+                    typography === "sans" ? "font-medium text-foreground" : "text-muted-foreground"
+                  )}
+                >
+                  Sans Serif
+                </span>
+                <Switch
+                  id="typography-switch"
+                  checked={typography === "serif"}
+                  onCheckedChange={(checked) => setTypography(checked ? "serif" : "sans")}
+                  aria-label="Toggle serif typography"
+                />
+                <span
+                  className={cn(
+                    "font-serif text-xs",
+                    typography === "serif" ? "font-medium text-foreground" : "text-muted-foreground"
+                  )}
+                >
+                  Serif
+                </span>
+              </div>
+            </Field>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Also available anywhere with{" "}
+              <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
+                Ctrl
+              </kbd>{" "}
+              +{" "}
+              <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
+                +
+              </kbd>{" "}
+              /{" "}
+              <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
+                −
+              </kbd>{" "}
+              /{" "}
+              <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
+                0
+              </kbd>
+              .
+            </p>
+          </CardContent>
+        </Card>
 
-        <section className="mt-8 max-w-lg">
-          <h2 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-            Cloud / Connections
-          </h2>
-          <div className="flex flex-col gap-3">
+        <Card className="max-w-lg">
+          <CardHeader>
+            <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              Cloud / Connections
+            </h2>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
             <CloudModeToggle />
             {cloudModeEnabled && (
               <>
@@ -353,214 +397,213 @@ export function SettingsPage() {
                 <DriveConnectionCard />
               </>
             )}
-          </div>
-        </section>
+          </CardContent>
+        </Card>
 
         {backendDown && (
           <ErrorState
-            className="mt-8 max-w-md"
+            className="max-w-md"
             title="Backend unavailable"
             description="AI and retrieval settings need the backend -- appearance and Cloud/Connections above still work offline."
           />
         )}
 
         {!backendDown && settingsAvailable && (
-          <section className="mt-8 max-w-lg">
-            <h2 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              AI
-            </h2>
-
-            {isLoading || !draft ? (
-              <p className="text-sm text-muted-foreground">Loading current configuration…</p>
-            ) : (
-              <div className="flex flex-col gap-3">
-                <Field label="Provider" htmlFor="provider-select" status={fieldStatus.provider}>
-                  <Select
-                    value={draft.provider}
-                    onValueChange={switchProvider}
-                    disabled={switchingProvider}
-                  >
-                    <SelectTrigger id="provider-select" className="w-40">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="groq">Groq (cloud)</SelectItem>
-                      <SelectItem value="ollama">Ollama (local)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-
-                {draft.provider === "groq" && (
-                  <Field label="API key">
-                    <StatusBadge tone={draft.apiKeyPresent ? "success" : "danger"}>
-                      {draft.apiKeyPresent ? "GROQ_API_KEY loaded" : "GROQ_API_KEY missing"}
-                    </StatusBadge>
+          <Card className="max-w-lg">
+            <CardHeader>
+              <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                AI
+              </h2>
+            </CardHeader>
+            <CardContent>
+              {isLoading || !draft ? (
+                <p className="text-sm text-muted-foreground">Loading current configuration…</p>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <Field label="Provider" htmlFor="provider-select" status={fieldStatus.provider}>
+                    <Select
+                      value={draft.provider}
+                      onValueChange={switchProvider}
+                      disabled={switchingProvider}
+                    >
+                      <SelectTrigger id="provider-select" className="w-40">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="groq">Groq (cloud)</SelectItem>
+                        <SelectItem value="ollama">Ollama (local)</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </Field>
-                )}
 
-                {draft.provider === "ollama" && (
-                  <Field label="Base URL" htmlFor="base-url-input" status={fieldStatus.baseUrl}>
+                  {draft.provider === "groq" && (
+                    <Field label="API key">
+                      <StatusBadge tone={draft.apiKeyPresent ? "success" : "danger"}>
+                        {draft.apiKeyPresent ? "GROQ_API_KEY loaded" : "GROQ_API_KEY missing"}
+                      </StatusBadge>
+                    </Field>
+                  )}
+
+                  {draft.provider === "ollama" && (
+                    <Field label="Base URL" htmlFor="base-url-input" status={fieldStatus.baseUrl}>
+                      <Input
+                        id="base-url-input"
+                        key={draft.baseUrl}
+                        defaultValue={draft.baseUrl}
+                        onBlur={(e) => void save("baseUrl", { baseUrl: e.target.value })}
+                        disabled={switchingProvider}
+                        className="h-8 text-sm"
+                      />
+                    </Field>
+                  )}
+
+                  <Field label="Model" htmlFor="model-input" status={fieldStatus.model}>
                     <Input
-                      id="base-url-input"
-                      key={draft.baseUrl}
-                      defaultValue={draft.baseUrl}
-                      onBlur={(e) => void save("baseUrl", { baseUrl: e.target.value })}
+                      id="model-input"
+                      key={draft.model}
+                      defaultValue={draft.model}
+                      onBlur={(e) => void save("model", { model: e.target.value })}
+                      list={draft.provider === "groq" ? "groq-model-presets" : undefined}
                       disabled={switchingProvider}
                       className="h-8 text-sm"
                     />
+                    {draft.provider === "groq" && (
+                      <datalist id="groq-model-presets">
+                        {GROQ_MODEL_PRESETS.map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                    )}
                   </Field>
-                )}
 
-                <Field label="Model" htmlFor="model-input" status={fieldStatus.model}>
-                  <Input
-                    id="model-input"
-                    key={draft.model}
-                    defaultValue={draft.model}
-                    onBlur={(e) => void save("model", { model: e.target.value })}
-                    list={draft.provider === "groq" ? "groq-model-presets" : undefined}
-                    disabled={switchingProvider}
-                    className="h-8 text-sm"
-                  />
-                  {draft.provider === "groq" && (
-                    <datalist id="groq-model-presets">
-                      {GROQ_MODEL_PRESETS.map((m) => (
-                        <option key={m} value={m} />
-                      ))}
-                    </datalist>
-                  )}
-                </Field>
-
-                <Field
-                  label="Temperature"
-                  htmlFor="temperature-input"
-                  status={fieldStatus.temperature}
-                  error={fieldErrors.temperature}
-                  helper="Lower is more focused and consistent; higher is more varied. Range 0–2."
-                >
-                  <Input
-                    id="temperature-input"
-                    type="number"
-                    min={NUMERIC_BOUNDS.temperature.min}
-                    max={NUMERIC_BOUNDS.temperature.max}
-                    step={0.1}
-                    defaultValue={draft.temperature}
-                    onBlur={(e) =>
-                      saveNumeric("temperature", e.target.value, (n) => ({ temperature: n }))
-                    }
-                    disabled={switchingProvider}
-                    className="h-8 w-24 text-sm"
-                  />
-                </Field>
-
-                <div className="mt-1 flex items-center gap-3">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void runTestConnection()}
-                    disabled={testing || switchingProvider}
+                  <Field
+                    label="Temperature"
+                    htmlFor="temperature-input"
+                    status={fieldStatus.temperature}
+                    error={fieldErrors.temperature}
+                    helper="Lower is more focused and consistent; higher is more varied. Range 0–2."
                   >
-                    {testing ? "Testing…" : "Test connection"}
-                  </Button>
-                  {testResult && (
-                    <span
-                      role="status"
-                      aria-live="polite"
-                      className={cn(
-                        "flex items-center gap-1.5 text-xs",
-                        testResult.success ? "text-success" : "text-destructive"
-                      )}
+                    <Input
+                      id="temperature-input"
+                      type="number"
+                      min={NUMERIC_BOUNDS.temperature.min}
+                      max={NUMERIC_BOUNDS.temperature.max}
+                      step={0.1}
+                      defaultValue={draft.temperature}
+                      onBlur={(e) =>
+                        saveNumeric("temperature", e.target.value, (n) => ({ temperature: n }))
+                      }
+                      disabled={switchingProvider}
+                      className="h-8 w-24 text-sm"
+                    />
+                  </Field>
+
+                  <div className="mt-1 flex items-center gap-3">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void runTestConnection()}
+                      disabled={testing || switchingProvider}
                     >
-                      {testResult.success ? (
-                        <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                      ) : (
-                        <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                      )}
-                      {testResult.message}
-                    </span>
-                  )}
+                      {testing ? "Testing…" : "Test connection"}
+                    </Button>
+                    {testResult && (
+                      <span
+                        role="status"
+                        aria-live="polite"
+                        className={cn(
+                          "flex items-center gap-1.5 text-xs",
+                          testResult.success ? "text-success" : "text-destructive"
+                        )}
+                      >
+                        {testResult.success ? (
+                          <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                        )}
+                        {testResult.message}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
-          </section>
+              )}
+            </CardContent>
+          </Card>
         )}
 
         {!backendDown && settingsAvailable && draft && (
-          <section className="mt-8 max-w-lg">
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              aria-expanded={advancedOpen}
-              aria-controls="advanced-settings-panel"
-              className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase"
-            >
-              <ChevronDownIcon
-                className={cn("size-3.5 transition-transform", advancedOpen && "rotate-180")}
-                aria-hidden="true"
-              />
-              Advanced
-            </button>
-            {advancedOpen && (
-              <div id="advanced-settings-panel" className="mt-3 flex flex-col gap-3">
-                <Field
-                  label="Max answer tokens"
-                  htmlFor="max-tokens-input"
-                  status={fieldStatus.maxTokens}
-                  error={fieldErrors.maxTokens}
-                  helper={`Longest answer the model may produce. Range ${NUMERIC_BOUNDS.maxTokens.label}.`}
-                >
-                  <Input
-                    id="max-tokens-input"
-                    type="number"
-                    min={NUMERIC_BOUNDS.maxTokens.min}
-                    max={NUMERIC_BOUNDS.maxTokens.max}
-                    defaultValue={draft.maxTokens}
-                    onBlur={(e) =>
-                      saveNumeric("maxTokens", e.target.value, (n) => ({ maxTokens: n }))
-                    }
-                    className="h-8 w-28 text-sm"
-                  />
-                </Field>
-                <Field
-                  label="Context budget"
-                  htmlFor="context-tokens-input"
-                  status={fieldStatus.contextTokens}
-                  error={fieldErrors.contextTokens}
-                  helper={`Maximum tokens of retrieved context sent to the model per answer. Range ${NUMERIC_BOUNDS.contextTokens.label} — keep it below your model's context window.`}
-                >
-                  <Input
-                    id="context-tokens-input"
-                    type="number"
-                    min={NUMERIC_BOUNDS.contextTokens.min}
-                    max={NUMERIC_BOUNDS.contextTokens.max}
-                    defaultValue={draft.contextTokens}
-                    onBlur={(e) =>
-                      saveNumeric("contextTokens", e.target.value, (n) => ({ contextTokens: n }))
-                    }
-                    className="h-8 w-28 text-sm"
-                  />
-                </Field>
-                <Field
-                  label="Default results"
-                  htmlFor="default-top-k-input"
-                  status={fieldStatus.defaultTopK}
-                  error={fieldErrors.defaultTopK}
-                  helper={`Number of results returned when a search doesn't specify a count. Range ${NUMERIC_BOUNDS.defaultTopK.label}.`}
-                >
-                  <Input
-                    id="default-top-k-input"
-                    type="number"
-                    min={NUMERIC_BOUNDS.defaultTopK.min}
-                    max={NUMERIC_BOUNDS.defaultTopK.max}
-                    defaultValue={draft.defaultTopK}
-                    onBlur={(e) =>
-                      saveNumeric("defaultTopK", e.target.value, (n) => ({ defaultTopK: n }))
-                    }
-                    className="h-8 w-28 text-sm"
-                  />
-                </Field>
-              </div>
-            )}
-          </section>
+          <Card className="max-w-lg">
+            <CardContent className="pt-5">
+              <Disclosure>
+                <DisclosureTrigger className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Advanced
+                </DisclosureTrigger>
+                <DisclosureContent>
+                  <div className="mt-3 flex flex-col gap-3">
+                    <Field
+                      label="Max answer tokens"
+                      htmlFor="max-tokens-input"
+                      status={fieldStatus.maxTokens}
+                      error={fieldErrors.maxTokens}
+                      helper={`Longest answer the model may produce. Range ${NUMERIC_BOUNDS.maxTokens.label}.`}
+                    >
+                      <Input
+                        id="max-tokens-input"
+                        type="number"
+                        min={NUMERIC_BOUNDS.maxTokens.min}
+                        max={NUMERIC_BOUNDS.maxTokens.max}
+                        defaultValue={draft.maxTokens}
+                        onBlur={(e) =>
+                          saveNumeric("maxTokens", e.target.value, (n) => ({ maxTokens: n }))
+                        }
+                        className="h-8 w-28 text-sm"
+                      />
+                    </Field>
+                    <Field
+                      label="Context budget"
+                      htmlFor="context-tokens-input"
+                      status={fieldStatus.contextTokens}
+                      error={fieldErrors.contextTokens}
+                      helper={`Maximum tokens of retrieved context sent to the model per answer. Range ${NUMERIC_BOUNDS.contextTokens.label} — keep it below your model's context window.`}
+                    >
+                      <Input
+                        id="context-tokens-input"
+                        type="number"
+                        min={NUMERIC_BOUNDS.contextTokens.min}
+                        max={NUMERIC_BOUNDS.contextTokens.max}
+                        defaultValue={draft.contextTokens}
+                        onBlur={(e) =>
+                          saveNumeric("contextTokens", e.target.value, (n) => ({
+                            contextTokens: n,
+                          }))
+                        }
+                        className="h-8 w-28 text-sm"
+                      />
+                    </Field>
+                    <Field
+                      label="Default results"
+                      htmlFor="default-top-k-input"
+                      status={fieldStatus.defaultTopK}
+                      error={fieldErrors.defaultTopK}
+                      helper={`Number of results returned when a search doesn't specify a count. Range ${NUMERIC_BOUNDS.defaultTopK.label}.`}
+                    >
+                      <Input
+                        id="default-top-k-input"
+                        type="number"
+                        min={NUMERIC_BOUNDS.defaultTopK.min}
+                        max={NUMERIC_BOUNDS.defaultTopK.max}
+                        defaultValue={draft.defaultTopK}
+                        onBlur={(e) =>
+                          saveNumeric("defaultTopK", e.target.value, (n) => ({ defaultTopK: n }))
+                        }
+                        className="h-8 w-28 text-sm"
+                      />
+                    </Field>
+                  </div>
+                </DisclosureContent>
+              </Disclosure>
+            </CardContent>
+          </Card>
         )}
       </div>
     </div>
