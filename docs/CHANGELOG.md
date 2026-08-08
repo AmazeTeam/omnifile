@@ -7,6 +7,82 @@ commit for the full diff and reasoning.
 
 ---
 
+## File identity is now stable across edits and renames
+
+A design review of the re-indexing/change-detection model turned up a real
+bug: `job_id` was derived from file content, which broke the exact thing it
+exists to support.
+
+- **Root cause.** `discoverer/domain/hashing.py`'s `compute_file_hash`
+  hashed `size + mtime + first 8KB of content`, and that value *was*
+  `job_id` — the `metadata` table's primary key, and the seed every chunk
+  and vector id is deterministically derived from
+  (`chunk_vector_id(job_id, image_index, chunk_index)`). Two consequences,
+  both silent: editing a file's content changes `job_id`, so the previous
+  version's `metadata`/`chunks`/`vectors` rows were never cleaned up —
+  **every real edit left a stale, permanent duplicate index entry behind**
+  (only the transient `jobs` row was ever cleared, per an existing comment
+  in `JobsBuffer.save`). And because a rename doesn't change content,
+  `job_id` stayed the same, discovery's `exists(job_id)` check skipped it,
+  and the old `path` column was **never updated** — search, citations, and
+  "Open file" kept pointing at a location that no longer existed. Separately,
+  the 8KB-prefix hash could miss a real edit deep in a large file when size
+  and mtime didn't move (a tool that preserves timestamps), which is a
+  false-negative, not just a slow path.
+- **Fix.** `job_id` is now an opaque surrogate key (`uuid4().hex`), minted
+  once and never recomputed. Identity moved to `MetadataDB`, matched by a
+  new normalized-path column (`path_normalized`, unique-indexed — handles
+  Windows silently stripping trailing dots/spaces from filenames, and
+  case-insensitive-but-case-preserving filesystems). A new `content_hash`
+  column (full file content, streamed — not the old 8KB-prefix trick) is
+  used *only* for change detection, never identity. Discovery
+  (`DiscoveryProducer.seed`) now runs a cost-ordered funnel per file:
+  unchanged size/mtime → skip; changed stat but same content hash → update
+  the stored stat, skip; content hash changed → re-index **under the same
+  `job_id`**, after clearing its existing chunks/vectors first (an upsert
+  alone can't remove chunks that no longer exist if the new version is
+  shorter — a shrunk document would otherwise leave stale trailing chunks
+  forever). A file with no path match is resolved only after the whole scan
+  finishes: if it shares a content hash with a path that vanished from the
+  same scan, it's a rename (`MetadataDB.update_path` — the same method the
+  organization agent already used for its own moves), not a new file; two
+  files that happen to share content while both stay present are correctly
+  kept as distinct entries, not merged.
+- **Also added:** a `pages(job_id, page_number, content_hash)` table,
+  populated by `StorageWorker` from chunk text it already has (no extra
+  extraction pass). **Collection only** — nothing yet skips re-processing an
+  unchanged page on re-index, because that needs each page's `chunk_index`
+  range to stay fixed regardless of how many chunks neighbouring pages
+  produce, which the pipeline doesn't guarantee today (`chunk_index` is a
+  running counter across a whole document's pages). Editing one page of a
+  large PDF still re-embeds the whole document; the hash data exists now so
+  that fix won't need a second schema migration later.
+- **Debounce** (`WorkerConfig.discovery_debounce_seconds`) exists to skip a
+  file that's still mid-write, but defaults to **off** (`0.0`) — this
+  pipeline is a one-shot manual scan (Add folder / Sync now), not a live
+  watcher, and a nonzero default made the common case worse (save a file,
+  click Sync, it silently doesn't appear for several seconds) to guard
+  against a scenario that mainly applies to continuous file-event watching,
+  which doesn't exist here. Caught by the integration suite itself: the
+  first version of this change (5s default) broke 4 existing tests because
+  freshly-created test fixtures were always "recently modified."
+- **Nothing else in the pipeline changed.** Extraction, image/VLM analysis,
+  embedding, and all of `modules/retrieval/` only ever operate on whatever
+  `job_id` they're handed — none of them care how it was generated. Zero
+  changes to any of those files; only discovery, the `MetadataDB`
+  port/adapter, and the storage stage's new page-hash write changed.
+- **Verified:** `tests/integration/test_text_pipeline.py` and
+  `test_image_pipeline.py` (unmodified) pass — the whole existing
+  discover→extract→embed→store→retrieve path is unaffected. New
+  `tests/integration/test_stable_identity.py`: a real content edit reuses
+  the same `job_id` and leaves no stale trailing chunks when the new content
+  is shorter; a real rename preserves both `job_id` and every existing
+  vector id (zero re-embedding); two files with identical content at
+  different paths stay two distinct entries. Full suite: 231 passed, 19
+  skipped.
+
+---
+
 ## Opening an Ask citation on a slide jumped to the wrong page
 
 Search opened .pptx results correctly while Ask, on the same document, landed

@@ -59,6 +59,22 @@ class WorkerConfig:
     # Poll cadence: idle wait (seconds) a stage worker sleeps when no job is claimable.
     poll_interval_seconds: float = 1.0
 
+    # Discovery skips a file whose mtime is more recent than this many seconds
+    # ago -- it may still be mid-write (a plain in-place overwrite, not
+    # necessarily an atomic temp-file-then-rename save). Picked up on the next
+    # scan once it settles.
+    #
+    # Defaults OFF (0 = disabled). This pipeline is a one-shot manual scan
+    # (Add folder / Sync now), not a continuously-running watcher -- the
+    # scenario this guards against (catching a file mid-keystroke-by-
+    # keystroke edit) mostly applies to a live watcher reacting to every save
+    # event, which this codebase doesn't have. A nonzero default here instead
+    # made the common case worse: click Sync right after finishing an edit,
+    # and the file you just saved silently doesn't show up for several
+    # seconds. Set explicitly (e.g. by a future live-watcher caller) rather
+    # than defaulted on.
+    discovery_debounce_seconds: float = 0.0
+
     # Per-stage worker counts (how many concurrent run_once loops per stage).
     extract_workers: int = 1
     image_analysis_workers: int = 2

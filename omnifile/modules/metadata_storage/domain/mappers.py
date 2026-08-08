@@ -49,6 +49,9 @@ def row_to_record(job_id: str, row: dict) -> MetadataRecord:
         inferred=inferred,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        path_normalized=row.get("path_normalized"),
+        content_hash=row.get("content_hash"),
+        extracted_text_hash=row.get("extracted_text_hash"),
     )
 
 

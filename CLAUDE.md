@@ -54,6 +54,23 @@ validate → call a service → shape a response, it is in the wrong place.
   `Number.MAX_SAFE_INTEGER`. Any id crossing the API boundary must be a
   **string**, or the frontend silently rounds it. Judging buttons once appeared
   to do nothing for exactly this reason.
+- **`job_id` is an opaque `uuid4`, not derivable from a file at all.** It used
+  to be a hash of content+size+mtime, which meant every real edit minted a new
+  `job_id` and the previous version's metadata/chunks/vectors were never
+  cleaned up — permanent duplicates on every edit, and a rename was invisible
+  since the stale row's `path` just sat there forever. If you find code (or a
+  doc) that recomputes `job_id` from a path or file content to look something
+  up, that code predates the fix and is wrong — use
+  `MetadataDB.get_by_path`/`get_by_job_id` instead. See
+  `docs/indexing/pipeline/1.discovery.md` for the current identity/change-
+  detection mechanism.
+- **Per-page PDF content hashes are collected but not yet consumed.**
+  `StorageWorker` writes one hash per page to the `pages` table at no extra
+  extraction cost, but nothing skips re-processing an unchanged page yet —
+  `chunk_index` is a running counter across a whole document's pages
+  (`ExtractionWorker`), so re-chunking one page can shift every later page's
+  indices, and that has to be fixed first. Don't assume editing one page of a
+  large PDF is cheap yet; it re-embeds the whole document.
 - **`load_local_env()` uses `override=True`.** `.env` beats exported environment
   variables. Deliberate, but it inverts the usual expectation.
 - **Vite reads env only from `omnifile/apps/ui/`,** never the repo root. The two
@@ -100,6 +117,20 @@ Corpus Evaluation (your own documents → LLM-generated queries, human judgments
 plus an LLM **Auto Judge** whose labels are always suggestions and always
 editable). Metrics are nDCG@k, P@k, Hit Rate@k, MRR. Only `human` judgments are
 authoritative. `benchmarks/README.md` is the reference.
+
+**Stable file identity (2026-08).** `job_id` changed from a content-derived
+hash to an opaque surrogate key (`uuid4`), minted once and never recomputed —
+the earlier scheme silently duplicated a file's index entry on every real
+edit and couldn't detect a rename at all. Discovery now runs a cost-ordered
+funnel per file (unchanged → touched-but-identical → really changed → new-
+or-renamed), re-indexes a changed file under its *existing* `job_id` after
+clearing its old chunks/vectors, and detects a rename via content-hash
+matching against paths that vanished from the same scan (reusing
+`MetadataDB.update_path`, not a new mechanism). Per-page PDF hashing ships as
+data collection only — see the note above. Debounce defaults **off**: this
+pipeline is a one-shot scan, not a live watcher, so a nonzero default only
+made "save, then click Sync" feel broken. See
+`docs/indexing/pipeline/1.discovery.md` and `docs/CHANGELOG.md`.
 
 ## Working in the repo
 

@@ -452,6 +452,7 @@ class StorageWorker:
             self._persist_metadata(job_id)
             self._persist_chunks(job_id)
             self._persist_vectors(job_id)
+            self._persist_page_hashes(job_id)
 
             self._jobs.update_status(
                 job_id, JobStatus.DONE.value, error_code=None, error_msg=None
@@ -543,6 +544,37 @@ class StorageWorker:
 
         self._vector_store.add(ids, embeddings)
         self._vector_store.save()
+
+    def _persist_page_hashes(self, job_id: str) -> None:
+        """Record a content hash per page, from the same buffered chunk text
+        already read for _persist_chunks -- costs no extra extraction pass.
+
+        Text-only chunks (image_index == -1) grouped by page_number, since
+        those are the chunks a page's own extracted text produced; a page
+        with no chunks (e.g. all-image, no extractable text) has nothing to
+        hash and is simply absent from the ``pages`` table.
+
+        This does not yet gate anything -- see MetadataDB.upsert_page_hashes
+        for why skipping unaffected pages on re-index is deferred past V1.
+        """
+        rows = self._chunks_buffer.get_by_job_id(job_id)
+        by_page: dict[int, list[str]] = {}
+        for row in rows:
+            page_number = row.get("page_number")
+            if page_number is None or row.get("image_index", -1) != -1:
+                continue
+            by_page.setdefault(page_number, []).append(row["text"])
+
+        if not by_page:
+            return
+
+        hashes = {
+            page_number: hashlib.blake2b(
+                "\n".join(texts).encode("utf-8"), digest_size=16
+            ).hexdigest()
+            for page_number, texts in by_page.items()
+        }
+        self._metadata_db.upsert_page_hashes(job_id, hashes)
 
     def _fail(self, job_id: str, error_code: str, error_msg: str) -> None:
         self._jobs.update_status(

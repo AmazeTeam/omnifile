@@ -47,6 +47,72 @@ class MetadataDB(ABC):
         """
         pass
 
+    def get_by_path(self, path_normalized: str) -> Optional[MetadataRecord]:
+        """Look up a record by its normalized path -- the primary way discovery
+        answers "do I already know about this file" now that job_id no longer
+        encodes anything derived from the file itself (see hashing.py).
+
+        Concrete default returns None (never found), matching ``update_path``'s
+        no-op default: a lightweight test fake that doesn't care about identity
+        matching stays valid without implementing this, at the cost of every
+        file it sees looking "new" -- correct for tests that aren't exercising
+        rename/change detection, and never silently wrong (worst case is more
+        re-indexing, not stale data).
+        """
+        return None
+
+    def update_stat(self, job_id: str, size_bytes: int, last_modified) -> None:
+        """Cheap update of just size/mtime, for the common case where those
+        moved (e.g. a save with no real edit, or a tool that touches files)
+        but the content hash didn't -- so nothing downstream needs to change,
+        only what the next scan compares against.
+
+        Concrete no-op default, like ``update_path``: skipping this persist
+        only means the next scan re-hashes a file it could have fast-skipped,
+        never a correctness issue.
+        """
+        return None
+
+    def upsert_page_hashes(self, job_id: str, hashes: dict) -> None:
+        """Record ``{page_number: content_hash}`` for a paginated document.
+
+        Written once per (re-)index by the storage stage, from the same
+        buffered chunk text StorageWorker already has -- so this costs no
+        extra extraction pass. What compares against these on a later scan,
+        and skips re-processing pages whose hash is unchanged, is deferred
+        past V1: doing that safely also requires each page's chunk_index
+        range to stay stable regardless of how many chunks NEIGHBOURING pages
+        produce, which the current pipeline doesn't guarantee (chunk_index is
+        a running counter across the whole document -- see
+        stage_workers.ExtractionWorker). This method exists now so the data
+        is being collected from the moment per-page tracking starts, rather
+        than needing a second migration once the consuming half lands. See
+        docs/CHANGELOG.md.
+
+        Concrete no-op default, like ``update_path``.
+        """
+        return None
+
+    def upsert_identity(
+        self, job_id: str, path: str, path_normalized: str, content_hash: str
+    ) -> None:
+        """Create or update the identity/change-detection columns for a job.
+
+        This is discovery's write, not the storage stage's: it has to land
+        immediately when a file is first seen (or its content changes), not
+        minutes later when extraction/embedding finish -- the very next scan
+        needs ``content_hash`` to already be there to compare against.
+        Deliberately separate from ``upsert_basic`` (name/size/etc, written by
+        the storage stage from extracted metadata) so the two can never race
+        or clobber each other's columns.
+
+        Concrete no-op default, like ``update_path``/``update_stat``: a fake
+        that never implements this just never populates identity columns,
+        which only disables rename/change-detection for that fake, not
+        correctness of what it does implement.
+        """
+        return None
+
     def update_path(self, job_id: str, new_path: str) -> None:
         """Update a file's stored path after it is moved on disk.
 

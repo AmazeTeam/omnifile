@@ -151,7 +151,9 @@ def build_text_indexing_engine(
         vision_client = OpenAICompatibleVisionClient(image_config)
 
     producer = DiscoveryProducer(
-        File_Discoverer(), jobs, metadata_buffer, metadata_db, config
+        File_Discoverer(), jobs, metadata_buffer, metadata_db, config,
+        chunk_store=chunk_store, vector_store=vector_store,
+        chunks_buffer=chunks_buffer, vector_buffer=vector_buffer,
     )
 
     stages = [
