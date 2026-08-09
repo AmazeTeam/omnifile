@@ -7,6 +7,76 @@ commit for the full diff and reasoning.
 
 ---
 
+## First-ever folder scan buffered every file instead of streaming them
+
+Found by walking through the stable-identity design scenario by scenario: a
+first-time scan of a large folder would enqueue nothing to the workers until
+the *entire* folder had been walked, defeating the pipeline's own streaming
+design for exactly the case where it matters most.
+
+- **Root cause.** Any file with no path match was unconditionally held in
+  memory until the whole walk finished, so `_reconcile_new_and_renamed`
+  could tell a rename apart from an unrelated new file. On a first scan of a
+  folder that's *every* file — nothing is indexed there yet, so every file
+  has no path match — meaning the entire folder sat buffered, and workers
+  stayed idle for the full walk before a sudden batch landed all at once.
+  The check needed to tell "new" from "renamed" apart (something matching
+  by content hash) can only ever succeed if something is already indexed
+  under the scanned root at all — a fact knowable once, up front, not
+  worth re-deriving per file.
+- **Fix.** `DiscoveryProducer.seed` now checks once, before the walk, whether
+  anything is indexed under the scanned root
+  (`MetadataDB.list_job_ids_by_path_prefix`). If nothing is, a rename is
+  structurally impossible for the whole scan, and new files are enqueued
+  immediately as discovered — identical to how the "changed" branch already
+  streamed. The buffer-until-the-walk-finishes path is unchanged and still
+  runs exactly as before whenever a rescan actually has something to check
+  new files against.
+- **Verified:** `tests/unit/test_discovery_producer.py` (new, in-memory
+  fakes, no database) proves the streaming behaviour directly — a recording
+  fake discoverer confirms each file already has a job row before the next
+  one is even requested from the generator (`[0, 1, 2, 3]`, not `[0, 0, 0,
+  0]`) — and confirms the rescan/rename path still buffers correctly and is
+  unaffected. Full suite: 234 passed, 19 skipped.
+
+---
+
+## Pre-existing rows weren't recognized on the first post-upgrade scan
+
+Found while walking through the stable-identity change scenario by scenario:
+a database populated by the *old* content-derived `job_id` scheme wasn't
+actually covered by any of that change's tests — every integration test
+started from an empty database.
+
+- **Root cause.** `MetadataDB.get_by_path` matches on the new
+  `path_normalized` column, which is `NULL` for every row written before
+  this migration. SQL's `NULL = 'x'` is never true, so the lookup silently
+  returns nothing for a pre-existing file. Discovery would then treat it as
+  brand new — mint a fresh `uuid4`, fully re-index it — while the old row
+  sat there orphaned forever with no identity columns populated. Exactly the
+  duplicate-index bug the whole feature exists to eliminate, just moved to
+  trigger once at upgrade time for every already-indexed file instead of on
+  every edit.
+- **Fix.** `PostgresMetadataDB._ensure_schema` now backfills
+  `path_normalized` for any row missing it, in the same migration step that
+  adds the column — one `UPDATE ... WHERE path_normalized IS NULL`,
+  replicating `normalize_path`'s rule (lower-case, trailing dots/spaces
+  stripped) in SQL. `content_hash` is deliberately **not** backfilled (would
+  need to re-read every file from disk); its absence costs at most one
+  avoidable re-index per file if that file's stat happens to differ before
+  its `content_hash` is first populated — real but bounded work, never a
+  duplicate row.
+- **Verified:** a script simulating a pre-migration database (hand-inserted
+  row, no identity columns, then constructing `PostgresMetadataDB` fresh —
+  what actually happens on every app startup) confirmed the row is found by
+  path and a full discovery pass leaves exactly one row with its original
+  `job_id` unchanged, nothing re-enqueued. Captured permanently as
+  `test_pre_existing_row_is_recognized_not_duplicated` in
+  `tests/integration/test_stable_identity.py`. Full suite: 232 passed, 19
+  skipped.
+
+---
+
 ## File identity is now stable across edits and renames
 
 A design review of the re-indexing/change-detection model turned up a real

@@ -13,10 +13,13 @@ Where it fits in the pipeline:
     Runs on its own thread inside TextIndexingEngine, concurrently with the stage
     workers: because File_Discoverer.discover_path is a generator, jobs for
     unchanged-path/known-changed files are enqueued as they're discovered so
-    workers can begin immediately. Genuinely-new files are held until the walk
-    finishes (see _reconcile_new_and_renamed) so a rename can be told apart
-    from an unrelated new file appearing at the same time -- see that method's
-    docstring for why this is the one place discovery isn't fully streaming.
+    workers can begin immediately. A file with no path match is held until the
+    walk finishes (see _reconcile_new_and_renamed) ONLY when a rename is
+    actually possible -- i.e. something is already indexed somewhere under the
+    scanned root. On a first-ever scan of a folder (the common, heaviest case)
+    nothing is indexed there yet, so no rename can possibly be found; new
+    files are enqueued immediately instead, same as every other branch. See
+    seed()'s ``could_have_renames`` and _reconcile_new_and_renamed's docstring.
 
 Identity model (see docs/CHANGELOG.md for the bug this replaced):
     job_id is an OPAQUE SURROGATE KEY, minted once when a file is first seen
@@ -130,9 +133,10 @@ class DiscoveryProducer:
             new or changed one. Unchanged files cost one path lookup and, if
             their stat moved without their content changing, one hash
             comparison -- never a re-index. Changed files re-index under
-            their EXISTING job_id (see _reindex_existing); genuinely new
-            files, and renames of a file already known elsewhere under
-            ``path``, are resolved once the walk finishes.
+            their EXISTING job_id (see _reindex_existing). A file with no path
+            match is either enqueued immediately as new, or held until the
+            walk finishes to check whether it's a rename -- see
+            ``could_have_renames`` below.
         Inputs:
             path: root folder to index.
             recursive: whether to descend into sub-folders.
@@ -146,10 +150,22 @@ class DiscoveryProducer:
         """
         enqueued = 0
         seen_normalized: set[str] = set()
-        # Files with no existing MetadataDB row by path -- held until the walk
-        # finishes so _reconcile_new_and_renamed can tell a rename apart from
-        # an unrelated new file. See that method's docstring.
+        # Files with no existing MetadataDB row by path. Held until the walk
+        # finishes ONLY if a rename is actually possible -- see
+        # could_have_renames just below; when it isn't, these are enqueued
+        # immediately in the loop instead of ever entering this list, so a
+        # first-ever scan of a folder streams exactly like every other branch
+        # rather than buffering the entire folder in memory and leaving
+        # workers idle until the whole walk completes.
         unmatched: list[tuple["BasicMetadata", str, str]] = []  # (meta, normalized, content_hash)
+
+        # A rename can only ever be found if SOMETHING is already indexed
+        # somewhere under this exact root -- computed once, up front, rather
+        # than re-checked per file. On a first-ever scan of a folder this is
+        # empty, and stays empty for the whole walk (nothing this scan enqueues
+        # can complete and become "known" before the walk itself finishes), so
+        # it's safe to decide this once here rather than per file.
+        could_have_renames = bool(self._metadata_db.list_job_ids_by_path_prefix(str(path)))
 
         for meta in self._discoverer.discover_path(path, recursive):
             if stop_event is not None and stop_event.is_set():
@@ -182,12 +198,26 @@ class DiscoveryProducer:
             if existing is None:
                 # Not known by this path. Could be genuinely new, or the
                 # file that used to live at some OTHER known path that has
-                # since vanished (a rename) -- resolved after the walk.
+                # since vanished (a rename).
                 try:
                     content_hash = compute_file_hash(meta.path)
                 except Exception:  # pragma: no cover - defensive; unreadable file
                     logger.exception("Discovery: could not hash %s", file_path)
                     continue
+
+                if not could_have_renames:
+                    # Nothing indexed anywhere under this root -- a rename
+                    # match is structurally impossible, so there is nothing to
+                    # wait for the walk to finish for. Stream it immediately,
+                    # exactly like every other branch.
+                    self._enqueue_new(uuid4().hex, meta, path_normalized, content_hash)
+                    enqueued += 1
+                    continue
+
+                # A rename IS possible somewhere under this root -- held until
+                # the walk finishes so _reconcile_new_and_renamed can tell a
+                # rename apart from an unrelated new file. See that method's
+                # docstring.
                 unmatched.append((meta, path_normalized, content_hash))
                 continue
 
@@ -244,10 +274,13 @@ class DiscoveryProducer:
             Telling "renamed" apart from "new" requires knowing BOTH which
             previously-known paths went missing this scan AND which files
             showed up with no path match -- and the first half of that isn't
-            known until the walk under ``root`` has finished. Buffering only
-            the unmatched files (a small minority once a corpus is mostly
-            re-scans, not first-time indexing) keeps this cheap without
-            requiring two full passes over the filesystem.
+            known until the walk under ``root`` has finished. Only reached at
+            all when seed()'s ``could_have_renames`` was true (something is
+            already indexed under this root); a first-ever scan of a folder
+            never calls this with anything to do, since every new file was
+            already enqueued immediately in the loop. Buffering only the
+            unmatched files, in the cases where this does run, keeps it cheap
+            without requiring two full passes over the filesystem.
         Inputs:
             root: the folder this seed() call walked.
             seen_normalized: every normalized path actually observed this scan.

@@ -184,6 +184,50 @@ def test_rename_preserves_job_id_and_vectors(tmp_path, embedder, metadata_db, cl
             p["vector_store"].remove(np.array(owned, dtype=np.int64))
 
 
+def test_pre_existing_row_is_recognized_not_duplicated(tmp_path, metadata_db, cleanup_jobs):
+    """A row written under the OLD content-derived job_id scheme (no identity
+    columns populated) must be found by MetadataDB.get_by_path after the
+    schema migration runs -- not treated as a brand-new file.
+
+    Without the backfill in PostgresMetadataDB._ensure_schema, get_by_path's
+    `WHERE path_normalized = %s` can never match a NULL path_normalized (SQL:
+    NULL = 'x' is never true), so the very first post-upgrade scan of a
+    pre-existing file would mint it a fresh job_id and fully re-index it,
+    leaving the old row orphaned -- exactly the duplication bug this whole
+    feature exists to fix, just moved to trigger once at upgrade time. This
+    doesn't go through DiscoveryProducer.seed(): it only needs to prove the
+    lookup itself works post-migration, which is where the bug actually was.
+    """
+    import psycopg
+    from datetime import datetime, timezone
+
+    target = tmp_path / "legacy.txt"
+    target.write_text("Content indexed before the identity fix.", encoding="utf-8")
+    resolved = target.resolve()
+    legacy_job_id = "legacy-content-hash-abc123"  # shape of a pre-V1 job_id
+    now = datetime.now(timezone.utc)
+
+    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        # Simulates a row from before path_normalized/content_hash existed --
+        # written with only the columns the OLD schema had.
+        conn.execute(
+            "INSERT INTO metadata (job_id, path, name, extension, size_bytes, "
+            "last_modified, created_at, updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            (legacy_job_id, str(resolved), "legacy", "txt", resolved.stat().st_size,
+             datetime.fromtimestamp(resolved.stat().st_mtime, tz=timezone.utc), now, now),
+        )
+    cleanup_jobs.append(legacy_job_id)
+
+    # Constructing a fresh PostgresMetadataDB re-runs _ensure_schema, which is
+    # exactly what happens when the app starts up after this branch ships --
+    # the backfill must run here, not only at table-creation time.
+    migrated_db = PostgresMetadataDB(DATABASE_URL)
+
+    found = migrated_db.get_by_path(normalize_path(resolved))
+    assert found is not None, "legacy row not found by path after migration -- would duplicate"
+    assert found.job_id == legacy_job_id
+
+
 def test_identical_content_at_different_paths_is_not_merged(
     tmp_path, embedder, metadata_db, cleanup_jobs
 ):
