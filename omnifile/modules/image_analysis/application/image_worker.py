@@ -53,6 +53,8 @@ if TYPE_CHECKING:
     )
     from omnifile.modules.chunker.contracts.chunker import IChunker
     from omnifile.modules.image_analysis.contracts.vision_client import IVisionClient
+    from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
+    from omnifile.modules.storage.contracts.vector_store import IVectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +89,9 @@ class ImageWorker:
         vision_client: "IVisionClient",
         chunker: "IChunker",
         config: "WorkerConfig",
+        vector_buffer: "IArtifactBuffer | None" = None,
+        chunk_store: "ChunkStore | None" = None,
+        vector_store: "IVectorStore | None" = None,
     ) -> None:
         self._jobs = jobs
         self._extracted_images = extracted_images
@@ -95,6 +100,22 @@ class ImageWorker:
         self._vision = vision_client
         self._chunker = chunker
         self._config = config
+        # Standalone-image re-index only: a standalone image file always
+        # writes its chunks at image_index 0 (there's only ever one image),
+        # so unlike ExtractionWorker's per-page scoping, this only ever needs
+        # a plain whole-job clear before re-analyzing -- but it still needs
+        # one, for the same reason ExtractionWorker's transient-buffer clear
+        # does: chunks_buffer/chunks/vectors persistence all UPSERT by
+        # (job_id, image_index, chunk_index), so if the new analysis produces
+        # FEWER chunks than the old one, the excess old chunk_index values
+        # are never touched and linger as stale content. Optional so a caller
+        # that never re-indexes under a reused job_id (e.g. a from-scratch
+        # test) can omit them, degrading to "never clears," which only risks
+        # staleness on a re-index, not on a first-time analysis. See
+        # docs/CHANGELOG.md.
+        self._vector_buffer = vector_buffer
+        self._chunk_store = chunk_store
+        self._vector_store = vector_store
 
     def run_once(self) -> bool:
         """Process one image if available: standalone jobs first, then extracted
@@ -118,6 +139,7 @@ class ImageWorker:
     def _process_standalone(self, job: dict) -> bool:
         job_id = job["job_id"]
         path = Path(job["file_path"])
+        self._clear_stale_standalone_chunks(job_id)
         try:
             analysis = self._vision.analyze(path)
         except Exception as exc:  # noqa: BLE001 - record & let housekeeping retry
@@ -185,6 +207,29 @@ class ImageWorker:
             image_index, parent_job_id, analysis.indexable, n,
         )
         return True
+
+    def _clear_stale_standalone_chunks(self, job_id: str) -> None:
+        """Before (re-)analyzing a standalone image, clear anything already
+        stored for it -- a no-op on a genuine first analysis (nothing to
+        clear), but load-bearing on a re-index: without it, a NEW analysis
+        producing fewer chunks than the OLD one leaves the excess old
+        chunk_index rows untouched by the UPSERT that persists them, stale
+        forever. No page-scoping needed here (unlike ExtractionWorker) --
+        a standalone image only ever has ONE image_index (0), so a
+        whole-job clear is exactly as precise as this gets.
+        """
+        if self._chunk_store is not None and self._vector_store is not None:
+            vector_ids = self._chunk_store.get_vector_ids_by_job(job_id)
+            if vector_ids:
+                import numpy as np
+
+                self._vector_store.remove(np.asarray(vector_ids, dtype=np.int64))
+            self._chunk_store.delete_by_job_id(job_id)
+        # chunks_buffer is a required constructor param (always present);
+        # vector_buffer is optional, like chunk_store/vector_store above.
+        self._chunks_buffer.delete_by_job_id(job_id)
+        if self._vector_buffer is not None:
+            self._vector_buffer.delete_by_job_id(job_id)
 
     def _release_parent(self, parent_job_id: str) -> None:
         """Fan-in: release the parent document from the barrier once all its

@@ -86,6 +86,37 @@ class IImageJobQueue(ABC):
         """Clean up all extracted-image records for a completed job."""
         pass
 
+    def delete_by_job_id_and_page(self, job_id: str, page_number: int) -> None:
+        """Delete only this job's extracted-image records on ``page_number``,
+        leaving every other page's images untouched. Used when a page-scoped
+        re-index reprocesses one page of a document -- see
+        stage_workers.ExtractionWorker.run_once.
+
+        Concrete default no-op, matching the buffer/store pattern elsewhere:
+        an implementation that skips this just can't page-scope a re-index.
+        """
+        return None
+
+    def get_max_image_index(self, job_id: str) -> int:
+        """Highest ``image_index`` currently stored for this job, or -1 if
+        none. Extractor.extract_images() recounts indices from scratch every
+        call, purely for within-call dedup -- on a page-scoped re-index,
+        pages left untouched keep their OLD rows sitting there, so a fresh
+        recount could reassign an already-used index to an unrelated new
+        image and collide on ``image_id`` (silently dropped by
+        ON CONFLICT DO NOTHING). Renumbering new images upward from this + 1
+        makes that structurally impossible, the same reasoning as
+        ChunkStore.get_max_chunk_index. See stage_workers.ExtractionWorker.
+
+        Concrete default returns -1, degrading to "number from 0" -- correct
+        for a first-time index. An implementation that skips this AND is
+        used with page-scoped re-indexing can reintroduce the collision this
+        method exists to prevent; ExtractionWorker only relies on it when
+        page-skip machinery (chunk_store/vector_store/vector_buffer/
+        metadata_db) is fully wired, same guard as the chunk-numbering side.
+        """
+        return -1
+
 
 class IArtifactBuffer(ABC):
     """Buffer contract for pipeline artifacts (metadata, chunks, vectors):

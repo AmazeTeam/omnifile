@@ -219,7 +219,7 @@ These are flagged, **not decided or implemented here**. Each is minimal and just
 **Why:** `MetadataDB` today exposes only `get_by_job_id` / `exists` — there is no way to list "all files under this folder." `profile_files` needs to map the scanned paths to their metadata.
 **Options:**
 - **(A, recommended)** Add `get_by_paths(paths: list[str]) -> list[MetadataRecord]` (batch lookup by path). Small, read-only, matches the existing batch pattern in `PostgresChunkStore.get_by_vector_ids`.
-- (B) The agent computes each file's `job_id` itself (it is `compute_file_hash(path)`) and calls `get_by_job_id` per file — no DB change, but N queries and it couples the agent to the hashing scheme.
+- ~~(B) The agent computes each file's `job_id` itself (it is `compute_file_hash(path)`) and calls `get_by_job_id` per file~~ — **no longer possible.** `job_id` stopped being derivable from a file at all once identity was decoupled from content (see `docs/CHANGELOG.md`); it's an opaque `uuid4` minted once and unrecoverable from path or bytes. A singular `MetadataDB.get_by_path(path_normalized) -> MetadataRecord | None` now exists (added for discovery's own change-detection funnel) — same idea as (A) but one lookup at a time, not batched. Batching it into `get_by_paths` for the agent's use case is still open.
 **Owner:** metadata-storage team.
 
 ### Change 2 — keep `metadata.path` correct after a move
