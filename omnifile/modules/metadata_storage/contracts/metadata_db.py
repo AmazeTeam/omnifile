@@ -140,7 +140,12 @@ class MetadataDB(ABC):
 
         Concrete no-op by default so lightweight implementations (test fakes)
         need not persist it. The permanent adapter overrides this to keep
-        search "Open file" and citations pointing at the moved file. Additive:
-        no existing behavior or implementation changes.
+        search "Open file" and citations pointing at the moved file, AND
+        refreshes ``name``/``extension``/``path_normalized`` to match --
+        all three are derived from path and must move with it, or a real
+        implementation would silently keep showing the pre-rename filename
+        and (worse) never again match the file at its new path on the
+        cheap discovery fast-path. Additive: no existing behavior or
+        implementation changes.
         """
         return None

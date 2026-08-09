@@ -173,6 +173,17 @@ def test_rename_preserves_job_id_and_vectors(tmp_path, embedder, metadata_db, cl
         record = metadata_db.get_by_job_id(job_id)
         assert record is not None
         assert Path(record.basic.path).name == "final.txt"
+        # name/extension are derived columns and must move with the path,
+        # not just the raw `path` string -- see update_path's docstring.
+        assert record.basic.name == "final"
+        assert record.basic.extension == "txt"
+
+        # path_normalized must also be refreshed: it's the column the cheap
+        # discovery fast-path looks up by, so a stale value here would make
+        # every scan AFTER this rename fall through to the expensive
+        # rename-reconciliation path again, forever.
+        by_new_path = metadata_db.get_by_path(normalize_path(str(renamed)))
+        assert by_new_path is not None and by_new_path.job_id == job_id
 
         # No new row was created for the new path.
         assert len(jobs.list_by_status(JobStatus.DONE.value)) == 1

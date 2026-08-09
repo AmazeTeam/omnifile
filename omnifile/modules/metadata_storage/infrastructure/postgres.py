@@ -1,6 +1,8 @@
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 
+from omnifile.modules.discoverer.domain.hashing import normalize_path
 from omnifile.modules.shared.schemas import (
     BasicMetadata,
     InferredMetadata,
@@ -139,11 +141,35 @@ class PostgresMetadataDB(MetadataDB):
             return cursor.rowcount > 0
 
     def update_path(self, job_id: str, new_path: str) -> None:
-        """Persist a file's new path after the organization agent moved it."""
+        """Persist a file's new path after it was renamed or moved.
+
+        Also refreshes ``name``, ``extension``, and ``path_normalized`` --
+        all three are derived from the path and were previously left stale
+        after a rename (only ``path`` itself was updated). A stale ``name``
+        showed the pre-rename filename forever; a stale ``path_normalized``
+        is worse, since get_by_path/discovery's fast "unchanged"/"touched"
+        checks key off it -- leaving it unrefreshed meant every scan AFTER
+        a rename would keep missing the cheap-path match at the file's new
+        location and fall through to the expensive rename-reconciliation
+        path again, indefinitely, even though the file had stopped moving.
+        Mirrors discoverer/infrastructure/discoverer.py's own
+        name=path.stem / extension=path.suffix.lower().lstrip('.') and
+        hashing.normalize_path, so a renamed file's row matches what a
+        freshly-discovered file at the same path would get.
+        """
+        path_obj = Path(new_path)
         with self._connect() as conn:
             conn.execute(
-                "UPDATE metadata SET path = %s, updated_at = %s WHERE job_id = %s",
-                (str(new_path), _utc_now(), job_id),
+                "UPDATE metadata SET path = %s, path_normalized = %s, "
+                "name = %s, extension = %s, updated_at = %s WHERE job_id = %s",
+                (
+                    str(new_path),
+                    normalize_path(new_path),
+                    path_obj.stem,
+                    path_obj.suffix.lower().lstrip("."),
+                    _utc_now(),
+                    job_id,
+                ),
             )
             conn.commit()
 
