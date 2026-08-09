@@ -78,16 +78,38 @@ class MetadataDB(ABC):
 
         Written once per (re-)index by the storage stage, from the same
         buffered chunk text StorageWorker already has -- so this costs no
-        extra extraction pass. What compares against these on a later scan,
-        and skips re-processing pages whose hash is unchanged, is deferred
-        past V1: doing that safely also requires each page's chunk_index
-        range to stay stable regardless of how many chunks NEIGHBOURING pages
-        produce, which the current pipeline doesn't guarantee (chunk_index is
-        a running counter across the whole document -- see
-        stage_workers.ExtractionWorker). This method exists now so the data
-        is being collected from the moment per-page tracking starts, rather
-        than needing a second migration once the consuming half lands. See
-        docs/CHANGELOG.md.
+        extra extraction pass. Read back by ExtractionWorker on the NEXT
+        re-index (via ``get_page_hashes``) to decide which pages actually
+        need reprocessing -- see stage_workers.ExtractionWorker.run_once and
+        docs/CHANGELOG.md. Chunk numbering doesn't need to stay stable per
+        page for this to work: a reprocessed page's new chunks are numbered
+        upward from whatever the job's current highest chunk_index is
+        (``ChunkStore.get_max_chunk_index``), so they can never collide with
+        an untouched page's existing numbers regardless of how many chunks
+        either page produces.
+
+        Concrete no-op default, like ``update_path``.
+        """
+        return None
+
+    def get_page_hashes(self, job_id: str) -> dict:
+        """Return ``{page_number: content_hash}`` previously recorded by
+        ``upsert_page_hashes``, or ``{}`` if none stored.
+
+        Concrete no-op default returns ``{}`` -- an implementation/fake that
+        doesn't override this makes every page look "changed" (no stored
+        hash to match), which only costs full reprocessing, the same as
+        every page always did before this method existed. Never silently
+        wrong, only ever less optimal.
+        """
+        return {}
+
+    def delete_page_hashes(self, job_id: str, page_numbers) -> None:
+        """Remove stored hashes for page numbers that no longer exist in the
+        document (a page was deleted from a paginated file). Without this,
+        a stale hash lingers in the ``pages`` table forever -- harmless (it's
+        never matched against a page number that doesn't exist), but left
+        for hygiene rather than silently accepted as permanent debris.
 
         Concrete no-op default, like ``update_path``.
         """

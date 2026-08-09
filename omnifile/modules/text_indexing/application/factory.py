@@ -154,6 +154,7 @@ def build_text_indexing_engine(
         File_Discoverer(), jobs, metadata_buffer, metadata_db, config,
         chunk_store=chunk_store, vector_store=vector_store,
         chunks_buffer=chunks_buffer, vector_buffer=vector_buffer,
+        extracted_images=extracted_images,
     )
 
     stages = [
@@ -161,6 +162,8 @@ def build_text_indexing_engine(
             ExtractionWorker(
                 jobs, chunks_buffer, metadata_buffer, extracted_images,
                 extractor, chunker, config, image_config.scratch_dir,
+                vector_buffer=vector_buffer, chunk_store=chunk_store,
+                vector_store=vector_store, metadata_db=metadata_db,
             ),
             config.extract_workers,
         ),
@@ -173,6 +176,9 @@ def build_text_indexing_engine(
                 vision_client,
                 chunker,
                 config,
+                vector_buffer=vector_buffer,
+                chunk_store=chunk_store,
+                vector_store=vector_store,
             ),
             config.image_analysis_workers,
         ),

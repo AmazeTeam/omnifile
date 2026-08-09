@@ -127,6 +127,10 @@ class ExtractionWorker:
         chunker: "IChunker",
         config: "WorkerConfig",
         image_scratch_dir: str = "data/images",
+        vector_buffer: "IArtifactBuffer | None" = None,
+        chunk_store: "ChunkStore | None" = None,
+        vector_store: "IVectorStore | None" = None,
+        metadata_db: "MetadataDB | None" = None,
     ) -> None:
         self._jobs = jobs
         self._chunks_buffer = chunks_buffer
@@ -136,6 +140,16 @@ class ExtractionWorker:
         self._chunker = chunker
         self._config = config
         self._image_scratch_dir = Path(image_scratch_dir)
+        # The four dependencies below exist for exactly one purpose: skipping
+        # re-processing of pages whose content hasn't changed on a re-index
+        # (see run_once). All optional so a caller that never re-indexes under
+        # a reused job_id (e.g. a from-scratch test) can omit them -- doing so
+        # just means every re-index falls back to full-document reprocessing,
+        # the same behaviour this worker always had before. See docs/CHANGELOG.md.
+        self._vector_buffer = vector_buffer
+        self._chunk_store = chunk_store
+        self._vector_store = vector_store
+        self._metadata_db = metadata_db
 
     def run_once(self) -> bool:
         """
@@ -153,16 +167,40 @@ class ExtractionWorker:
         job_id = job["job_id"]
         path = Path(job["file_path"])
 
+        # Page-skip machinery is optional (see __init__): only attempt it when
+        # every dependency it needs is actually wired in. Missing any of them
+        # falls back to full-document reprocessing every time -- the same
+        # behaviour this worker always had -- rather than partially applying
+        # the optimization against incomplete information.
+        page_skip_enabled = (
+            self._chunk_store is not None
+            and self._vector_store is not None
+            and self._vector_buffer is not None
+            and self._metadata_db is not None
+        )
+
         try:
+            # Transient staging buffers are cleared for the WHOLE job here,
+            # unconditionally -- not page-scoped. Discovery no longer clears
+            # them before re-enqueuing a changed file (that responsibility
+            # moved here, see discovery_producer.DiscoveryProducer), so any
+            # rows left over from a previous completed run for this job_id
+            # (not yet swept by housekeeping's retention window) must be
+            # cleared before this run writes its own -- otherwise a stale
+            # leftover row for an unchanged page could get re-embedded and
+            # re-persisted by EmbeddingWorker/StorageWorker downstream, both
+            # of which just process "whatever is currently in the buffer".
+            self._chunks_buffer.delete_by_job_id(job_id)
+            if self._vector_buffer is not None:
+                self._vector_buffer.delete_by_job_id(job_id)
+
             documents = self._extractor.extract(path)
             non_empty_docs = [doc for doc in documents if doc.page_content]
 
-            # Embedded images become their own analysis jobs; the document then
-            # waits on them at the barrier before it can embed/store. Done
-            # before the "nothing extracted" check below: a scanned PDF has no
-            # text (non_empty_docs is empty) but may still carry images, and
-            # those alone are enough to index the file.
-            image_count = self._enqueue_images(job_id, path)
+            stored_hashes = self._metadata_db.get_page_hashes(job_id) if page_skip_enabled else {}
+            next_index = (
+                self._chunk_store.get_max_chunk_index(job_id) + 1 if page_skip_enabled else 0
+            )
 
             # Chunk each page/slide separately (not one joined string) so a
             # chunk never straddles a page boundary and can be attributed to
@@ -170,11 +208,67 @@ class ExtractionWorker:
             # exactly one "page" (the whole file), so this degrades to the old
             # joined-text behaviour for those formats. Text chunks default to
             # image_index = -1 / source_kind = 'text' in the buffer.
+            #
+            # A page is only ever skipped when page_skip_enabled AND it has a
+            # real page_number (DOCX/TXT/CSV/MD extraction reports none, so
+            # those always fully reprocess -- correct, since there's only ever
+            # one "page" for those formats anyway) AND its freshly-chunked
+            # content hashes identically to what's already stored for it.
+            # Hashing happens on the CHUNKED, rejoined text -- not the raw
+            # extracted page text -- because that is what StorageWorker's own
+            # _persist_page_hashes hashes when it writes the stored value;
+            # comparing against a hash computed a different way would never
+            # match even when nothing changed. This does mean every page is
+            # chunked every run regardless of whether it changed (cheap, local
+            # text splitting, no VLM/embedding cost) -- only the DECISION to
+            # keep vs. discard the result, and to touch images, depends on
+            # the comparison.
             chunk_rows = []
-            next_index = 0
+            unchanged_pages: set[int] = set()
+            changed_pages: set[int] = set()
+            seen_pages: set[int] = set()
+            # DOCX/TXT/CSV/MD extraction reports no page_number at all (one
+            # Document = the whole file -- confirmed by ExtractionOrchestrator/
+            # the per-format extractors), so none of the per-page machinery
+            # above applies to them: there IS no page to hash-compare or
+            # page-scope a clear by. They always fully reprocess, exactly as
+            # before this change -- but "reprocess" still needs a clear first
+            # on a real re-index, or a shorter new version leaves the old
+            # version's excess chunks stale (same upsert-gap reasoning as
+            # _clear_page). Cleared once, whole-job, the first time such a
+            # page is encountered -- there is only ever one.
+            whole_job_cleared = False
             for doc in non_empty_docs:
                 page_number = doc.metadata.get("page") or doc.metadata.get("slide")
-                for chunk in self._chunker.chunk(doc.page_content, job_id):
+                if page_number is not None:
+                    seen_pages.add(page_number)
+
+                page_chunks = list(self._chunker.chunk(doc.page_content, job_id))
+
+                if page_skip_enabled and page_number is not None:
+                    page_hash = hashlib.blake2b(
+                        "\n".join(c.text for c in page_chunks).encode("utf-8"),
+                        digest_size=16,
+                    ).hexdigest()
+                    if stored_hashes.get(page_number) == page_hash:
+                        unchanged_pages.add(page_number)
+                        continue  # leave this page's chunks/vectors/images untouched
+
+                if page_number is not None:
+                    changed_pages.add(page_number)
+                    # Only clear if this page was actually indexed before --
+                    # both page_skip_enabled (the dependencies _clear_page
+                    # needs are actually wired) and a stored hash existing for
+                    # it (a genuinely brand-new page has nothing to clear;
+                    # calling it anyway would just be a wasted, always-empty
+                    # DELETE against every new page of every new document).
+                    if page_skip_enabled and page_number in stored_hashes:
+                        self._clear_page(job_id, page_number)
+                elif page_skip_enabled and not whole_job_cleared:
+                    self._clear_whole_job(job_id)
+                    whole_job_cleared = True
+
+                for chunk in page_chunks:
                     chunk_rows.append({
                         "job_id": job_id,
                         "chunk_index": next_index,
@@ -186,8 +280,30 @@ class ExtractionWorker:
                     })
                     next_index += 1
 
-            # A file with neither text nor images has nothing to index.
-            if not chunk_rows and image_count == 0:
+            # A page that existed on the last successful index but is absent
+            # from this extraction (the document got shorter) has nothing in
+            # non_empty_docs to compare against -- its old chunks/vectors/
+            # images would otherwise be orphaned forever. Clear them and drop
+            # their now-meaningless stored hash.
+            stale_pages = set(stored_hashes) - seen_pages if page_skip_enabled else set()
+            for page_number in stale_pages:
+                self._clear_page(job_id, page_number)
+            if stale_pages:
+                self._metadata_db.delete_page_hashes(job_id, list(stale_pages))
+
+            # Embedded images become their own analysis jobs; the document then
+            # waits on them at the barrier before it can embed/store. Done
+            # after chunking so unchanged_pages is known: images on an
+            # unchanged page are left exactly as they are (not cleared, not
+            # re-queued, not re-sent to the VLM) -- only images on a
+            # changed/first-seen page are (re-)registered. A scanned PDF with
+            # no text (non_empty_docs empty) still enqueues its images.
+            image_count = self._enqueue_images(job_id, path, skip_pages=unchanged_pages)
+
+            # A file with neither text nor images has nothing to index --
+            # UNLESS every page was simply unchanged (a re-index that found
+            # nothing to do is not the same as an empty file).
+            if not chunk_rows and image_count == 0 and not unchanged_pages:
                 self._fail(job_id, codes.ERR_EXTRACT_EMPTY, "No text or images extracted.")
                 return True
 
@@ -241,9 +357,17 @@ class ExtractionWorker:
             self._fail(job_id, codes.ERR_EXTRACT_FAILED, str(exc))
             return True
 
-    def _enqueue_images(self, job_id: str, path: Path) -> int:
+    def _enqueue_images(
+        self, job_id: str, path: Path, skip_pages: "set[int] | None" = None
+    ) -> int:
         """Write each embedded image to the scratch dir and enqueue an
-        image-analysis row under the parent ``job_id``. Returns the count.
+        image-analysis row under the parent ``job_id``. Returns the count of
+        images actually (re-)enqueued this run.
+
+        ``skip_pages`` -- images belonging to a page found unchanged this run
+        are left completely alone: not deleted, not re-registered, not
+        re-sent to the VLM. Their existing terminal status and stored
+        caption/OCR text stay exactly as they are.
 
         Image extraction is best-effort: a failure here logs and yields zero
         images rather than failing the whole document, whose text is still
@@ -257,12 +381,29 @@ class ExtractionWorker:
         if not extracted:
             return 0
 
+        skip_pages = skip_pages or set()
         job_dir = self._image_scratch_dir / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
 
+        # extract_images() numbers images from scratch every call, purely for
+        # dedup WITHIN that call -- it has no idea what's already stored for
+        # this job_id. On a page-scoped re-index, an untouched page's OLD rows
+        # are still sitting there (deliberately not cleared), so reusing the
+        # raw recount could reassign an in-use index to an unrelated new
+        # image and collide on image_id (silently dropped by
+        # ON CONFLICT DO NOTHING -- the exact bug this renumbering prevents).
+        # Numbering upward from the current max makes that impossible; see
+        # IImageJobQueue.get_max_image_index. Degrades to the original
+        # 0-based numbering on a first-time index (nothing stored yet).
+        next_index = self._extracted_images.get_max_image_index(job_id) + 1
+
         count = 0
         for image in extracted:
-            image_path = job_dir / f"{image.image_index}.{image.ext}"
+            if image.page_number in skip_pages:
+                continue
+            image_index = next_index
+            next_index += 1
+            image_path = job_dir / f"{image_index}.{image.ext}"
             try:
                 image_path.write_bytes(image.data)
             except OSError:
@@ -270,18 +411,57 @@ class ExtractionWorker:
                 continue
             self._extracted_images.save(
                 {
-                    # Stable id so a re-index overwrites rather than duplicates.
-                    "image_id": f"{job_id}:{image.image_index}",
+                    # image_index is always freshly numbered above and never
+                    # collides with an existing row (see get_max_image_index),
+                    # so this insert is always for a genuinely new id -- never
+                    # a re-index case relying on ON CONFLICT DO NOTHING (which
+                    # is a silent no-op, not an overwrite).
+                    "image_id": f"{job_id}:{image_index}",
                     "job_id": job_id,
                     "image_path": str(image_path),
                     "page_number": image.page_number,
-                    "image_index": image.image_index,
+                    "image_index": image_index,
                     "bounding_box": image.bounding_box,
                     "status": JobStatus.QUEUED_ANALYZE_IMAGE.value,
                 }
             )
             count += 1
         return count
+
+    def _clear_whole_job(self, job_id: str) -> None:
+        """Same idea as _clear_page, but for formats with no page concept at
+        all (DOCX/TXT/CSV/MD -- one Document, page_number always None): the
+        entire job's chunks/vectors/images are cleared before the single
+        "page" is reprocessed. Safe to call even on a first-time index
+        (deletes against an empty result set); only called when
+        page_skip_enabled, so chunk_store/vector_store are guaranteed present.
+        """
+        import numpy as np
+
+        vector_ids = self._chunk_store.get_vector_ids_by_job(job_id)
+        if vector_ids:
+            self._vector_store.remove(np.asarray(vector_ids, dtype=np.int64))
+        self._chunk_store.delete_by_job_id(job_id)
+        self._extracted_images.delete_by_job_id(job_id)
+
+    def _clear_page(self, job_id: str, page_number: int) -> None:
+        """Delete every permanent chunk/vector/image belonging to exactly
+        this page of this job, before it's reprocessed (page found changed)
+        or because it's gone entirely (page found stale -- deleted from the
+        document). Only called when page_skip_enabled, i.e. chunk_store/
+        vector_store are actually wired in.
+
+        Only the PERMANENT stores need this: chunks_buffer/vector_buffer
+        (transient) were already fully cleared for the whole job at the top
+        of run_once, so they can't hold anything for this page yet.
+        """
+        import numpy as np
+
+        vector_ids = self._chunk_store.get_vector_ids_by_job_and_page(job_id, page_number)
+        if vector_ids:
+            self._vector_store.remove(np.asarray(vector_ids, dtype=np.int64))
+        self._chunk_store.delete_by_job_id_and_page(job_id, page_number)
+        self._extracted_images.delete_by_job_id_and_page(job_id, page_number)
 
     def _fail(self, job_id: str, error_code: str, error_msg: str) -> None:
         self._jobs.update_status(

@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from threading import Event
 
     from omnifile.config.worker import WorkerConfig
-    from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IJobQueue
+    from omnifile.modules.buffer.contracts.buffer import IArtifactBuffer, IImageJobQueue, IJobQueue
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.shared.schemas import BasicMetadata, MetadataRecord
@@ -97,17 +97,20 @@ class DiscoveryProducer:
         vector_store: "IVectorStore",
         chunks_buffer: "IArtifactBuffer | None" = None,
         vector_buffer: "IArtifactBuffer | None" = None,
+        extracted_images: "IImageJobQueue | None" = None,
     ) -> None:
         """
         Purpose: inject collaborators (no work here).
-        Inputs: discoverer, jobs, metadata_buffer, metadata_db, config,
-            chunk_store/vector_store (permanent stores cleared before
-            re-indexing a changed file -- see _reindex_existing), and the
-            transient chunks_buffer/vector_buffer (optional: only relevant if
-            a file changes while a previous run of the SAME job_id is still
-            mid-pipeline, which is rare but cheap to guard against; a caller
-            that never re-indexes under a reused job_id, e.g. a from-scratch
-            test, can omit them).
+        Inputs: discoverer, jobs, metadata_buffer, metadata_db, config.
+            chunk_store/vector_store/chunks_buffer/vector_buffer/
+            extracted_images are accepted for backward-compatible
+            construction but are UNUSED here as of the per-page re-index
+            change -- clearing stale chunks/vectors/images on a real content
+            change now happens downstream, per file kind, where the
+            information needed to do it correctly (per-page hashes) actually
+            lives: stage_workers.ExtractionWorker for paginated documents,
+            image_worker.py's standalone-image path for image files. See
+            _reindex_existing's docstring and docs/CHANGELOG.md.
         Outputs: None.
         Called by: text_indexing.application.engine.TextIndexingEngine.
         """
@@ -118,6 +121,7 @@ class DiscoveryProducer:
         self._config = config
         self._chunk_store = chunk_store
         self._vector_store = vector_store
+        self._extracted_images = extracted_images
         self._chunks_buffer = chunks_buffer
         self._vector_buffer = vector_buffer
 
@@ -339,26 +343,24 @@ class DiscoveryProducer:
     def _reindex_existing(
         self, job_id: str, meta: "BasicMetadata", path_normalized: str, content_hash: str
     ) -> None:
-        """Content actually changed under an already-known job_id: clear
-        every derived artifact for it, then re-enqueue at the front of the
-        pipeline exactly as if it were new -- except the metadata row (and
-        therefore every citation ever issued against this job_id) survives.
+        """Content actually changed under an already-known job_id: update
+        identity and reset the job to the front of the pipeline -- except
+        the metadata row (and therefore every citation ever issued against
+        this job_id) survives.
 
-        Clearing first matters because chunk/vector persistence UPSERTs by a
-        deterministic id derived from (job_id, chunk_index) -- if the new
-        version has FEWER chunks than the old one, indices past the new
-        count would never be touched by the upsert and would linger as stale
-        content forever. Delete-then-reinsert has no such gap.
+        Deliberately does NOT clear chunks/vectors/images itself anymore.
+        That responsibility moved downstream:
+          - Multi-page documents: ExtractionWorker.run_once (stage_workers.py)
+            clears only the PAGES that actually changed, comparing freshly
+            extracted per-page hashes against MetadataDB.get_page_hashes --
+            information only extraction has, not discovery. See
+            docs/CHANGELOG.md for why whole-job clearing here was replaced.
+          - Standalone image files (meta.extension in _IMAGE_EXTENSIONS,
+            which skip ExtractionWorker entirely): image_worker.py's
+            standalone-image path clears its own single row before
+            re-analyzing, for the same ON-CONFLICT-DO-NOTHING reason that
+            used to require a clear here.
         """
-        vector_ids = self._chunk_store.get_vector_ids_by_job(job_id)
-        if vector_ids:
-            self._vector_store.remove(_as_int64_array(vector_ids))
-        self._chunk_store.delete_by_job_id(job_id)
-        if self._chunks_buffer is not None:
-            self._chunks_buffer.delete_by_job_id(job_id)
-        if self._vector_buffer is not None:
-            self._vector_buffer.delete_by_job_id(job_id)
-
         self._metadata_db.upsert_identity(
             job_id=job_id, path=str(meta.path),
             path_normalized=path_normalized, content_hash=content_hash,
@@ -419,12 +421,6 @@ class DiscoveryProducer:
             "created_at_file": meta.created_at.isoformat() if meta.created_at else None,
             "last_modified": meta.last_modified.isoformat() if meta.last_modified else None,
         }
-
-
-def _as_int64_array(ids: list[int]):
-    import numpy as np
-
-    return np.asarray(ids, dtype=np.int64)
 
 
 def _mtime_changed(current, stored, tolerance_s: float = 1.0) -> bool:

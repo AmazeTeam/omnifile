@@ -64,13 +64,29 @@ validate → call a service → shape a response, it is in the wrong place.
   `MetadataDB.get_by_path`/`get_by_job_id` instead. See
   `docs/indexing/pipeline/1.discovery.md` for the current identity/change-
   detection mechanism.
-- **Per-page PDF content hashes are collected but not yet consumed.**
-  `StorageWorker` writes one hash per page to the `pages` table at no extra
-  extraction cost, but nothing skips re-processing an unchanged page yet —
-  `chunk_index` is a running counter across a whole document's pages
-  (`ExtractionWorker`), so re-chunking one page can shift every later page's
-  indices, and that has to be fixed first. Don't assume editing one page of a
-  large PDF is cheap yet; it re-embeds the whole document.
+- **Per-page re-indexing skips unchanged pages, but by page number, not page
+  identity.** `ExtractionWorker` compares each page's freshly chunked
+  content hash against `pages` (`MetadataDB.get_page_hashes`) and only
+  clears/re-embeds/re-analyzes pages that actually changed;
+  `chunk_index`/`image_index` continue upward from the current max
+  (`ChunkStore.get_max_chunk_index`, `IImageJobQueue.get_max_image_index`)
+  rather than being reused or derived from the page number, so a cleared
+  page's freed slots can never collide with an untouched page's rows. The
+  gap: matching is by page **number**, so inserting/deleting a page shifts
+  every later page's number and makes it look changed (safe, just not
+  optimal — same-page-count edits are the case this actually optimizes).
+  Non-paginated formats (DOCX/TXT/CSV/MD) and standalone image files still
+  get a whole-job clear on re-index, since there's no page to scope by. See
+  `docs/CHANGELOG.md`, "Per-page incremental re-indexing."
+- **Re-indexing a changed file re-analyzes EVERY image, not just changed
+  ones.** `extracted_images` rows are keyed by `(job_id, image_index)` and
+  the insert is `ON CONFLICT DO NOTHING` — if a re-index doesn't clear them
+  first, an image at an unchanged index silently never gets re-queued for
+  VLM analysis, even though its chunks were just deleted. Fixed by clearing
+  `extracted_images` alongside chunks/vectors in `_reindex_existing`
+  (`discovery_producer.py`) — but that only makes it *correct*, not
+  incremental. A 200-image document with one sentence of text edited still
+  re-sends all 200 images to the VLM.
 - **`load_local_env()` uses `override=True`.** `.env` beats exported environment
   variables. Deliberate, but it inverts the usual expectation.
 - **Vite reads env only from `omnifile/apps/ui/`,** never the repo root. The two

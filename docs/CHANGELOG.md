@@ -7,6 +7,110 @@ commit for the full diff and reasoning.
 
 ---
 
+## Per-page incremental re-indexing (skip unchanged pages/images on re-index)
+
+Asked directly, again: "if a 200-page document has one page edited, does the
+whole thing re-index?" The honest answer at the time was yes — change
+detection was file-level only, and `chunk_index`/`image_index` were global
+running counters, not page-anchored, so true per-page skipping was unsafe
+without more work. This closes that gap.
+
+- **Root cause / prior limitation.** Per-page content hashes were already
+  collected into the `pages` table (see "File identity is now stable..."
+  below) but nothing consumed them — every re-index cleared and re-chunked
+  the whole document and re-sent every image to the VLM, regardless of how
+  many pages actually changed.
+- **Fix.** `ExtractionWorker.run_once` now compares each page's freshly
+  chunked content hash against the stored one (`MetadataDB.get_page_hashes`)
+  and skips re-chunking/re-embedding/re-analyzing any page whose hash is
+  unchanged, clearing and re-processing only pages that changed, disappeared
+  (stale-page cleanup via `MetadataDB.delete_page_hashes`), or are new.
+  `ImageWorker._process_standalone` gets the equivalent whole-job clear for
+  standalone image files (no page concept, and always `image_index = 0`).
+- **Numbering scheme.** `chunk_index`/`image_index` are **never** reused or
+  predicted from a page number — that would require a migration and risks
+  collisions with existing rows on unchanged pages. Instead, both continue
+  upward from the current max (`ChunkStore.get_max_chunk_index`,
+  `IImageJobQueue.get_max_image_index`), so numbers stay unique per job
+  without needing to be page-predictable.
+- **Self-discovered collision (image_index).** `Extractor.extract_images()`
+  recounts image indices from scratch every call, for within-call xref
+  dedup only. With page-scoped clearing, an untouched page's OLD
+  `extracted_images` rows survive; without renumbering, a fresh recount on a
+  later run could reassign an already-in-use index to an unrelated NEW
+  image, colliding on `image_id` — `ExtractedImagesQueue.save` is
+  `ON CONFLICT DO NOTHING`, so the new image would be silently dropped and
+  never analyzed. Fixed by renumbering via `get_max_image_index` in
+  `_enqueue_images`, mirroring the chunk_index fix above.
+- **Self-discovered gap (non-paginated formats).** DOCX/TXT/CSV/MD
+  extraction always reports `page_number = None` (no page concept), so the
+  original per-page-only clearing logic silently reintroduced the exact
+  stale-trailing-chunks bug already fixed once for the whole-job case (a
+  shrunk file left old chunks past the new content's end). Fixed with an
+  explicit whole-job clear path (`_clear_whole_job`) that runs once per
+  re-index for any format with no page numbers.
+- **Known limitation, stated plainly.** Page matching is by page **number**,
+  not a stable page identity — inserting or deleting a page shifts every
+  later page's number, so an edit that changes page count still causes every
+  page after the insertion/deletion point to be treated as "changed" (safe,
+  just not optimal). Skipping is exact only for same-page-count edits.
+- **Verification.** New integration tests in `test_stable_identity.py`
+  (`test_multipage_edit_only_reprocesses_the_changed_page`,
+  `test_multipage_first_index_processes_every_page`,
+  `test_deleted_page_cleans_up_its_chunks_and_images`) assert, via a
+  recording fake vision client, that only the changed page's image is
+  re-sent to the VLM and unchanged pages' chunk/vector rows are untouched.
+  Full suite (`tests/unit` + `tests/integration`): 238 passed, 19
+  pre-existing skips, 0 failed.
+
+---
+
+## Re-indexing a document lost its already-analyzed images
+
+Asked directly: "if a 200-image document has its text edited, does the whole
+thing re-index?" Tracing the actual re-index path to answer honestly turned
+up a real bug, not a performance question.
+
+- **Root cause.** `_reindex_existing` cleared chunks/vectors for the job_id
+  before re-enqueuing, but never touched the `extracted_images` table.
+  Those rows are keyed by `(job_id, image_index)` — stable across a
+  re-index, since image ordering doesn't usually change — and
+  `ExtractedImagesQueue.save` is `INSERT ... ON CONFLICT DO NOTHING`. So for
+  any image whose index matched a row already sitting there from the
+  *previous* version, the re-insert silently did nothing: the row kept its
+  old terminal status, `ImageWorker` (which only ever claims
+  `queued_analyze_image` rows) never touched it again, and the image was
+  never re-sent to the VLM — while its caption/OCR-derived chunks had just
+  been deleted by the clear step above and nothing regenerated them. A text
+  edit could silently drop a document's image-derived search content
+  entirely, not just skip re-processing it.
+- **Fix.** `_reindex_existing` now also clears `extracted_images` for the
+  job_id before re-enqueuing, exactly like it already does for
+  chunks/vectors. `DiscoveryProducer` gained an `extracted_images`
+  dependency (optional, same pattern as `chunks_buffer`/`vector_buffer`),
+  wired through `factory.py` from the `ExtractedImagesQueue` instance it
+  already constructs.
+- **Scope, stated plainly:** this makes re-indexing *correct* — every image
+  in the new version gets freshly analyzed — not incremental. A 200-image
+  document with one sentence of text changed still re-sends all 200 images
+  to the VLM; nothing here skips images whose content didn't change. That's
+  the same class of future work as the deferred per-page PDF skipping
+  (`docs/CHANGELOG.md`, "File identity is now stable...") — not attempted
+  here, for the same reason: it needs a way to tell an unchanged image apart
+  from a changed one at the same index, which doesn't exist yet.
+- **Verified two ways.** First, confirmed the bug directly: with the fix
+  temporarily disabled, a document edited and re-indexed showed
+  `vision_client.calls == 0` on the second pass — the image was never
+  re-sent. Restored, the same test shows `calls == 1` and the chunk store
+  holds the new caption, not the old one. Captured as
+  `test_content_edit_reanalyzes_existing_images_not_just_text` in
+  `tests/integration/test_stable_identity.py`, using two `_TaggedVision`
+  instances with distinguishable output so the test can tell "reused stale
+  caption" apart from "genuinely re-analyzed." Full suite: 235 passed, 19
+  skipped.
+
+---
+
 ## First-ever folder scan buffered every file instead of streaming them
 
 Found by walking through the stable-identity design scenario by scenario: a

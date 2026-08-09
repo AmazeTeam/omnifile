@@ -301,6 +301,12 @@ class FakeChunks:
     def save_many(self, rows):
         self.saved.extend(rows)
 
+    def delete_by_job_id(self, job_id):
+        # ImageWorker clears stale chunks before a standalone image is
+        # re-analyzed (see _clear_stale_standalone_chunks) -- a real
+        # interface method every IArtifactBuffer provides.
+        self.saved = [r for r in self.saved if r.get("job_id") != job_id]
+
 
 class FakeMetaBuffer:
     def __init__(self):

@@ -165,6 +165,25 @@ class PostgresMetadataDB(MetadataDB):
             )
             conn.commit()
 
+    def get_page_hashes(self, job_id: str) -> dict:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT page_number, content_hash FROM pages WHERE job_id = %s",
+                (job_id,),
+            ).fetchall()
+        return {row["page_number"]: row["content_hash"] for row in rows}
+
+    def delete_page_hashes(self, job_id: str, page_numbers) -> None:
+        page_numbers = list(page_numbers)
+        if not page_numbers:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM pages WHERE job_id = %s AND page_number = ANY(%s)",
+                (job_id, page_numbers),
+            )
+            conn.commit()
+
     def get_by_path(self, path_normalized: str) -> MetadataRecord | None:
         with self._connect() as conn:
             row = conn.execute(
