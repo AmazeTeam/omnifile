@@ -69,6 +69,26 @@ def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
     if payload.defaultTopK is not None:
         retrieval.default_top_k = payload.defaultTopK
 
+    # Security toggle, and the only setting here the server refuses on its own
+    # authority. A normal backend ignores this field entirely: the client is
+    # never trusted to turn off prompt-injection defences, because "the request
+    # asked for it" is exactly how such a switch gets flipped by something other
+    # than a person demoing it. Requires OMNIFILE_ENABLE_INJECTION_DEMO=1.
+    if payload.promptHardening is not None:
+        if request.app.state.injection_demo_enabled:
+            request.app.state.prompt_hardening = payload.promptHardening
+            if not payload.promptHardening:
+                logger.warning(
+                    "Prompt-injection hardening DISABLED via the test-mode demo "
+                    "toggle. Answers may now be manipulated by indexed documents."
+                )
+        else:
+            logger.warning(
+                "Ignored promptHardening=%s: this backend was not started with "
+                "OMNIFILE_ENABLE_INJECTION_DEMO=1.",
+                payload.promptHardening,
+            )
+
     request.app.state.generation_config = new_gen
     request.app.state.provider = provider
     _rebuild_answer_service(request)
@@ -116,6 +136,7 @@ def _rebuild_answer_service(request: Request) -> None:
         request.app.state.generation_config,
         search_service=request.app.state.search_service,
         metadata_db=request.app.state.metadata_db,
+        hardened=request.app.state.prompt_hardening,
     )
 
 
@@ -132,4 +153,6 @@ def _settings_out(request: Request) -> SettingsOut:
         contextTokens=gen.max_context_tokens,
         defaultTopK=request.app.state.retrieval_config.default_top_k,
         apiKeyPresent=bool(os.environ.get("GROQ_API_KEY")),
+        promptHardening=request.app.state.prompt_hardening,
+        injectionDemoAvailable=request.app.state.injection_demo_enabled,
     )

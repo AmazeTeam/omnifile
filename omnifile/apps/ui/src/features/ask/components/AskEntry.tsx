@@ -1,4 +1,4 @@
-import { UserRoundIcon } from "lucide-react";
+import { TriangleAlertIcon, UserRoundIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -65,6 +65,20 @@ export function AskEntry({ turn }: AskEntryProps) {
               turn.finishReason === "no_context" ? { color: "var(--muted-foreground)" } : undefined
             }
           >
+            {turn.status === "done" && turn.warnings.length > 0 && (
+              <div
+                role="status"
+                className="mb-3 flex flex-col gap-1 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning"
+              >
+                {turn.warnings.map((warning, i) => (
+                  <div key={i} className="flex items-start gap-1.5">
+                    <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{warning}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {renderAnswerText(turn.text)}
             {turn.status === "streaming" && (
               <span

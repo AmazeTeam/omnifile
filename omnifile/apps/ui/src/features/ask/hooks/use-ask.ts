@@ -36,6 +36,7 @@ export function useAsk() {
       status: "streaming",
       text: "",
       citations: [],
+      warnings: [],
       createdAt: new Date().toISOString(),
     });
 
@@ -53,6 +54,7 @@ export function useAsk() {
         text: answer.text,
         citations: answer.citations,
         finishReason: answer.finishReason,
+        warnings: answer.warnings,
       });
     } catch (err) {
       if (isAbortError(err)) {

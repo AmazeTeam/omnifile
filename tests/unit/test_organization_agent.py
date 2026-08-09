@@ -151,8 +151,12 @@ def test_propose_bad_llm_output_degrades_to_fallback():
 def test_plan_moves_builds_scoped_moves(tmp_path):
     src = tmp_path / "a.pdf"
     scheme = [SchemeFolder(name="Docs", rationale="docs", file_paths=[src])]
+    # discovered_files is the allow-list plan_moves validates sources against.
+    # scan_folder always populates it in the real graph; supplying it here keeps
+    # the unit under test in the state it actually runs in.
     out = nodes.plan_moves(_deps())(
-        {"folder_path": str(tmp_path), "scheme": scheme}
+        {"folder_path": str(tmp_path), "scheme": scheme,
+         "discovered_files": [str(src)]}
     )
     move = out["moves"][0]
     assert move.dst == tmp_path / "Docs" / "a.pdf"
@@ -164,7 +168,8 @@ def test_plan_moves_resolves_collision(tmp_path):
     fops = InMemoryFileOps()
     scheme = [SchemeFolder(name="Docs", rationale="", file_paths=[a, b])]
     out = nodes.plan_moves(_deps(file_ops=fops))(
-        {"folder_path": str(tmp_path), "scheme": scheme}
+        {"folder_path": str(tmp_path), "scheme": scheme,
+         "discovered_files": [str(a), str(b)]}
     )
     dsts = {str(m.dst) for m in out["moves"]}
     assert len(dsts) == 2            # the second was renamed, not collided
@@ -175,7 +180,8 @@ def test_plan_moves_warns_when_folder_is_read_only(tmp_path):
     scheme = [SchemeFolder(name="Docs", rationale="", file_paths=[src])]
     fops = InMemoryFileOps(writable=False)     # simulate a read-only target
     out = nodes.plan_moves(_deps(file_ops=fops))(
-        {"folder_path": str(tmp_path), "scheme": scheme}
+        {"folder_path": str(tmp_path), "scheme": scheme,
+         "discovered_files": [str(src)]}
     )
     assert out["moves"]                        # moves are still planned...
     assert any("read-only" in w for w in out["warnings"])  # ...but flagged first

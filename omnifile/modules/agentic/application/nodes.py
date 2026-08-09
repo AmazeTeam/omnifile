@@ -24,6 +24,7 @@ from omnifile.modules.agentic.domain.entities import (
     Move,
     SchemeFolder,
 )
+from omnifile.modules.agentic.domain.path_safety import canonical, validate_move
 from omnifile.modules.agentic.domain.state import OrganizationState
 
 if TYPE_CHECKING:
@@ -370,6 +371,10 @@ def plan_moves(deps: "AgentDeps") -> Node:
         job_by_path = {
             _norm(p.path): p.job_id for p in state.get("file_profiles", []) if p.job_id
         }
+        # The authoritative set of files the user actually offered. Derived from
+        # the scan, never from the model's reply, so a scheme naming a path that
+        # was never scanned cannot smuggle it into the plan.
+        allowed_sources = _scanned_sources(state)
         moves: list[Move] = []
         warnings: list[str] = list(state.get("warnings", []))
         planned_dsts: set[str] = set()
@@ -379,16 +384,30 @@ def plan_moves(deps: "AgentDeps") -> Node:
             for src in sf.file_paths:
                 src = Path(src)
                 dst = target_dir / src.name
-                # Scope confinement: destination MUST stay inside the folder.
-                if not _within(folder, dst):
-                    warnings.append(f"Skipped out-of-scope target for {src.name}.")
+                # Every proposed move is re-derived from untrusted model output,
+                # so it passes the deterministic gate before it can be planned.
+                reason = validate_move(folder, src, dst, allowed_sources)
+                if reason == "source and destination are the same file":
+                    continue  # already in place; not a rejection worth reporting
+                if reason is not None:
+                    warnings.append(f"Skipped {src.name}: {reason}.")
                     continue
-                if _norm(src) == _norm(dst):
-                    continue  # already in place
+                if len(moves) >= deps.config.max_files:
+                    # An operation cap the model cannot argue its way past. Bounds
+                    # the blast radius of any single approval, however the plan
+                    # was arrived at.
+                    warnings.append(
+                        f"Plan truncated at {deps.config.max_files} moves "
+                        "(operation limit)."
+                    )
+                    break
                 dst = _dedupe(deps, dst, planned_dsts)
                 planned_dsts.add(_norm(dst))
                 moves.append(Move(src=src, dst=dst, reason=sf.rationale or f"-> {sf.name}",
                                   job_id=job_by_path.get(_norm(src))))
+            else:
+                continue
+            break
 
         # Writability pre-check: warn BEFORE approval so a read-only folder is
         # caught here, not as a failure on every move after the user approves.
@@ -405,12 +424,17 @@ def plan_moves(deps: "AgentDeps") -> Node:
     return _node
 
 
-def _within(folder: Path, dst: Path) -> bool:
-    try:
-        dst.resolve().relative_to(folder)
-        return True
-    except ValueError:
-        return False
+def _scanned_sources(state: OrganizationState) -> set[str]:
+    """Canonical paths of the files the scan found -- the only movable set.
+
+    Falls back to the raw discovered_files when profiling produced nothing, so
+    the gate never silently degrades to "no allow-list" (which would accept any
+    in-scope path) just because metadata lookup failed.
+    """
+    profiles = state.get("file_profiles", [])
+    if profiles:
+        return {canonical(p.path) for p in profiles}
+    return {canonical(f) for f in state.get("discovered_files", [])}
 
 
 def _dedupe(deps, dst: Path, planned: set[str]) -> Path:
@@ -449,7 +473,24 @@ def execute_moves(deps: "AgentDeps") -> Node:
     def _node(state: OrganizationState) -> dict:
         journal: list[Move] = []
         log: list[str] = []
+        # Re-validated here even though plan_moves already did, because this is
+        # the last instruction before the filesystem changes. The plan travelled
+        # through a checkpoint and a human-approval interrupt to get here, so
+        # "it was safe when we planned it" is an assumption, not a fact. The
+        # check is pure and cheap; re-running it costs nothing and removes the
+        # need to trust everything in between.
+        folder = Path(state["folder_path"]).resolve()
+        allowed_sources = _scanned_sources(state)
         for move in state.get("moves", []):
+            reason = validate_move(folder, move.src, move.dst, allowed_sources)
+            if reason is not None:
+                move.status = "failed"
+                move.error = f"blocked by safety check: {reason}"
+                log.append(f"BLOCKED {move.src.name}: {reason}")
+                logger.warning(
+                    "Refused unsafe move %s -> %s (%s)", move.src, move.dst, reason
+                )
+                continue
             try:
                 deps.file_ops.ensure_dir(move.dst.parent)
                 deps.file_ops.move(move.src, move.dst)

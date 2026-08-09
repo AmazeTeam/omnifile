@@ -37,6 +37,7 @@ import {
 } from "@/lib/api/real-settings";
 import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
+import { INJECTION_DEMO_ENABLED } from "@/lib/injection-demo";
 import { cn } from "@/lib/utils";
 
 const OLLAMA_DEFAULT_MODEL = "llama3.1";
@@ -44,7 +45,14 @@ const OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434/v1";
 const GROQ_MODEL_PRESETS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
 
 type FieldKey =
-  "provider" | "baseUrl" | "model" | "temperature" | "maxTokens" | "contextTokens" | "defaultTopK";
+  | "provider"
+  | "baseUrl"
+  | "model"
+  | "temperature"
+  | "maxTokens"
+  | "contextTokens"
+  | "defaultTopK"
+  | "promptHardening";
 
 type FieldSaveStatus = "saving" | "success" | "error";
 
@@ -56,6 +64,7 @@ const FIELD_LABELS: Record<FieldKey, string> = {
   maxTokens: "Max answer tokens",
   contextTokens: "Context budget",
   defaultTopK: "Default results",
+  promptHardening: "Prompt injection defences",
 };
 
 /** Tiny inline per-field save indicator -- deliberately not a badge and not
@@ -333,6 +342,41 @@ export function SettingsPage() {
                     <StatusBadge tone={draft.apiKeyPresent ? "success" : "danger"}>
                       {draft.apiKeyPresent ? "GROQ_API_KEY loaded" : "GROQ_API_KEY missing"}
                     </StatusBadge>
+                  </Field>
+                )}
+
+                {/* Test-mode only, twice over: this whole block is compiled
+                    out unless VITE_ENABLE_INJECTION_DEMO=1, and the backend
+                    additionally reports injectionDemoAvailable=false (and
+                    ignores the change) unless it was started with
+                    OMNIFILE_ENABLE_INJECTION_DEMO=1. Rendered only when both
+                    agree, so a demo frontend pointed at a normal backend shows
+                    no control it cannot actually operate. */}
+                {INJECTION_DEMO_ENABLED && draft.injectionDemoAvailable && (
+                  <Field
+                    label={FIELD_LABELS.promptHardening}
+                    htmlFor="prompt-hardening-toggle"
+                    status={fieldStatus.promptHardening}
+                    helper={
+                      draft.promptHardening
+                        ? "On. Retrieved passages are fenced as untrusted data and instruction-like text is flagged."
+                        : "OFF — demo only. Indexed documents can now steer answers. Turn back on when finished."
+                    }
+                  >
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="prompt-hardening-toggle"
+                        type="checkbox"
+                        checked={draft.promptHardening}
+                        onChange={(e) =>
+                          void save("promptHardening", { promptHardening: e.target.checked })
+                        }
+                        className="size-4 accent-primary"
+                      />
+                      <StatusBadge tone={draft.promptHardening ? "success" : "danger"}>
+                        {draft.promptHardening ? "Protected" : "Vulnerable"}
+                      </StatusBadge>
+                    </div>
                   </Field>
                 )}
 

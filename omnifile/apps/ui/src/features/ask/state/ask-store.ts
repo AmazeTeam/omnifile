@@ -12,6 +12,8 @@ export interface AskTurn {
   text: string;
   citations: Citation[];
   finishReason?: FinishReason;
+  /** Source documents flagged for instruction-like text -- see Answer.warnings. */
+  warnings: string[];
   errorMessage?: string;
   /** Set once, at submit time (see useAsk) -- when the question was asked,
    * not persisted server-side (this session's turns aren't either). */

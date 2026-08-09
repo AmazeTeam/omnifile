@@ -73,6 +73,7 @@ async def ask(
                 "finishReason": answer.finish_reason,
                 "promptTokens": answer.prompt_tokens,
                 "completionTokens": answer.completion_tokens,
+                "warnings": answer.warnings,
             },
         )
         logger.info("Ask: done SSE event emitted (%d citation(s)).", len(answer.citations))

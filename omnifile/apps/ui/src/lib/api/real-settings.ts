@@ -25,6 +25,15 @@ export interface Settings {
   contextTokens: number;
   defaultTopK: number;
   apiKeyPresent: boolean;
+  /** Whether prompt-injection defences are active. Always true in a normal build. */
+  promptHardening: boolean;
+  /**
+   * Whether this backend will honour a promptHardening change at all -- true
+   * only when started with OMNIFILE_ENABLE_INJECTION_DEMO=1. The server is the
+   * authority here; the UI's own build-time flag decides whether the control is
+   * compiled in, this decides whether flipping it would do anything.
+   */
+  injectionDemoAvailable: boolean;
 }
 
 export type SettingsUpdate = Partial<Settings>;
