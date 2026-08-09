@@ -14,6 +14,7 @@ from starlette.concurrency import iterate_in_threadpool
 from starlette.responses import StreamingResponse
 
 from omnifile.apps.api_cloud.dependencies import get_tenant_services
+from omnifile.apps.api_shared.errors import client_safe_message
 from omnifile.apps.api_shared.wire import AskRequest, sse_frame
 
 if TYPE_CHECKING:
@@ -44,12 +45,16 @@ async def ask(
                 yield sse_frame("delta", {"text": delta.text})
         except Exception as exc:
             logger.exception("Ask stream failed for question: %r", payload.question)
-            # The real backend error, not a hardcoded generic string -- safe
-            # to surface as-is: none of the failure paths here (LLM client
-            # auth/config errors, retrieval errors) ever echo back a secret
-            # (e.g. openai's AuthenticationError message is just "Invalid
-            # API Key", never the key itself).
-            yield sse_frame("error", {"message": f"Couldn't generate a response: {exc}"})
+            # The real backend error, not a hardcoded generic string. The
+            # LLM-client half of that reasoning holds (openai's
+            # AuthenticationError says "Invalid API Key", never the key), but
+            # "retrieval errors" was the gap: a psycopg failure names the host,
+            # port and database user of a TENANT's database. client_safe_message
+            # forwards provider errors and replaces infrastructure ones.
+            yield sse_frame(
+                "error",
+                {"message": f"Couldn't generate a response: {client_safe_message(exc)}"},
+            )
             return
 
         logger.info("Ask: LLM response received (%d delta chunk(s)).", delta_count)
