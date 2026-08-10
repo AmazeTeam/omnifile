@@ -53,7 +53,7 @@ def build_organization_agent(
 
         # No key -> no client; propose_scheme then uses its group-by-kind fallback.
         gen = GenerationConfig()
-        llm_client = OpenAICompatibleClient(gen) if (gen.api_key or "").strip() else None
+        llm_client = OpenAICompatibleClient(gen) if gen.api_keys else None
     if checkpointer is None:
         from langgraph.checkpoint.memory import MemorySaver
 

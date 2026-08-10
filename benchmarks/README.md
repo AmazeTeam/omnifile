@@ -47,7 +47,7 @@ it strictly test-gated, remove it there and rely on the `:test` scripts, which
 load `.env.benchmark`. When the flag is unset the page, its route and its code
 are **tree-shaken out of the bundle entirely**.
 
-Query generation and Auto Judge need `GROQ_API_KEY`.
+Query generation and Auto Judge need `GROQ_API_KEYS`.
 
 ---
 

@@ -16,7 +16,9 @@ the answer is grounded in the retrieved contexts, so we report
 
 Configuration (environment variables, all optional except the key)
 ------------------------------------------------------------------
-* ``GROQ_API_KEY``        — required; the OpenAI-compatible key RAGAS judges with.
+* ``GROQ_API_KEYS``       — required; comma-separated OpenAI-compatible key(s)
+  RAGAS judges with (same source every other Groq consumer reads, see
+  ``config/groq_keys.py`` — the first key is used).
 * ``RAGAS_LLM_BASE_URL``  — default ``https://api.groq.com/openai/v1``.
 * ``RAGAS_LLM_MODEL``     — default ``llama-3.3-70b-versatile``.
 * ``RAGAS_EMBED_MODEL``   — default ``sentence-transformers/all-MiniLM-L6-v2``.
@@ -104,9 +106,12 @@ def _build_judge() -> dict[str, Any]:
     from ragas.llms import llm_factory
     from ragas.metrics.collections import AnswerRelevancy, Faithfulness
 
-    api_key = os.environ.get("GROQ_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("GROQ_API_KEY is not set")
+    from omnifile.config.groq_keys import load_groq_api_keys
+
+    keys = load_groq_api_keys()
+    if not keys:
+        raise RuntimeError("GROQ_API_KEYS is not set")
+    api_key = keys[0]
 
     # The collections metrics score via the async path (``agenerate``), so the
     # instructor LLM needs an async client even though we call the sync wrapper.

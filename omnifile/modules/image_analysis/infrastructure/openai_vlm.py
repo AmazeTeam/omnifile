@@ -8,7 +8,7 @@ a structured JSON object back.
 
 Multiple API keys: a benchmark run makes many more VLM calls than a single Groq
 key's rate limit allows, so this client round-robins every call (including
-retries) across every key in ``ImageAnalysisConfig.resolved_api_keys()`` via
+retries) across every key in ``ImageAnalysisConfig.api_keys`` via
 ``KeyRotator``. With one key configured this degenerates to always using it --
 existing single-key setups are unaffected.
 """
@@ -21,11 +21,12 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from omnifile.config.groq_keys import resolve_or_placeholder
 from omnifile.modules.image_analysis.contracts.vision_client import IVisionClient
 from omnifile.modules.image_analysis.infrastructure.image_encoding import (
     encode_image_data_url,
 )
-from omnifile.modules.image_analysis.infrastructure.key_rotation import KeyRotator
+from omnifile.modules.shared.key_rotation import KeyRotator
 from omnifile.modules.shared.schemas import ImageAnalysis
 
 if TYPE_CHECKING:
@@ -59,7 +60,7 @@ class OpenAICompatibleVisionClient(IVisionClient):
         from openai import OpenAI
 
         self._config = config
-        keys = config.resolved_api_keys()
+        keys = resolve_or_placeholder(config.api_keys)
         # One real OpenAI client per key (same base_url/timeout), rotated by
         # KeyRotator; ``_mask`` keeps the actual key values out of logs.
         self._clients = KeyRotator(

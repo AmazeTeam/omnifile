@@ -404,7 +404,7 @@ class CorpusEvalService:
 
         if self._llm is None:
             raise RuntimeError(
-                "No LLM configured -- set GROQ_API_KEY to generate queries."
+                "No LLM configured -- set GROQ_API_KEYS to generate queries."
             )
 
         if phase_cb:
@@ -693,7 +693,7 @@ class CorpusEvalService:
 
         if self._judge_llm is None:
             raise RuntimeError(
-                "No LLM configured -- set GROQ_API_KEY to use Auto Judge."
+                "No LLM configured -- set GROQ_API_KEYS to use Auto Judge."
             )
 
         if phase_cb:

@@ -553,8 +553,8 @@ def _settings_request(demo_enabled: bool):
     from omnifile.config.retrieval import RetrievalConfig
 
     state = SimpleNamespace(
-        generation_config=GenerationConfig(api_key="test"),
-        image_config=ImageAnalysisConfig(api_key="test"),
+        generation_config=GenerationConfig(api_keys=["test"]),
+        image_config=ImageAnalysisConfig(api_keys=["test"]),
         embedding_config=EmbeddingConfig(),
         retrieval_config=RetrievalConfig(),
         provider="groq",

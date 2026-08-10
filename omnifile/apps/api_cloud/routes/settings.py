@@ -12,15 +12,14 @@ visibly truncates that user's next real Ask answer.
 
 Deliberately out of scope, same as desktop: WorkerConfig.embedding_model_name
 isn't exposed (re-embedding is an operational decision, not a toggle). Also
-out of scope here specifically: a per-tenant API key. GROQ_API_KEY stays one
-shared, server-side, environment-level secret for every tenant (see
+out of scope here specifically: a per-tenant API key. GROQ_API_KEYS stays one
+shared, server-side, environment-level secret pool for every tenant (see
 HANDOFF.md's environment variable reference) -- apiKeyPresent reports whether
-that shared key is configured, not a per-user credential.
+that shared pool is configured, not a per-user credential.
 """
 from __future__ import annotations
 
 import logging
-import os
 import time
 
 from fastapi import APIRouter, Depends
@@ -56,12 +55,12 @@ def update_settings(
         if payload.provider == "ollama":
             gen = GenerationConfig.for_ollama()
         else:
-            gen = GenerationConfig(api_key=os.environ.get("GROQ_API_KEY"))
+            gen = GenerationConfig()
 
     new_gen = GenerationConfig(
         base_url=payload.baseUrl or gen.base_url,
         model=payload.model or gen.model,
-        api_key=gen.api_key,
+        api_keys=gen.api_keys,
         max_tokens=payload.maxTokens or gen.max_tokens,
         temperature=gen.temperature if payload.temperature is None else payload.temperature,
         max_context_tokens=payload.contextTokens or gen.max_context_tokens,
@@ -118,6 +117,8 @@ def _rebuild_answer_service(services: TenantServices) -> None:
 
 
 def _settings_out(services: TenantServices) -> SettingsOut:
+    from omnifile.config.groq_keys import load_groq_api_keys
+
     gen = services.generation_config
     return SettingsOut(
         provider=services.provider,
@@ -127,5 +128,5 @@ def _settings_out(services: TenantServices) -> SettingsOut:
         maxTokens=gen.max_tokens,
         contextTokens=gen.max_context_tokens,
         defaultTopK=services.retrieval_config.default_top_k,
-        apiKeyPresent=bool(os.environ.get("GROQ_API_KEY")),
+        apiKeyPresent=bool(load_groq_api_keys()),
     )

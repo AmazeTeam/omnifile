@@ -116,7 +116,7 @@ cp .env.example .env
 Fill in (see [Environment variables](#environment-variables) below for the
 full reference): `CLOUD_DATABASE_URL`, `GOOGLE_CLIENT_ID`,
 `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `CLOUD_OAUTH_STATE_SECRET`.
-`GROQ_API_KEY` (already used by desktop) is also needed if you want cloud
+`GROQ_API_KEYS` (already used by desktop) is also needed if you want cloud
 Ask to produce real LLM answers — see the note below.
 
 `.env` must live at the **repository root** of whichever checkout/worktree
@@ -181,7 +181,7 @@ own gitignored `.env`.**
 | `GOOGLE_CLIENT_SECRET` | `auth.py` | From Google Cloud Console. Confidential — never log or share. |
 | `GOOGLE_REDIRECT_URI` | `auth.py` | Must exactly match the URI registered on the OAuth client in Console. |
 | `CLOUD_OAUTH_STATE_SECRET` | `main.py` (`SessionMiddleware`) | Signs the *transient* OAuth login-flow CSRF cookie only — not the app's own session (that's an opaque, database-backed token, never a signed/JWT cookie). Any random string; rotate to invalidate logins currently in flight. |
-| `GROQ_API_KEY` | shared `GenerationConfig` (desktop **and** cloud) | Cloud's Ask feature reuses the exact same key desktop/the demo UI use — there is no separate cloud-specific LLM key today. Only needed for real LLM answers; without it, `TenantServiceRegistry` still builds successfully but Ask calls will fail when they actually reach the LLM. |
+| `GROQ_API_KEYS` | shared `GenerationConfig` (desktop **and** cloud) | Cloud's Ask feature reuses the exact same key pool desktop/the demo UI use — there is no separate cloud-specific LLM key today. Only needed for real LLM answers; without it, `TenantServiceRegistry` still builds successfully but Ask calls will fail when they actually reach the LLM. |
 | `CLOUD_TOKEN_ENCRYPTION_KEY` | `drive_store.py` (Fernet) | Encrypts each user's Drive refresh token at rest. Generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. |
 
 ---
@@ -848,7 +848,7 @@ non-cloud code paths, and `modules/` were **not** touched except where noted
    (`generation_config`/`retrieval_config`/`provider`, same Groq defaults
    desktop's `app.state` starts with) instead of one process-wide config.
    Actually rebuilds that tenant's `AnswerService` in place on save, same
-   as desktop. `GROQ_API_KEY` stays one shared, server-side secret for
+   as desktop. `GROQ_API_KEYS` stays one shared, server-side secret pool for
    every tenant — no per-tenant key storage (see "Next milestone").
    `SETTINGS_ARCHITECTURE.md`'s prior prediction that this would need two
    separate AI-section components turned out to be wrong once the route
@@ -938,7 +938,7 @@ Not yet planned/approved. Remaining open items:
    (see "Known issues" above) — needs an ASGI shutdown hook iterating
    `TenantServiceRegistry`'s cached tenants, not built yet.
 4. A per-tenant API key for cloud's AI section (Milestone 10 kept
-   `GROQ_API_KEY` as one shared, server-side secret for every tenant,
+   `GROQ_API_KEYS` as one shared, server-side secret pool for every tenant,
    matching the pre-existing scope note in `CLOUD_ARCHITECTURE.md` — letting
    each user supply their own key is a real, separate feature, not
    attempted here).

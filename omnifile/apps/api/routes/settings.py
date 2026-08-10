@@ -54,8 +54,6 @@ def get_settings(request: Request) -> SettingsOut:
 
 @router.post("/settings")
 def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
-    import os
-
     from omnifile.config.generation import GenerationConfig
     from omnifile.config.image_analysis import ImageAnalysisConfig
 
@@ -69,12 +67,12 @@ def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
         if payload.provider == "ollama":
             gen = GenerationConfig.for_ollama()
         else:
-            gen = GenerationConfig(api_key=os.environ.get("GROQ_API_KEY"))
+            gen = GenerationConfig()
 
     new_gen = GenerationConfig(
         base_url=payload.baseUrl or gen.base_url,
         model=payload.model or gen.model,
-        api_key=gen.api_key,
+        api_keys=gen.api_keys,
         max_tokens=payload.maxTokens or gen.max_tokens,
         temperature=gen.temperature if payload.temperature is None else payload.temperature,
         max_context_tokens=payload.contextTokens or gen.max_context_tokens,
@@ -86,12 +84,12 @@ def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
         if payload.vlmProvider == "ollama":
             img = ImageAnalysisConfig.for_ollama()
         else:
-            img = ImageAnalysisConfig(api_key=os.environ.get("GROQ_API_KEY"))
+            img = ImageAnalysisConfig()
 
     new_img = ImageAnalysisConfig(
         base_url=payload.vlmBaseUrl or img.base_url,
         model=payload.vlmModel or img.model,
-        api_key=img.api_key,
+        api_keys=img.api_keys,
     )
 
     retrieval = request.app.state.retrieval_config
@@ -145,12 +143,12 @@ def test_connection(
     if target == "vlm":
         img = request.app.state.image_config
         # A plain text "reply ok" round-trip against the VLM's own
-        # base_url/model/key -- most vision-language models are chat-capable
+        # base_url/model/keys -- most vision-language models are chat-capable
         # too, and this is a connectivity/credentials check, not an actual
         # image-analysis test (which would need a real image file). Reuses
         # GenerationConfig/OpenAICompatibleClient rather than inventing a
         # second client for the same OpenAI-compatible chat surface.
-        cfg = GenerationConfig(base_url=img.base_url, model=img.model, api_key=img.api_key)
+        cfg = GenerationConfig(base_url=img.base_url, model=img.model, api_keys=img.api_keys)
         label = f"VLM {img.model}"
     else:
         cfg = request.app.state.generation_config
@@ -302,7 +300,7 @@ def _persist_current_settings(request: Request) -> None:
 
 
 def _settings_out(request: Request) -> SettingsOut:
-    import os
+    from omnifile.config.groq_keys import load_groq_api_keys
 
     gen = request.app.state.generation_config
     img = request.app.state.image_config
@@ -314,11 +312,11 @@ def _settings_out(request: Request) -> SettingsOut:
         maxTokens=gen.max_tokens,
         contextTokens=gen.max_context_tokens,
         defaultTopK=request.app.state.retrieval_config.default_top_k,
-        apiKeyPresent=bool(os.environ.get("GROQ_API_KEY")),
+        apiKeyPresent=bool(load_groq_api_keys()),
         promptHardening=request.app.state.prompt_hardening,
         injectionDemoAvailable=request.app.state.injection_demo_enabled,
         vlmProvider=request.app.state.vlm_provider,
         vlmModel=img.model,
         vlmBaseUrl=img.base_url,
-        vlmApiKeyPresent=bool(os.environ.get("GROQ_API_KEY")),
+        vlmApiKeyPresent=bool(load_groq_api_keys()),
     )

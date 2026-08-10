@@ -2,14 +2,20 @@
 
 One adapter for every provider that speaks the OpenAI chat-completions API --
 Groq and Ollama both do -- so choosing between them is a GenerationConfig change
-(base_url + model + key), not new code. Uses the ``openai`` SDK with a
+(base_url + model + keys), not new code. Uses the ``openai`` SDK with a
 configurable ``base_url``.
+
+Multiple API keys: same GROQ_API_KEYS source and round-robin rotation the VLM
+stage uses (see config/groq_keys.py, modules/shared/key_rotation.py) -- one
+key configured degenerates to always using it.
 """
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Iterator
 
+from omnifile.config.groq_keys import resolve_or_placeholder
 from omnifile.modules.generation.contracts.llm_client import LLMClient
+from omnifile.modules.shared.key_rotation import KeyRotator
 from omnifile.modules.shared.schemas import (
     Answer,
     ContentBlock,
@@ -50,9 +56,11 @@ class OpenAICompatibleClient(LLMClient):
         from openai import OpenAI
 
         self._config = config
-        self._client = OpenAI(
-            base_url=config.base_url,
-            api_key=config.api_key or "missing",
+        keys = resolve_or_placeholder(config.api_keys)
+        # One real OpenAI client per key (same base_url), rotated by
+        # KeyRotator -- mirrors openai_vlm.py's vision client.
+        self._clients = KeyRotator(
+            [OpenAI(base_url=config.base_url, api_key=key) for key in keys]
         )
 
     @property
@@ -67,7 +75,8 @@ class OpenAICompatibleClient(LLMClient):
         )
 
     def generate(self, messages: list[Message]) -> Answer:
-        response = self._client.chat.completions.create(
+        client = self._clients.next()
+        response = client.chat.completions.create(
             model=self._config.model,
             messages=_to_openai_messages(messages),
             max_tokens=self._config.max_tokens,
@@ -83,7 +92,8 @@ class OpenAICompatibleClient(LLMClient):
         )
 
     def stream(self, messages: list[Message]) -> Iterator[Delta]:
-        stream = self._client.chat.completions.create(
+        client = self._clients.next()
+        stream = client.chat.completions.create(
             model=self._config.model,
             messages=_to_openai_messages(messages),
             max_tokens=self._config.max_tokens,

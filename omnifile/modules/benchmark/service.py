@@ -316,7 +316,7 @@ class _NoVlmClient(IVisionClient):
     turns it from an implicit consequence of extractor behaviour into a
     structural guarantee: ``build_text_indexing_engine`` would otherwise
     default-construct a REAL ``OpenAICompatibleVisionClient`` (reading
-    GROQ_API_KEY/GROQ_API_KEYS, though never calling out). Passing this
+    GROQ_API_KEYS, though never calling out). Passing this
     instead means BEIR indexing needs no VLM provider configured at all, and
     ``analyze()`` raises loudly rather than silently making a real (billed)
     VLM call if a future bug ever did queue an image.

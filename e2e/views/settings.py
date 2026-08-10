@@ -29,7 +29,7 @@ def render(_components: dict) -> None:
             st.session_state.groq_model = choice
         status = C.llm_status()
         (st.success if status["key_ok"] else st.error)(
-            f"GROQ_API_KEY {'loaded ✓' if status['key_ok'] else 'MISSING ✗ — add it to .env'}"
+            f"GROQ_API_KEYS {'loaded ✓' if status['key_ok'] else 'MISSING ✗ — add it to .env'}"
         )
     else:
         st.session_state.ollama_base_url = st.text_input(

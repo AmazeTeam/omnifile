@@ -239,7 +239,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             OpenAICompatibleClient,
         )
 
-        has_key = bool((generation_config.api_key or "").strip())
+        has_key = bool(generation_config.api_keys)
         llm_client = OpenAICompatibleClient(generation_config) if has_key else None
 
         # A separate, cost-tuned client for Auto Judge: the reply is a single

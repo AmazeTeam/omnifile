@@ -19,7 +19,7 @@ What this does, in order:
      no script can do for you, so the script stops with exactly that one
      instruction and picks up from here on the next run.
   3. Creates .venv and `pip install -e .` into it.
-  4. Copies .env.example -> .env if missing, and prompts for GROQ_API_KEY
+  4. Copies .env.example -> .env if missing, and prompts for GROQ_API_KEYS
      (optional -- Search works without it; Ask, image analysis, and query
      generation don't).
   5. `corepack enable pnpm` + `pnpm install` for the frontend.
@@ -33,7 +33,7 @@ flagged.
 
 Usage:
     python scripts/setup.py               # interactive
-    python scripts/setup.py --yes         # no prompts (CI / unattended); GROQ_API_KEY stays blank
+    python scripts/setup.py --yes         # no prompts (CI / unattended); GROQ_API_KEYS stays the placeholder
     python scripts/setup.py --skip-rust
     python scripts/setup.py --skip-gpu
 """
@@ -423,9 +423,10 @@ def setup_env_file(assume_yes: bool) -> None:
     shutil.copyfile(example_path, env_path)
 
     if assume_yes:
-        print("[env] --yes passed: leaving GROQ_API_KEY blank. Search works "
-              "without it; Ask/image analysis/query generation need a key "
-              "from https://console.groq.com/keys added to .env later.")
+        print("[env] --yes passed: leaving GROQ_API_KEYS as the .env.example "
+              "placeholder. Search works without a real key; Ask/image "
+              "analysis/query generation need one from "
+              "https://console.groq.com/keys added to .env later.")
         return
 
     print(
@@ -434,13 +435,13 @@ def setup_env_file(assume_yes: bool) -> None:
     )
     key = input("[env] Paste a Groq API key now, or press Enter to skip: ").strip()
     if not key:
-        print("[env] skipped -- add GROQ_API_KEY to .env later when you have one.")
+        print("[env] skipped -- add GROQ_API_KEYS to .env later when you have one.")
         return
 
     text = env_path.read_text(encoding="utf-8")
-    text = text.replace("GROQ_API_KEY=", f"GROQ_API_KEY={key}", 1)
+    text = re.sub(r"(?m)^GROQ_API_KEYS=.*$", f"GROQ_API_KEYS={key}", text, count=1)
     env_path.write_text(text, encoding="utf-8")
-    print("[env] GROQ_API_KEY written to .env")
+    print("[env] GROQ_API_KEYS written to .env")
 
 
 # --------------------------------------------------------------------------
