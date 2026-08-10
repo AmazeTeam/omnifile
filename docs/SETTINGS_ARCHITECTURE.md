@@ -103,8 +103,8 @@ wire shapes (imported from `apps/api_shared/wire.py`, not duplicated —
 see `CLOUD_ARCHITECTURE.md`'s "Shared wire contracts"), same
 actually-rebuilds-the-`AnswerService` behavior — but "current config" is
 that request's authenticated tenant's own `TenantServices.generation_config`
-/`retrieval_config`/`provider`, mutated in place. `GROQ_API_KEY` stays one
-shared, server-side, environment-level secret for every tenant (no
+/`retrieval_config`/`provider`, mutated in place. `GROQ_API_KEYS` stays one
+shared, server-side, environment-level secret pool for every tenant (no
 per-tenant API key storage) — `apiKeyPresent` reports whether that shared
 key is configured, same as desktop.
 

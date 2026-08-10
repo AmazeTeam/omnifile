@@ -78,7 +78,7 @@ def render(components: dict) -> None:
 
     status = C.llm_status()
     if not status["key_ok"]:
-        st.error("No LLM key configured. Set GROQ_API_KEY in .env (see **Settings**).")
+        st.error("No LLM key configured. Set GROQ_API_KEYS in .env (see **Settings**).")
         return
 
     question = st.text_input("Your question", placeholder="What does the architecture doc say about storage?")

@@ -71,7 +71,7 @@ _SECRET_SHAPES = (
     ("bare database url", re.compile(r"\b(?:postgresql|postgres|mysql|mongodb)://", re.I)),
     ("windows user path", re.compile(r"[A-Za-z]:\\Users\\", re.I)),
     ("posix home path", re.compile(r"/(?:home|Users)/[A-Za-z0-9_.\-]+/")),
-    ("env var reference", re.compile(r"\b(?:GROQ_API_KEY|METADATA_DATABASE_URL|CLOUD_DATABASE_URL|CLOUD_TOKEN_ENCRYPTION_KEY)\b")),
+    ("env var reference", re.compile(r"\b(?:GROQ_API_KEYS|METADATA_DATABASE_URL|CLOUD_DATABASE_URL|CLOUD_TOKEN_ENCRYPTION_KEY)\b")),
 )
 
 

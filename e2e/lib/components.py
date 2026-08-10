@@ -108,10 +108,7 @@ def generation_config() -> GenerationConfig:
             base_url=st.session_state["ollama_base_url"],
         )
     else:
-        cfg = GenerationConfig(
-            model=st.session_state["groq_model"],
-            api_key=os.environ.get("GROQ_API_KEY"),
-        )
+        cfg = GenerationConfig(model=st.session_state["groq_model"])
     cfg.temperature = float(st.session_state["temperature"])
     cfg.max_tokens = int(st.session_state["max_tokens"])
     cfg.max_context_tokens = int(st.session_state["max_context_tokens"])
@@ -175,7 +172,7 @@ def get_organization_agent(components: dict):
 
     if st.session_state.get("org_agent") is None:
         cfg = generation_config()
-        llm = OpenAICompatibleClient(cfg) if (cfg.api_key or "").strip() else None
+        llm = OpenAICompatibleClient(cfg) if cfg.api_keys else None
         st.session_state.org_agent = build_organization_agent(
             components["config"],
             llm_client=llm,
@@ -344,9 +341,11 @@ def llm_status() -> dict:
     if provider == "ollama":
         return {"provider": "ollama", "model": st.session_state.get("ollama_model"),
                 "key_ok": True, "detail": st.session_state.get("ollama_base_url")}
-    key = os.environ.get("GROQ_API_KEY")
+    from omnifile.config.groq_keys import load_groq_api_keys
+
+    keys = load_groq_api_keys()
     return {"provider": "groq", "model": st.session_state.get("groq_model"),
-            "key_ok": bool(key), "detail": "GROQ_API_KEY " + ("loaded" if key else "MISSING")}
+            "key_ok": bool(keys), "detail": "GROQ_API_KEYS " + ("loaded" if keys else "MISSING")}
 
 
 def test_llm_connection() -> tuple[bool, str]:

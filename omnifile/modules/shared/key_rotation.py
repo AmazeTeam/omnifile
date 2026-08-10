@@ -1,10 +1,10 @@
 """Thread-safe round-robin rotation over a fixed list of items.
 
-Used to spread VLM calls across several API keys instead of hammering one --
-each ``image_analysis_workers`` thread calls the vision client concurrently, so
-picking "the next key" must be atomic: two threads reading the same index
-before either advances it would send both requests through the same key
-instead of splitting the load.
+Shared by every Groq-backed client (LLM generation, VLM image analysis) to
+spread calls across several API keys instead of hammering one -- worker
+threads call a client concurrently, so picking "the next key" must be
+atomic: two threads reading the same index before either advances it would
+send both requests through the same key instead of splitting the load.
 """
 from __future__ import annotations
 

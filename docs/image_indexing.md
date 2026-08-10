@@ -128,9 +128,10 @@ rather than orphaning them, exactly as it did before images existed.
   proceeds without it.
 * **Round-robin across API keys**: `GROQ_API_KEYS` (comma-separated, `.env`) lets a large indexing
   or benchmark run spread VLM calls across several keys instead of hitting one key's rate limit.
-  `KeyRotator` (thread-safe) rotates on **every** attempt, including retries, so a rate-limited
-  key's retry lands on a different key automatically. Falls back to the single `GROQ_API_KEY` if
-  `GROQ_API_KEYS` is unset — existing single-key setups are unaffected.
+  `KeyRotator` (thread-safe, `modules/shared/key_rotation.py`) rotates on **every** attempt,
+  including retries, so a rate-limited key's retry lands on a different key automatically. This is
+  the same single key source and rotation the LLM/Ask stage uses (`config/groq_keys.py`) — one key
+  configured still works fine, it just degenerates to always using it.
 
 ---
 

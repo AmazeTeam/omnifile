@@ -1,12 +1,13 @@
-"""KeyRotator: thread-safe round-robin used to spread VLM calls across several
-API keys. Pure logic, no network -- exercises the rotation guarantee directly."""
+"""KeyRotator: thread-safe round-robin used to spread Groq calls (LLM
+generation and VLM image analysis) across several API keys. Pure logic, no
+network -- exercises the rotation guarantee directly."""
 from __future__ import annotations
 
 import threading
 
 import pytest
 
-from omnifile.modules.image_analysis.infrastructure.key_rotation import KeyRotator
+from omnifile.modules.shared.key_rotation import KeyRotator
 
 
 def test_cycles_in_order():

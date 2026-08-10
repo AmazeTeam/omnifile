@@ -551,7 +551,7 @@ def _settings_request(demo_enabled: bool):
     from omnifile.config.retrieval import RetrievalConfig
 
     state = SimpleNamespace(
-        generation_config=GenerationConfig(api_key="test"),
+        generation_config=GenerationConfig(api_keys=["test"]),
         retrieval_config=RetrievalConfig(),
         provider="groq",
         injection_demo_enabled=demo_enabled,

@@ -41,8 +41,6 @@ def get_settings(request: Request) -> SettingsOut:
 
 @router.post("/settings")
 def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
-    import os
-
     from omnifile.config.generation import GenerationConfig
 
     gen = request.app.state.generation_config
@@ -55,12 +53,12 @@ def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
         if payload.provider == "ollama":
             gen = GenerationConfig.for_ollama()
         else:
-            gen = GenerationConfig(api_key=os.environ.get("GROQ_API_KEY"))
+            gen = GenerationConfig()
 
     new_gen = GenerationConfig(
         base_url=payload.baseUrl or gen.base_url,
         model=payload.model or gen.model,
-        api_key=gen.api_key,
+        api_keys=gen.api_keys,
         max_tokens=payload.maxTokens or gen.max_tokens,
         temperature=gen.temperature if payload.temperature is None else payload.temperature,
         max_context_tokens=payload.contextTokens or gen.max_context_tokens,
@@ -145,7 +143,7 @@ def _rebuild_answer_service(request: Request) -> None:
 
 
 def _settings_out(request: Request) -> SettingsOut:
-    import os
+    from omnifile.config.groq_keys import load_groq_api_keys
 
     gen = request.app.state.generation_config
     return SettingsOut(
@@ -156,7 +154,7 @@ def _settings_out(request: Request) -> SettingsOut:
         maxTokens=gen.max_tokens,
         contextTokens=gen.max_context_tokens,
         defaultTopK=request.app.state.retrieval_config.default_top_k,
-        apiKeyPresent=bool(os.environ.get("GROQ_API_KEY")),
+        apiKeyPresent=bool(load_groq_api_keys()),
         promptHardening=request.app.state.prompt_hardening,
         injectionDemoAvailable=request.app.state.injection_demo_enabled,
     )

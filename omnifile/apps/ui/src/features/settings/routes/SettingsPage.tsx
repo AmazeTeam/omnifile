@@ -434,7 +434,7 @@ export function SettingsPage() {
                   {draft.provider === "groq" && (
                     <Field label="API key">
                       <StatusBadge tone={draft.apiKeyPresent ? "success" : "danger"}>
-                        {draft.apiKeyPresent ? "GROQ_API_KEY loaded" : "GROQ_API_KEY missing"}
+                        {draft.apiKeyPresent ? "GROQ_API_KEYS loaded" : "GROQ_API_KEYS missing"}
                       </StatusBadge>
                     </Field>
                   )}

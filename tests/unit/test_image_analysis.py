@@ -168,9 +168,9 @@ class _FakeOpenAIClient:
 def _vision_client_with_fake_backend(results, max_tokens=1024) -> OpenAICompatibleVisionClient:
     """Real OpenAICompatibleVisionClient, but with its rotator swapped for a
     fake OpenAI-shaped client -- no network, no real API key needed."""
-    from omnifile.modules.image_analysis.infrastructure.key_rotation import KeyRotator
+    from omnifile.modules.shared.key_rotation import KeyRotator
 
-    config = ImageAnalysisConfig(api_key="fake", max_retries=3, retry_backoff_s=0.001)
+    config = ImageAnalysisConfig(api_keys=["fake"], max_retries=3, retry_backoff_s=0.001)
     config.max_tokens = max_tokens
     client = OpenAICompatibleVisionClient(config)
     fake = _FakeOpenAIClient(results)

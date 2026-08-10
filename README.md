@@ -226,20 +226,17 @@ The two that matter for normal use:
 
 ```dotenv
 METADATA_DATABASE_URL=postgresql://postgres:123@localhost:5432/omnifile_test
-GROQ_API_KEY=gsk_your_key_here
+GROQ_API_KEYS=gsk_your_key_here
 ```
 
 - **`METADATA_DATABASE_URL`** — matches the Docker defaults out of the box. Change the port
   in it only if you moved `OMNIFILE_POSTGRES_PORT` (see the port-5432 note in
   [Troubleshooting](#troubleshooting) — it's common enough to read even if nothing's
   failed yet).
-- **`GROQ_API_KEY`** — needed for Ask, image analysis, and query generation. Search works
-  without it.
-- **`GROQ_API_KEYS`** *(optional, commented out by default)* — a comma-separated list.
-  Image analysis rotates across them, which matters because a large index makes far more
-  VLM calls than one key's rate limit allows. Leave it commented unless you have real keys
-  to put there — uncommenting it with placeholder values makes the VLM client rotate
-  through fake keys instead of falling back to `GROQ_API_KEY`.
+- **`GROQ_API_KEYS`** — needed for Ask, image analysis, and query generation. Search works
+  without it. A comma-separated list of one or more keys — every Groq-backed stage draws
+  from this single pool. Multiple keys round-robin, which matters because a large index
+  makes far more VLM calls than one key's rate limit allows.
 - **`OMNIFILE_ENABLE_BENCHMARK=1`** *(optional)* — exposes the evaluation tooling; see
   [Retrieval evaluation](#retrieval-evaluation-test-mode).
 
@@ -443,7 +440,7 @@ Nothing indexed yet, or the query matches nothing. Ask deliberately refuses inst
 answering from the model's own knowledge.
 
 **Settings → Test Connection fails**
-Check `GROQ_API_KEY` in `.env`, or that Ollama is running if you switched providers.
+Check `GROQ_API_KEYS` in `.env`, or that Ollama is running if you switched providers.
 
 **`ModuleNotFoundError` for an installed package**
 Wrong interpreter. Verify with `python -c "import sys; print(sys.executable)"`.
