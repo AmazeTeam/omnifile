@@ -2,6 +2,15 @@ from abc import ABC, abstractmethod
 
 from omnifile.modules.shared.schemas import EmbeddingResult
 
+
+class EmbeddingServiceError(Exception):
+    """Raised by an EmbeddingService adapter for a caller-actionable failure
+    (model not installed, server unreachable) -- one exception type regardless
+    of which adapter (local, Ollama, ...) is behind the port, so callers
+    (settings routes, the indexing pipeline's error handling) don't need to
+    know or catch adapter-specific exception types."""
+
+
 class EmbeddingService(ABC):
 
     @abstractmethod

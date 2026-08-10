@@ -17,12 +17,15 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from omnifile.apps.api.routes.ask import router as ask_router
 from omnifile.apps.api.routes.indexing import router as indexing_router
+from omnifile.apps.api.routes.ollama import router as ollama_router
 from omnifile.apps.api.routes.organize import router as organize_router
 from omnifile.apps.api.routes.preview import router as preview_router
 from omnifile.apps.api.routes.search import router as search_router
 from omnifile.apps.api.routes.settings import router as settings_router
+from omnifile.config.embedding import EmbeddingConfig
 from omnifile.config.env import load_local_env
 from omnifile.config.generation import GenerationConfig
+from omnifile.config.image_analysis import ImageAnalysisConfig
 from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
 
@@ -57,12 +60,18 @@ _DEV_ORIGINS = [
 ]
 
 
-def _resolve_vector_dimension(database_url: str, embedding_model_name: str) -> int:
+def _resolve_vector_dimension(database_url: str, embedder) -> int:
     """The vectors table's real column width if it already exists (cheap,
     no model load); only falls back to probing the embedder (what
     retrieval's own factory does) for a database nothing has indexed into
     yet. Avoids loading the embedding model a second time in the common
-    case -- app.state.search_service already loaded it once."""
+    case -- app.state.search_service already loaded it once.
+
+    Takes the already-built embedder (not a model name) so the probe fallback
+    works identically for either provider (local sentence-transformers or
+    Ollama) -- it was hardcoded to LocalEmbeddingService before, which would
+    have loaded the wrong model's dimension for an Ollama-configured install
+    with nothing indexed yet."""
     import psycopg
 
     try:
@@ -76,10 +85,45 @@ def _resolve_vector_dimension(database_url: str, embedding_model_name: str) -> i
     except Exception:  # noqa: BLE001 - table doesn't exist yet; fall through to probing
         pass
 
-    from omnifile.modules.embedding.infrastructure.local_embedding import LocalEmbeddingService
+    return len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
 
-    probe = LocalEmbeddingService(embedding_model_name)
-    return len(probe.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
+
+def _configs_from_persisted(persisted):
+    """Build the three provider-configs from a PersistedSettings row, or the
+    real (Groq-default) dataclass defaults when nothing was ever saved (a
+    fresh install). Each provider's own for_ollama() preset supplies the
+    right base_url/api_key shape before persisted field overrides are
+    layered on, exactly like update_settings already does for a live
+    provider switch -- kept as one function so a fresh install and a restart
+    after a real save go through the identical construction path."""
+    if persisted is None:
+        return GenerationConfig(), ImageAnalysisConfig(), EmbeddingConfig()
+
+    gen = GenerationConfig.for_ollama() if persisted.llm_provider == "ollama" else GenerationConfig()
+    gen = replace(
+        gen,
+        model=persisted.llm_model or gen.model,
+        base_url=persisted.llm_base_url or gen.base_url,
+        temperature=persisted.llm_temperature if persisted.llm_temperature is not None else gen.temperature,
+        max_tokens=persisted.llm_max_tokens or gen.max_tokens,
+        max_context_tokens=persisted.llm_context_tokens or gen.max_context_tokens,
+    )
+
+    img = ImageAnalysisConfig.for_ollama() if persisted.vlm_provider == "ollama" else ImageAnalysisConfig()
+    img = replace(
+        img,
+        model=persisted.vlm_model or img.model,
+        base_url=persisted.vlm_base_url or img.base_url,
+    )
+
+    emb = (
+        EmbeddingConfig.for_ollama(ollama_base_url=persisted.ollama_base_url)
+        if persisted.embedding_provider == "ollama"
+        else EmbeddingConfig()
+    )
+    emb = replace(emb, model=persisted.embedding_model or emb.model)
+
+    return gen, img, emb
 
 
 @asynccontextmanager
@@ -90,33 +134,48 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ExtractedImagesQueue,
         JobsBuffer,
     )
-    from omnifile.modules.embedding.infrastructure.local_embedding import (
-        LocalEmbeddingService,
-    )
+    from omnifile.modules.embedding.application.factory import build_embedder
     from omnifile.modules.generation.application.factory import build_answer_service
     from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
     from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
         PostgresChunkStore,
     )
     from omnifile.modules.retrieval.application.factory import build_search_service
+    from omnifile.modules.settings_storage.infrastructure.postgres_settings import (
+        PostgresSettingsStore,
+    )
     from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
     from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
 
     worker_config = WorkerConfig()
     retrieval_config = RetrievalConfig()
-    generation_config = GenerationConfig()
+
+    # Settings persist here now -- a fresh install (load() returns None) falls
+    # back to the same hardcoded (Groq-default) dataclasses as before; a
+    # restart after a real Settings change now actually remembers it, which
+    # it did not before this store existed (see PersistedSettings docstring).
+    app.state.settings_store = PostgresSettingsStore(worker_config.metadata_database_url)
+    persisted = app.state.settings_store.load()
+    generation_config, image_config, embedding_config = _configs_from_persisted(persisted)
+
     app.state.worker_config = worker_config
     app.state.retrieval_config = retrieval_config
     app.state.generation_config = generation_config
-    # "groq"/"ollama" tracked explicitly rather than inferred from base_url --
-    # Settings needs to know which one is selected even if a custom base_url
-    # happens to be set. GenerationConfig() defaults to Groq.
-    app.state.provider = "groq"
+    app.state.image_config = image_config
+    app.state.embedding_config = embedding_config
+    # "groq"/"ollama" tracked explicitly per role rather than inferred from
+    # base_url -- Settings needs to know which is selected even if a custom
+    # base_url happens to be set.
+    app.state.provider = persisted.llm_provider if persisted else "groq"
+    app.state.vlm_provider = persisted.vlm_provider if persisted else "groq"
+    # In-process pull-progress tracking for /ollama/models/pull -- see that
+    # route's module docstring for why this is polled state, not a DB table.
+    app.state.model_pull_status = {}
 
     # Build the embedder once and share it: the search service needs it anyway,
     # and the (test-mode) benchmark reuses this exact instance instead of loading
     # the model a second time into memory.
-    app.state.embedder = LocalEmbeddingService(worker_config.embedding_model_name)
+    app.state.embedder = build_embedder(embedding_config)
     app.state.search_service = build_search_service(
         worker_config, retrieval_config, embedder=app.state.embedder
     )
@@ -128,10 +187,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.image_queue = ExtractedImagesQueue(worker_config.metadata_database_url)
     app.state.vector_store = PgVectorStore(
         dimension=_resolve_vector_dimension(
-            worker_config.metadata_database_url, worker_config.embedding_model_name
+            worker_config.metadata_database_url, app.state.embedder
         ),
         database_url=worker_config.metadata_database_url,
-        embedding_model=worker_config.embedding_model_name,
+        embedding_model=embedding_config.model,
     )
     # Prompt-injection defences are ON, always, unless a test-mode build is
     # explicitly demoing the vulnerable path. The flag only decides whether the
@@ -152,8 +211,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         metadata_db=app.state.metadata_db,
         hardened=app.state.prompt_hardening,
     )
+    # embedder AND image_config reused, not rebuilt: without passing them
+    # explicitly, the engine's own factory would construct its own hardcoded
+    # LocalEmbeddingService/ImageAnalysisConfig() internally (its defaults
+    # when neither is injected) -- silently ignoring the Ollama/local choice
+    # made above for every real indexing job. This engine instance is reused
+    # for the lifetime of the process (see docstring below the app object):
+    # a later /settings VLM change updates app.state.image_config for the
+    # NEXT backend start, not this already-running engine -- stated
+    # deliberately, not a bug, since rebuilding a live TextIndexingEngine
+    # mid-run is out of scope here (see docs/CHANGELOG.md).
     app.state.indexing_engine = build_text_indexing_engine(
-        worker_config, metadata_db=app.state.metadata_db
+        worker_config,
+        metadata_db=app.state.metadata_db,
+        embedder=app.state.embedder,
+        image_config=app.state.image_config,
     )
 
     # Corpus evaluation (test mode only -- the router is registered below just
@@ -214,6 +286,7 @@ app.include_router(indexing_router)
 app.include_router(settings_router)
 app.include_router(organize_router)
 app.include_router(preview_router)
+app.include_router(ollama_router)
 
 # Retrieval-evaluation endpoints are TEST-MODE ONLY: registered solely when
 # OMNIFILE_ENABLE_BENCHMARK=1, so a normal backend never exposes them. This is

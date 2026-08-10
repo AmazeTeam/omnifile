@@ -89,6 +89,17 @@ class SettingsOut(BaseModel):
     promptHardening: bool = True
     injectionDemoAvailable: bool = False
 
+    # VLM (image analysis). Symmetric with the LLM fields above -- same
+    # Provider type, same shape -- which is why these live here rather than
+    # desktop-only, unlike embedding (see EmbeddingSettingsOut in
+    # apps/api/routes/settings.py): a live VLM change cannot rebuild the
+    # already-running indexing engine (see apps/api/main.py), so the UI must
+    # say so; that's UI copy, not a wire-shape difference.
+    vlmProvider: Provider = "groq"
+    vlmModel: str | None = None
+    vlmBaseUrl: str | None = None
+    vlmApiKeyPresent: bool = False
+
 
 class SettingsIn(BaseModel):
     provider: Provider | None = None
@@ -102,6 +113,10 @@ class SettingsIn(BaseModel):
     # OMNIFILE_ENABLE_INJECTION_DEMO=1 -- a normal build silently keeps
     # hardening on rather than trusting a client-supplied flag.
     promptHardening: bool | None = None
+
+    vlmProvider: Provider | None = None
+    vlmModel: str | None = None
+    vlmBaseUrl: str | None = None
 
 
 class TestConnectionResult(BaseModel):

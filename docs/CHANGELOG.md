@@ -7,6 +7,90 @@ commit for the full diff and reasoning.
 
 ---
 
+## Ollama as a fully offline, user-selectable local runtime (LLM + VLM + embedding)
+
+Asked for: OmniFile working entirely offline through Ollama, with separate
+user-selectable models per role (LLM/VLM/embedding), missing-model detection
+with a download affordance, and machine-based model recommendations — without
+touching the indexing pipeline.
+
+- **What was already there.** `GenerationConfig.for_ollama()` and
+  `ImageAnalysisConfig.for_ollama()` already existed (Ollama speaks the same
+  OpenAI-compatible chat/vision API Groq does). Embeddings were the one gap:
+  `LocalEmbeddingService` (sentence-transformers, in-process) had no Ollama
+  equivalent, and Settings never persisted anything — `GenerationConfig`/
+  `ImageAnalysisConfig` were rebuilt from hardcoded defaults on every process
+  start, so a provider choice reverted on restart.
+- **New: `OllamaEmbeddingService`.** Implements the existing `EmbeddingService`
+  port (`embed(chunks, job_id) -> list[EmbeddingResult]`) against Ollama's
+  native `/api/embed` — added *alongside* `LocalEmbeddingService`, not as a
+  replacement; `local` stays the default. Selected via `EmbeddingConfig`
+  (new, `omnifile/config/embedding.py`) and `build_embedder()` (new factory).
+  Nothing in `modules/text_indexing`, `extractor`, `chunker`, `discoverer`,
+  or `retrieval` changed — this is purely a new adapter behind an existing
+  port, wired in at `apps/api/main.py`'s composition root.
+- **Self-discovered gap while wiring this in**: `apps/api/main.py` was
+  calling `build_text_indexing_engine()` without passing the embedder or
+  image_config it had just built — the engine's own factory would silently
+  construct a *second*, hardcoded `LocalEmbeddingService`/`ImageAnalysisConfig()`
+  internally, so a real indexing job would have ignored the user's Ollama
+  choice entirely even after all the settings/UI work below. Fixed by passing
+  both explicitly.
+- **New: settings persistence (`app_settings` Postgres table).** Before this,
+  every Settings change was `app.state`-only and reset on restart. A single
+  `app_settings` row (id=1, `CHECK (id = 1)`) now stores LLM/VLM/embedding
+  provider+model and `default_top_k`; `apps/api/main.py`'s lifespan loads it
+  at startup instead of always building fresh dataclass defaults.
+- **VLM now exposed in `/settings` for the first time** (previously scoped
+  to LLM + `RetrievalConfig.default_top_k` only). A VLM change updates
+  `app.state.image_config` and persists — but does **not** rebuild the
+  already-running `TextIndexingEngine` (confirmed by reading `main.py`: it's
+  built once at process start and reused for the process's lifetime). It
+  takes effect on the backend's *next* start; the Settings UI says so
+  explicitly rather than implying it's instant like the LLM card.
+- **Embedding gets a separate, stricter contract** (`/settings/embedding`,
+  not folded into the shared `SettingsIn`/`SettingsOut`): changing the
+  embedding model invalidates every existing vector (pgvector's column width
+  is fixed at creation time), so the route refuses the change with a 409
+  unless `metadata_db.count_files() == 0` — a live switch against a non-empty
+  index would otherwise silently produce dimension-mismatched search results.
+  No auto-reindex-and-migrate; that's an explicit user action (remove
+  folders, change setting, re-add and re-index), not something done for them.
+- **New: `modules/model_management`** — `OllamaModelClient` (Ollama's own
+  `/api/tags`/`/api/pull`, not its OpenAI-compatible surface) for listing and
+  pulling models, plus `machine_spec.detect()` (psutil, cross-platform
+  RAM/CPU/arch) and a static `recommend()` catalog. Pull progress is tracked
+  in-process (`app.state.model_pull_status`, a background thread updates it),
+  polled by the frontend every 1.5s — same pattern `/index/status` already
+  uses for a multi-minute background operation, not a new streaming
+  mechanism. Like that other in-process status, a backend restart loses
+  in-flight pull progress; the frontend's next poll gets a 404 and correctly
+  re-shows the "not installed" affordance.
+- **Frontend**: Settings gained an "Image Analysis (VLM)" card and an
+  "Embedding" card (explicit Save, disabled + warning banner when the index
+  isn't empty) alongside the existing "AI" (LLM) card. Each Ollama model
+  field gets an `OllamaModelPicker` (installed/not-installed detection,
+  download button, live progress bar) and a collapsible `MachineRecommendations`
+  panel scoped to that role.
+- **Verification.** New hermetic unit tests
+  (`test_ollama_embedding.py`, `test_ollama_model_client.py` — both against
+  `httpx.MockTransport`, no real network; `test_machine_spec.py` — monkeypatched
+  psutil/platform; `test_settings_persistence.py` — real Postgres, skipped
+  without `METADATA_DATABASE_URL`) plus a real, no-mocks integration test
+  (`tests/integration/test_offline_ollama.py`) that blocks every non-local
+  socket connect at the OS layer (`conftest.py`'s `block_non_local_network`)
+  and runs a genuine embed round-trip against a real local Ollama server —
+  skipped with a clear reason if no reachable model can currently serve
+  embeddings, same posture as this repo's existing DB-skip convention.
+  Manually verified end-to-end against a real local Ollama install: provider
+  switch, live "not installed" detection, recommendations, and settings
+  surviving an actual process restart (killed and relaunched the backend;
+  `provider=ollama` persisted). `docs/DOCKER.md` gained the manual
+  disconnect-networking runbook — the one step that actually proves "fully
+  offline" the way a user experiences it, which no in-process test can.
+
+---
+
 ## UI redesign: filterable Search, evidence-first Ask, calmer indexing status
 
 Asked for: adopt a reference video's design philosophy (answer-first with

@@ -64,6 +64,18 @@ dependencies = [
 
     # Config / secrets loading (.env)
     "python-dotenv",
+
+    # Ollama's own management API (list/pull installed models) and its native
+    # /api/embed endpoint -- neither is OpenAI-compatible, so the `openai` SDK
+    # above doesn't cover them. Already installed transitively (it's the
+    # `openai` SDK's own HTTP client), made explicit here rather than relying
+    # on that staying true.
+    "httpx",
+
+    # Machine-spec detection (RAM/CPU) for local-model recommendations.
+    # stdlib `platform` alone can't get total RAM portably across
+    # macOS/Windows/Linux; psutil is the standard cross-platform answer.
+    "psutil",
 ]
 
 [project.optional-dependencies]

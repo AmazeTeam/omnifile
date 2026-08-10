@@ -88,7 +88,24 @@ validate → call a service → shape a response, it is in the wrong place.
   incremental. A 200-image document with one sentence of text edited still
   re-sends all 200 images to the VLM.
 - **`load_local_env()` uses `override=True`.** `.env` beats exported environment
-  variables. Deliberate, but it inverts the usual expectation.
+  variables. Deliberate, but it inverts the usual expectation. Bites in
+  practice when trying to point a test run at a scratch database: `conftest.py`
+  calls `load_local_env()` at collection time, so `METADATA_DATABASE_URL`
+  exported before `pytest` runs gets silently overwritten by `.env`'s value —
+  pointing at a scratch DB requires editing `.env` itself, not exporting.
+- **Ollama (LLM/VLM/embedding) shares one `ollama_base_url`, not three.**
+  `GenerationConfig`/`ImageAnalysisConfig`/`EmbeddingConfig` each have their
+  own `for_ollama()` preset, but the `app_settings` table and Settings UI
+  store/expose a single base URL for all three, since in practice they all
+  point at the same local server. Changing the embedding model is the one
+  role with a real guard: `/settings/embedding` refuses the change (409)
+  unless `metadata_db.count_files() == 0`, since it invalidates every
+  existing vector (pgvector's column width is fixed at creation). A VLM
+  change persists but does **not** rebuild the already-running
+  `TextIndexingEngine` — that's built once at process start
+  (`apps/api/main.py`) and reused for the process's lifetime, so it takes
+  effect on the *next* backend start, not live. See `docs/CHANGELOG.md`,
+  "Ollama as a fully offline, user-selectable local runtime."
 - **"Is anything indexed?" has exactly one correct source: `indexedFiles` on
   `GET /index/status`,** which counts the permanent `metadata` table. Not
   `counts` — that reads the transient jobs buffer, which housekeeping prunes,

@@ -93,6 +93,36 @@ CHUNKS_TABLE = """
 """
 
 
+# Desktop is one process, one user, one machine -- there is exactly one
+# "current settings", not a row per something. CHECK(id=1) makes a second row
+# structurally impossible rather than merely a convention nothing enforces.
+# Columns mirror GenerationConfig/ImageAnalysisConfig/EmbeddingConfig's own
+# fields plus RetrievalConfig.default_top_k -- nothing stored here that isn't
+# already a field on one of those dataclasses. ollama_base_url is shared
+# across all three roles rather than three near-duplicate columns: LLM/VLM/
+# embedding all point at the same local Ollama server in practice (their own
+# for_ollama() presets already default to the same host:port).
+SETTINGS_TABLE = """
+    CREATE TABLE IF NOT EXISTS app_settings (
+        id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+        llm_provider TEXT NOT NULL DEFAULT 'groq',
+        llm_model TEXT,
+        llm_base_url TEXT,
+        llm_temperature DOUBLE PRECISION,
+        llm_max_tokens INTEGER,
+        llm_context_tokens INTEGER,
+        vlm_provider TEXT NOT NULL DEFAULT 'groq',
+        vlm_model TEXT,
+        vlm_base_url TEXT,
+        embedding_provider TEXT NOT NULL DEFAULT 'local',
+        embedding_model TEXT,
+        ollama_base_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
+        default_top_k INTEGER,
+        updated_at TIMESTAMPTZ NOT NULL
+    );
+"""
+
+
 def vectors_table(dimension: int) -> str:
     """DDL for the permanent embedding store.
 

@@ -547,19 +547,27 @@ def _settings_request(demo_enabled: bool):
     """
     from types import SimpleNamespace
 
+    from omnifile.config.embedding import EmbeddingConfig
     from omnifile.config.generation import GenerationConfig
+    from omnifile.config.image_analysis import ImageAnalysisConfig
     from omnifile.config.retrieval import RetrievalConfig
 
     state = SimpleNamespace(
         generation_config=GenerationConfig(api_key="test"),
+        image_config=ImageAnalysisConfig(api_key="test"),
+        embedding_config=EmbeddingConfig(),
         retrieval_config=RetrievalConfig(),
         provider="groq",
+        vlm_provider="groq",
         injection_demo_enabled=demo_enabled,
         prompt_hardening=True,
         worker_config=None,
         search_service=None,
         metadata_db=None,
         answer_service=None,
+        # No-op: this fixture is about the prompt-hardening gate, not
+        # persistence -- see PostgresSettingsStore for the real thing.
+        settings_store=SimpleNamespace(save=lambda *_a, **_kw: None),
     )
     return SimpleNamespace(app=SimpleNamespace(state=state))
 
