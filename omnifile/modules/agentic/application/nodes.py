@@ -24,6 +24,7 @@ from omnifile.modules.agentic.domain.entities import (
     Move,
     SchemeFolder,
 )
+from omnifile.modules.agentic.domain.path_safety import canonical, validate_move
 from omnifile.modules.agentic.domain.state import OrganizationState
 
 if TYPE_CHECKING:
@@ -178,7 +179,7 @@ def propose_scheme(deps: "AgentDeps") -> Node:
 def _llm_scheme(deps, state, profiles, feedback) -> list[SchemeFolder] | None:
     from omnifile.modules.shared.schemas import Message, Role, TextContent
 
-    listing = [_listing_entry(p) for p in profiles]
+    listing = [_listing_entry(i, p) for i, p in enumerate(profiles)]
     goal = state.get("goal") or "Organize these files into clear topic/type folders."
     user = json.dumps({"goal": goal, "feedback": feedback, "files": listing}, ensure_ascii=False)
     messages = [
@@ -193,16 +194,27 @@ def _llm_scheme(deps, state, profiles, feedback) -> list[SchemeFolder] | None:
         return None
 
 
-def _listing_entry(p: FileProfile) -> dict:
+def _listing_entry(index: int, p: FileProfile) -> dict:
     """One file's entry for the LLM prompt: always the basics, plus whatever
     stored metadata (title/summary/language/author/page count) is available.
     Fields with nothing to say are simply omitted, so an unindexed file still
     gets a usable (if thinner) entry instead of a wall of nulls.
 
+    Identified by an opaque index, never by path. Two reasons, both real:
+
+    1. Disclosure. The absolute path of every file leaked the user's directory
+       layout -- and their account name, via C:/Users/<name> -- to a third-party
+       API on every organize run. None of that helps the model group files;
+       the filename alone carries the naming signal.
+    2. Containment. The model can no longer *express* a path, so a scheme
+       influenced by an injected document cannot name one. plan_moves already
+       re-validates every path (domain/path_safety.py); this removes the
+       attacker's vocabulary rather than just checking what they said.
+
     Key order roughly follows the signal-strength ranking the prompt asks the
     model to weight by (summary, title, filename, author, ... extension last).
     """
-    entry: dict = {"path": str(p.path)}
+    entry: dict = {"id": index}
     if p.summary:
         entry["summary"] = p.summary[:300]
     if p.title:
@@ -219,8 +231,9 @@ def _listing_entry(p: FileProfile) -> dict:
 
 _SYSTEM_PROMPT = (
     "You are an expert digital librarian organising a user's files by MEANING, "
-    "not by file type. You receive a JSON list of files; each entry has a path "
-    "and filename, and — when available from a prior indexing step — a summary, "
+    "not by file type. You receive a JSON list of files; each entry has a "
+    "numeric id and a filename, and — when available from a prior indexing "
+    "step — a summary, "
     "title, and other metadata (author, language, page count). Weigh the signals "
     "in this order, strongest first: (1) summary, (2) title, (3) filename, "
     "(4) author, (5) extension — the summary should dominate your decision "
@@ -267,7 +280,9 @@ _SYSTEM_PROMPT = (
     "instead (e.g. 'Images', 'PDF Files'). Never invent a narrow, speculative "
     "category from weak evidence.\n\n"
     "Return ONLY a JSON object: "
-    '{"folders": [{"name": "<folder>", "rationale": "<why>", "files": ["<path>", ...]}]}. '
+    '{"folders": [{"name": "<folder>", "rationale": "<why>", "files": [<id>, ...]}]}. '
+    "In 'files', list the numeric id of each file, exactly as given in the "
+    "input — never a path or filename. "
     "Assign every file to exactly one folder. rationale should briefly name the "
     "shared topic/purpose the files have in common. No prose, no markdown "
     "outside the JSON — just the JSON object."
@@ -330,10 +345,23 @@ def _parse_scheme(raw: str, profiles) -> list[SchemeFolder] | None:
     except json.JSONDecodeError:
         return None
 
-    known = {str(p.path) for p in profiles}
+    # The model returns ids into the listing it was given, so every path in the
+    # resulting scheme is one *we* supplied -- a path can never originate from
+    # model output. An id that is out of range, repeated, or not an integer is
+    # dropped rather than guessed at.
+    by_id = {index: p.path for index, p in enumerate(profiles)}
     folders: list[SchemeFolder] = []
     for entry in data.get("folders", []):
-        paths = [Path(f) for f in entry.get("files", []) if f in known]
+        paths: list[Path] = []
+        seen_ids: set[int] = set()
+        for raw_id in entry.get("files", []):
+            try:
+                file_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if file_id in by_id and file_id not in seen_ids:
+                seen_ids.add(file_id)
+                paths.append(by_id[file_id])
         if paths:
             folders.append(SchemeFolder(
                 name=_sanitize_folder(entry.get("name", "")),
@@ -370,6 +398,10 @@ def plan_moves(deps: "AgentDeps") -> Node:
         job_by_path = {
             _norm(p.path): p.job_id for p in state.get("file_profiles", []) if p.job_id
         }
+        # The authoritative set of files the user actually offered. Derived from
+        # the scan, never from the model's reply, so a scheme naming a path that
+        # was never scanned cannot smuggle it into the plan.
+        allowed_sources = _scanned_sources(state)
         moves: list[Move] = []
         warnings: list[str] = list(state.get("warnings", []))
         planned_dsts: set[str] = set()
@@ -379,16 +411,30 @@ def plan_moves(deps: "AgentDeps") -> Node:
             for src in sf.file_paths:
                 src = Path(src)
                 dst = target_dir / src.name
-                # Scope confinement: destination MUST stay inside the folder.
-                if not _within(folder, dst):
-                    warnings.append(f"Skipped out-of-scope target for {src.name}.")
+                # Every proposed move is re-derived from untrusted model output,
+                # so it passes the deterministic gate before it can be planned.
+                reason = validate_move(folder, src, dst, allowed_sources)
+                if reason == "source and destination are the same file":
+                    continue  # already in place; not a rejection worth reporting
+                if reason is not None:
+                    warnings.append(f"Skipped {src.name}: {reason}.")
                     continue
-                if _norm(src) == _norm(dst):
-                    continue  # already in place
+                if len(moves) >= deps.config.max_files:
+                    # An operation cap the model cannot argue its way past. Bounds
+                    # the blast radius of any single approval, however the plan
+                    # was arrived at.
+                    warnings.append(
+                        f"Plan truncated at {deps.config.max_files} moves "
+                        "(operation limit)."
+                    )
+                    break
                 dst = _dedupe(deps, dst, planned_dsts)
                 planned_dsts.add(_norm(dst))
                 moves.append(Move(src=src, dst=dst, reason=sf.rationale or f"-> {sf.name}",
                                   job_id=job_by_path.get(_norm(src))))
+            else:
+                continue
+            break
 
         # Writability pre-check: warn BEFORE approval so a read-only folder is
         # caught here, not as a failure on every move after the user approves.
@@ -405,12 +451,17 @@ def plan_moves(deps: "AgentDeps") -> Node:
     return _node
 
 
-def _within(folder: Path, dst: Path) -> bool:
-    try:
-        dst.resolve().relative_to(folder)
-        return True
-    except ValueError:
-        return False
+def _scanned_sources(state: OrganizationState) -> set[str]:
+    """Canonical paths of the files the scan found -- the only movable set.
+
+    Falls back to the raw discovered_files when profiling produced nothing, so
+    the gate never silently degrades to "no allow-list" (which would accept any
+    in-scope path) just because metadata lookup failed.
+    """
+    profiles = state.get("file_profiles", [])
+    if profiles:
+        return {canonical(p.path) for p in profiles}
+    return {canonical(f) for f in state.get("discovered_files", [])}
 
 
 def _dedupe(deps, dst: Path, planned: set[str]) -> Path:
@@ -449,7 +500,24 @@ def execute_moves(deps: "AgentDeps") -> Node:
     def _node(state: OrganizationState) -> dict:
         journal: list[Move] = []
         log: list[str] = []
+        # Re-validated here even though plan_moves already did, because this is
+        # the last instruction before the filesystem changes. The plan travelled
+        # through a checkpoint and a human-approval interrupt to get here, so
+        # "it was safe when we planned it" is an assumption, not a fact. The
+        # check is pure and cheap; re-running it costs nothing and removes the
+        # need to trust everything in between.
+        folder = Path(state["folder_path"]).resolve()
+        allowed_sources = _scanned_sources(state)
         for move in state.get("moves", []):
+            reason = validate_move(folder, move.src, move.dst, allowed_sources)
+            if reason is not None:
+                move.status = "failed"
+                move.error = f"blocked by safety check: {reason}"
+                log.append(f"BLOCKED {move.src.name}: {reason}")
+                logger.warning(
+                    "Refused unsafe move %s -> %s (%s)", move.src, move.dst, reason
+                )
+                continue
             try:
                 deps.file_ops.ensure_dir(move.dst.parent)
                 deps.file_ops.move(move.src, move.dst)

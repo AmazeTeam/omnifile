@@ -125,15 +125,36 @@ def test_propose_falls_back_to_group_by_kind_without_llm():
 
 
 def test_propose_parses_llm_json():
+    """The scheme contract is id-based: the listing carries opaque ids, and the
+    model answers with those ids -- never a path (see _listing_entry)."""
     class LLM:
         def generate(self, messages):
-            paths = [f["path"] for f in json.loads(messages[-1].content[0].text)["files"]]
+            listing = json.loads(messages[-1].content[0].text)["files"]
+            assert all("path" not in f for f in listing), "path leaked into the prompt"
+            ids = [f["id"] for f in listing]
             return Answer(text=json.dumps({"folders": [
-                {"name": "All", "rationale": "everything", "files": paths}]}), citations=[])
+                {"name": "All", "rationale": "everything", "files": ids}]}), citations=[])
 
     out = nodes.propose_scheme(_deps(llm_client=LLM()))({"file_profiles": _profiles()})
     assert [sf.name for sf in out["scheme"]] == ["All"]
     assert len(out["scheme"][0].file_paths) == 2
+
+
+def test_propose_ignores_model_invented_file_ids():
+    """Ids the listing never contained are dropped, not resolved to something.
+
+    An out-of-range or non-numeric id is the id-based equivalent of a fabricated
+    path: the model naming a file it was not shown.
+    """
+    class LLM:
+        def generate(self, messages):
+            return Answer(text=json.dumps({"folders": [
+                {"name": "All", "rationale": "x", "files": [0, 99, "../etc/passwd", None]}
+            ]}), citations=[])
+
+    out = nodes.propose_scheme(_deps(llm_client=LLM()))({"file_profiles": _profiles()})
+    # Only the one real id (0) survives.
+    assert len(out["scheme"][0].file_paths) == 1
 
 
 def test_propose_bad_llm_output_degrades_to_fallback():
@@ -151,8 +172,12 @@ def test_propose_bad_llm_output_degrades_to_fallback():
 def test_plan_moves_builds_scoped_moves(tmp_path):
     src = tmp_path / "a.pdf"
     scheme = [SchemeFolder(name="Docs", rationale="docs", file_paths=[src])]
+    # discovered_files is the allow-list plan_moves validates sources against.
+    # scan_folder always populates it in the real graph; supplying it here keeps
+    # the unit under test in the state it actually runs in.
     out = nodes.plan_moves(_deps())(
-        {"folder_path": str(tmp_path), "scheme": scheme}
+        {"folder_path": str(tmp_path), "scheme": scheme,
+         "discovered_files": [str(src)]}
     )
     move = out["moves"][0]
     assert move.dst == tmp_path / "Docs" / "a.pdf"
@@ -164,7 +189,8 @@ def test_plan_moves_resolves_collision(tmp_path):
     fops = InMemoryFileOps()
     scheme = [SchemeFolder(name="Docs", rationale="", file_paths=[a, b])]
     out = nodes.plan_moves(_deps(file_ops=fops))(
-        {"folder_path": str(tmp_path), "scheme": scheme}
+        {"folder_path": str(tmp_path), "scheme": scheme,
+         "discovered_files": [str(a), str(b)]}
     )
     dsts = {str(m.dst) for m in out["moves"]}
     assert len(dsts) == 2            # the second was renamed, not collided
@@ -175,7 +201,8 @@ def test_plan_moves_warns_when_folder_is_read_only(tmp_path):
     scheme = [SchemeFolder(name="Docs", rationale="", file_paths=[src])]
     fops = InMemoryFileOps(writable=False)     # simulate a read-only target
     out = nodes.plan_moves(_deps(file_ops=fops))(
-        {"folder_path": str(tmp_path), "scheme": scheme}
+        {"folder_path": str(tmp_path), "scheme": scheme,
+         "discovered_files": [str(src)]}
     )
     assert out["moves"]                        # moves are still planned...
     assert any("read-only" in w for w in out["warnings"])  # ...but flagged first

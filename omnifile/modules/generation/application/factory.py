@@ -19,6 +19,7 @@ def build_answer_service(
     search_service: "Optional[ISearchService]" = None,
     llm_client: "Optional[LLMClient]" = None,
     metadata_db: "Optional[MetadataDB]" = None,
+    hardened: bool = True,
 ) -> "AnswerService":
     """Wire an AnswerService over the retrieval layer and an LLM adapter.
 
@@ -51,4 +52,5 @@ def build_answer_service(
         search_service=search_service,
         llm_client=llm_client,
         metadata_db=metadata_db,
+        hardened=hardened,
     )

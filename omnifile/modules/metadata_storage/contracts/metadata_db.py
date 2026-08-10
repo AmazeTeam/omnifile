@@ -59,13 +59,105 @@ class MetadataDB(ABC):
         not implement it.
         """
         return 0
+    def get_by_path(self, path_normalized: str) -> Optional[MetadataRecord]:
+        """Look up a record by its normalized path -- the primary way discovery
+        answers "do I already know about this file" now that job_id no longer
+        encodes anything derived from the file itself (see hashing.py).
+
+        Concrete default returns None (never found), matching ``update_path``'s
+        no-op default: a lightweight test fake that doesn't care about identity
+        matching stays valid without implementing this, at the cost of every
+        file it sees looking "new" -- correct for tests that aren't exercising
+        rename/change detection, and never silently wrong (worst case is more
+        re-indexing, not stale data).
+        """
+        return None
+
+    def update_stat(self, job_id: str, size_bytes: int, last_modified) -> None:
+        """Cheap update of just size/mtime, for the common case where those
+        moved (e.g. a save with no real edit, or a tool that touches files)
+        but the content hash didn't -- so nothing downstream needs to change,
+        only what the next scan compares against.
+
+        Concrete no-op default, like ``update_path``: skipping this persist
+        only means the next scan re-hashes a file it could have fast-skipped,
+        never a correctness issue.
+        """
+        return None
+
+    def upsert_page_hashes(self, job_id: str, hashes: dict) -> None:
+        """Record ``{page_number: content_hash}`` for a paginated document.
+
+        Written once per (re-)index by the storage stage, from the same
+        buffered chunk text StorageWorker already has -- so this costs no
+        extra extraction pass. Read back by ExtractionWorker on the NEXT
+        re-index (via ``get_page_hashes``) to decide which pages actually
+        need reprocessing -- see stage_workers.ExtractionWorker.run_once and
+        docs/CHANGELOG.md. Chunk numbering doesn't need to stay stable per
+        page for this to work: a reprocessed page's new chunks are numbered
+        upward from whatever the job's current highest chunk_index is
+        (``ChunkStore.get_max_chunk_index``), so they can never collide with
+        an untouched page's existing numbers regardless of how many chunks
+        either page produces.
+
+        Concrete no-op default, like ``update_path``.
+        """
+        return None
+
+    def get_page_hashes(self, job_id: str) -> dict:
+        """Return ``{page_number: content_hash}`` previously recorded by
+        ``upsert_page_hashes``, or ``{}`` if none stored.
+
+        Concrete no-op default returns ``{}`` -- an implementation/fake that
+        doesn't override this makes every page look "changed" (no stored
+        hash to match), which only costs full reprocessing, the same as
+        every page always did before this method existed. Never silently
+        wrong, only ever less optimal.
+        """
+        return {}
+
+    def delete_page_hashes(self, job_id: str, page_numbers) -> None:
+        """Remove stored hashes for page numbers that no longer exist in the
+        document (a page was deleted from a paginated file). Without this,
+        a stale hash lingers in the ``pages`` table forever -- harmless (it's
+        never matched against a page number that doesn't exist), but left
+        for hygiene rather than silently accepted as permanent debris.
+
+        Concrete no-op default, like ``update_path``.
+        """
+        return None
+
+    def upsert_identity(
+        self, job_id: str, path: str, path_normalized: str, content_hash: str
+    ) -> None:
+        """Create or update the identity/change-detection columns for a job.
+
+        This is discovery's write, not the storage stage's: it has to land
+        immediately when a file is first seen (or its content changes), not
+        minutes later when extraction/embedding finish -- the very next scan
+        needs ``content_hash`` to already be there to compare against.
+        Deliberately separate from ``upsert_basic`` (name/size/etc, written by
+        the storage stage from extracted metadata) so the two can never race
+        or clobber each other's columns.
+
+        Concrete no-op default, like ``update_path``/``update_stat``: a fake
+        that never implements this just never populates identity columns,
+        which only disables rename/change-detection for that fake, not
+        correctness of what it does implement.
+        """
+        return None
 
     def update_path(self, job_id: str, new_path: str) -> None:
         """Update a file's stored path after it is moved on disk.
 
         Concrete no-op by default so lightweight implementations (test fakes)
         need not persist it. The permanent adapter overrides this to keep
-        search "Open file" and citations pointing at the moved file. Additive:
-        no existing behavior or implementation changes.
+        search "Open file" and citations pointing at the moved file, AND
+        refreshes ``name``/``extension``/``path_normalized`` to match --
+        all three are derived from path and must move with it, or a real
+        implementation would silently keep showing the pre-rename filename
+        and (worse) never again match the file at its new path on the
+        cheap discovery fast-path. Additive: no existing behavior or
+        implementation changes.
         """
         return None

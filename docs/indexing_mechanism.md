@@ -29,9 +29,13 @@ unit of work, and hand off through **transient buffer tables** — never a singl
 ## Every file is a job
 
 * `jobs` (Postgres): one row per file — `job_id`, `file_path`, `status`, retry counters.
-* `job_id` is a hash of file content + size + mtime (`compute_file_hash`), so a changed file gets a
-  new job (re-indexed) while an unchanged one is skipped — discovery dedupes against the permanent
-  store, not the transient queue.
+* `job_id` is an **opaque surrogate key** (`uuid4().hex`), minted once when a file is first seen and
+  never recomputed. It used to be a hash of content + size + mtime — that meant every real edit
+  minted a *new* job_id, and the previous version's metadata/chunks/vectors were never cleaned up
+  (permanent duplicate entries on every edit, and a rename was invisible since the old row's path
+  just sat there stale forever). See [`docs/indexing/pipeline/1.discovery.md`](indexing/pipeline/1.discovery.md)
+  for the current identity/change-detection mechanism and [`docs/CHANGELOG.md`](CHANGELOG.md) for
+  the fix.
 * A worker **claims** a job with `SELECT ... FOR UPDATE SKIP LOCKED`: it atomically moves one row
   from `status = queued_X` to `status = X`-ing, so two threads never process the same job.
 

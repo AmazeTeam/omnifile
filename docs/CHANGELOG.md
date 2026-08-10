@@ -194,6 +194,253 @@ requires `discoveryDone`, an in-process engine flag, so a UI attached to a run
 started elsewhere (or after a backend restart mid-run) shows "indexing"
 forever; and pause/resume was scoped out, since the engine has no held state
 and it belongs with a real job-scheduling design.
+## Per-page incremental re-indexing (skip unchanged pages/images on re-index)
+
+Asked directly, again: "if a 200-page document has one page edited, does the
+whole thing re-index?" The honest answer at the time was yes — change
+detection was file-level only, and `chunk_index`/`image_index` were global
+running counters, not page-anchored, so true per-page skipping was unsafe
+without more work. This closes that gap.
+
+- **Root cause / prior limitation.** Per-page content hashes were already
+  collected into the `pages` table (see "File identity is now stable..."
+  below) but nothing consumed them — every re-index cleared and re-chunked
+  the whole document and re-sent every image to the VLM, regardless of how
+  many pages actually changed.
+- **Fix.** `ExtractionWorker.run_once` now compares each page's freshly
+  chunked content hash against the stored one (`MetadataDB.get_page_hashes`)
+  and skips re-chunking/re-embedding/re-analyzing any page whose hash is
+  unchanged, clearing and re-processing only pages that changed, disappeared
+  (stale-page cleanup via `MetadataDB.delete_page_hashes`), or are new.
+  `ImageWorker._process_standalone` gets the equivalent whole-job clear for
+  standalone image files (no page concept, and always `image_index = 0`).
+- **Numbering scheme.** `chunk_index`/`image_index` are **never** reused or
+  predicted from a page number — that would require a migration and risks
+  collisions with existing rows on unchanged pages. Instead, both continue
+  upward from the current max (`ChunkStore.get_max_chunk_index`,
+  `IImageJobQueue.get_max_image_index`), so numbers stay unique per job
+  without needing to be page-predictable.
+- **Self-discovered collision (image_index).** `Extractor.extract_images()`
+  recounts image indices from scratch every call, for within-call xref
+  dedup only. With page-scoped clearing, an untouched page's OLD
+  `extracted_images` rows survive; without renumbering, a fresh recount on a
+  later run could reassign an already-in-use index to an unrelated NEW
+  image, colliding on `image_id` — `ExtractedImagesQueue.save` is
+  `ON CONFLICT DO NOTHING`, so the new image would be silently dropped and
+  never analyzed. Fixed by renumbering via `get_max_image_index` in
+  `_enqueue_images`, mirroring the chunk_index fix above.
+- **Self-discovered gap (non-paginated formats).** DOCX/TXT/CSV/MD
+  extraction always reports `page_number = None` (no page concept), so the
+  original per-page-only clearing logic silently reintroduced the exact
+  stale-trailing-chunks bug already fixed once for the whole-job case (a
+  shrunk file left old chunks past the new content's end). Fixed with an
+  explicit whole-job clear path (`_clear_whole_job`) that runs once per
+  re-index for any format with no page numbers.
+- **Known limitation, stated plainly.** Page matching is by page **number**,
+  not a stable page identity — inserting or deleting a page shifts every
+  later page's number, so an edit that changes page count still causes every
+  page after the insertion/deletion point to be treated as "changed" (safe,
+  just not optimal). Skipping is exact only for same-page-count edits.
+- **Verification.** New integration tests in `test_stable_identity.py`
+  (`test_multipage_edit_only_reprocesses_the_changed_page`,
+  `test_multipage_first_index_processes_every_page`,
+  `test_deleted_page_cleans_up_its_chunks_and_images`) assert, via a
+  recording fake vision client, that only the changed page's image is
+  re-sent to the VLM and unchanged pages' chunk/vector rows are untouched.
+  Full suite (`tests/unit` + `tests/integration`): 238 passed, 19
+  pre-existing skips, 0 failed.
+
+---
+
+## Re-indexing a document lost its already-analyzed images
+
+Asked directly: "if a 200-image document has its text edited, does the whole
+thing re-index?" Tracing the actual re-index path to answer honestly turned
+up a real bug, not a performance question.
+
+- **Root cause.** `_reindex_existing` cleared chunks/vectors for the job_id
+  before re-enqueuing, but never touched the `extracted_images` table.
+  Those rows are keyed by `(job_id, image_index)` — stable across a
+  re-index, since image ordering doesn't usually change — and
+  `ExtractedImagesQueue.save` is `INSERT ... ON CONFLICT DO NOTHING`. So for
+  any image whose index matched a row already sitting there from the
+  *previous* version, the re-insert silently did nothing: the row kept its
+  old terminal status, `ImageWorker` (which only ever claims
+  `queued_analyze_image` rows) never touched it again, and the image was
+  never re-sent to the VLM — while its caption/OCR-derived chunks had just
+  been deleted by the clear step above and nothing regenerated them. A text
+  edit could silently drop a document's image-derived search content
+  entirely, not just skip re-processing it.
+- **Fix.** `_reindex_existing` now also clears `extracted_images` for the
+  job_id before re-enqueuing, exactly like it already does for
+  chunks/vectors. `DiscoveryProducer` gained an `extracted_images`
+  dependency (optional, same pattern as `chunks_buffer`/`vector_buffer`),
+  wired through `factory.py` from the `ExtractedImagesQueue` instance it
+  already constructs.
+- **Scope, stated plainly:** this makes re-indexing *correct* — every image
+  in the new version gets freshly analyzed — not incremental. A 200-image
+  document with one sentence of text changed still re-sends all 200 images
+  to the VLM; nothing here skips images whose content didn't change. That's
+  the same class of future work as the deferred per-page PDF skipping
+  (`docs/CHANGELOG.md`, "File identity is now stable...") — not attempted
+  here, for the same reason: it needs a way to tell an unchanged image apart
+  from a changed one at the same index, which doesn't exist yet.
+- **Verified two ways.** First, confirmed the bug directly: with the fix
+  temporarily disabled, a document edited and re-indexed showed
+  `vision_client.calls == 0` on the second pass — the image was never
+  re-sent. Restored, the same test shows `calls == 1` and the chunk store
+  holds the new caption, not the old one. Captured as
+  `test_content_edit_reanalyzes_existing_images_not_just_text` in
+  `tests/integration/test_stable_identity.py`, using two `_TaggedVision`
+  instances with distinguishable output so the test can tell "reused stale
+  caption" apart from "genuinely re-analyzed." Full suite: 235 passed, 19
+  skipped.
+
+---
+
+## First-ever folder scan buffered every file instead of streaming them
+
+Found by walking through the stable-identity design scenario by scenario: a
+first-time scan of a large folder would enqueue nothing to the workers until
+the *entire* folder had been walked, defeating the pipeline's own streaming
+design for exactly the case where it matters most.
+
+- **Root cause.** Any file with no path match was unconditionally held in
+  memory until the whole walk finished, so `_reconcile_new_and_renamed`
+  could tell a rename apart from an unrelated new file. On a first scan of a
+  folder that's *every* file — nothing is indexed there yet, so every file
+  has no path match — meaning the entire folder sat buffered, and workers
+  stayed idle for the full walk before a sudden batch landed all at once.
+  The check needed to tell "new" from "renamed" apart (something matching
+  by content hash) can only ever succeed if something is already indexed
+  under the scanned root at all — a fact knowable once, up front, not
+  worth re-deriving per file.
+- **Fix.** `DiscoveryProducer.seed` now checks once, before the walk, whether
+  anything is indexed under the scanned root
+  (`MetadataDB.list_job_ids_by_path_prefix`). If nothing is, a rename is
+  structurally impossible for the whole scan, and new files are enqueued
+  immediately as discovered — identical to how the "changed" branch already
+  streamed. The buffer-until-the-walk-finishes path is unchanged and still
+  runs exactly as before whenever a rescan actually has something to check
+  new files against.
+- **Verified:** `tests/unit/test_discovery_producer.py` (new, in-memory
+  fakes, no database) proves the streaming behaviour directly — a recording
+  fake discoverer confirms each file already has a job row before the next
+  one is even requested from the generator (`[0, 1, 2, 3]`, not `[0, 0, 0,
+  0]`) — and confirms the rescan/rename path still buffers correctly and is
+  unaffected. Full suite: 234 passed, 19 skipped.
+
+---
+
+## Pre-existing rows weren't recognized on the first post-upgrade scan
+
+Found while walking through the stable-identity change scenario by scenario:
+a database populated by the *old* content-derived `job_id` scheme wasn't
+actually covered by any of that change's tests — every integration test
+started from an empty database.
+
+- **Root cause.** `MetadataDB.get_by_path` matches on the new
+  `path_normalized` column, which is `NULL` for every row written before
+  this migration. SQL's `NULL = 'x'` is never true, so the lookup silently
+  returns nothing for a pre-existing file. Discovery would then treat it as
+  brand new — mint a fresh `uuid4`, fully re-index it — while the old row
+  sat there orphaned forever with no identity columns populated. Exactly the
+  duplicate-index bug the whole feature exists to eliminate, just moved to
+  trigger once at upgrade time for every already-indexed file instead of on
+  every edit.
+- **Fix.** `PostgresMetadataDB._ensure_schema` now backfills
+  `path_normalized` for any row missing it, in the same migration step that
+  adds the column — one `UPDATE ... WHERE path_normalized IS NULL`,
+  replicating `normalize_path`'s rule (lower-case, trailing dots/spaces
+  stripped) in SQL. `content_hash` is deliberately **not** backfilled (would
+  need to re-read every file from disk); its absence costs at most one
+  avoidable re-index per file if that file's stat happens to differ before
+  its `content_hash` is first populated — real but bounded work, never a
+  duplicate row.
+- **Verified:** a script simulating a pre-migration database (hand-inserted
+  row, no identity columns, then constructing `PostgresMetadataDB` fresh —
+  what actually happens on every app startup) confirmed the row is found by
+  path and a full discovery pass leaves exactly one row with its original
+  `job_id` unchanged, nothing re-enqueued. Captured permanently as
+  `test_pre_existing_row_is_recognized_not_duplicated` in
+  `tests/integration/test_stable_identity.py`. Full suite: 232 passed, 19
+  skipped.
+
+---
+
+## File identity is now stable across edits and renames
+
+A design review of the re-indexing/change-detection model turned up a real
+bug: `job_id` was derived from file content, which broke the exact thing it
+exists to support.
+
+- **Root cause.** `discoverer/domain/hashing.py`'s `compute_file_hash`
+  hashed `size + mtime + first 8KB of content`, and that value *was*
+  `job_id` — the `metadata` table's primary key, and the seed every chunk
+  and vector id is deterministically derived from
+  (`chunk_vector_id(job_id, image_index, chunk_index)`). Two consequences,
+  both silent: editing a file's content changes `job_id`, so the previous
+  version's `metadata`/`chunks`/`vectors` rows were never cleaned up —
+  **every real edit left a stale, permanent duplicate index entry behind**
+  (only the transient `jobs` row was ever cleared, per an existing comment
+  in `JobsBuffer.save`). And because a rename doesn't change content,
+  `job_id` stayed the same, discovery's `exists(job_id)` check skipped it,
+  and the old `path` column was **never updated** — search, citations, and
+  "Open file" kept pointing at a location that no longer existed. Separately,
+  the 8KB-prefix hash could miss a real edit deep in a large file when size
+  and mtime didn't move (a tool that preserves timestamps), which is a
+  false-negative, not just a slow path.
+- **Fix.** `job_id` is now an opaque surrogate key (`uuid4().hex`), minted
+  once and never recomputed. Identity moved to `MetadataDB`, matched by a
+  new normalized-path column (`path_normalized`, unique-indexed — handles
+  Windows silently stripping trailing dots/spaces from filenames, and
+  case-insensitive-but-case-preserving filesystems). A new `content_hash`
+  column (full file content, streamed — not the old 8KB-prefix trick) is
+  used *only* for change detection, never identity. Discovery
+  (`DiscoveryProducer.seed`) now runs a cost-ordered funnel per file:
+  unchanged size/mtime → skip; changed stat but same content hash → update
+  the stored stat, skip; content hash changed → re-index **under the same
+  `job_id`**, after clearing its existing chunks/vectors first (an upsert
+  alone can't remove chunks that no longer exist if the new version is
+  shorter — a shrunk document would otherwise leave stale trailing chunks
+  forever). A file with no path match is resolved only after the whole scan
+  finishes: if it shares a content hash with a path that vanished from the
+  same scan, it's a rename (`MetadataDB.update_path` — the same method the
+  organization agent already used for its own moves), not a new file; two
+  files that happen to share content while both stay present are correctly
+  kept as distinct entries, not merged.
+- **Also added:** a `pages(job_id, page_number, content_hash)` table,
+  populated by `StorageWorker` from chunk text it already has (no extra
+  extraction pass). **Collection only** — nothing yet skips re-processing an
+  unchanged page on re-index, because that needs each page's `chunk_index`
+  range to stay fixed regardless of how many chunks neighbouring pages
+  produce, which the pipeline doesn't guarantee today (`chunk_index` is a
+  running counter across a whole document's pages). Editing one page of a
+  large PDF still re-embeds the whole document; the hash data exists now so
+  that fix won't need a second schema migration later.
+- **Debounce** (`WorkerConfig.discovery_debounce_seconds`) exists to skip a
+  file that's still mid-write, but defaults to **off** (`0.0`) — this
+  pipeline is a one-shot manual scan (Add folder / Sync now), not a live
+  watcher, and a nonzero default made the common case worse (save a file,
+  click Sync, it silently doesn't appear for several seconds) to guard
+  against a scenario that mainly applies to continuous file-event watching,
+  which doesn't exist here. Caught by the integration suite itself: the
+  first version of this change (5s default) broke 4 existing tests because
+  freshly-created test fixtures were always "recently modified."
+- **Nothing else in the pipeline changed.** Extraction, image/VLM analysis,
+  embedding, and all of `modules/retrieval/` only ever operate on whatever
+  `job_id` they're handed — none of them care how it was generated. Zero
+  changes to any of those files; only discovery, the `MetadataDB`
+  port/adapter, and the storage stage's new page-hash write changed.
+- **Verified:** `tests/integration/test_text_pipeline.py` and
+  `test_image_pipeline.py` (unmodified) pass — the whole existing
+  discover→extract→embed→store→retrieve path is unaffected. New
+  `tests/integration/test_stable_identity.py`: a real content edit reuses
+  the same `job_id` and leaves no stale trailing chunks when the new content
+  is shorter; a real rename preserves both `job_id` and every existing
+  vector id (zero re-embedding); two files with identical content at
+  different paths stay two distinct entries. Full suite: 231 passed, 19
+  skipped.
 
 ---
 

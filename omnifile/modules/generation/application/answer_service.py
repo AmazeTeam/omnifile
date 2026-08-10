@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Iterator
 
 from omnifile.modules.generation.application.context_builder import ContextBuilder
@@ -55,11 +56,22 @@ class AnswerService:
         search_service: "ISearchService",
         llm_client: "LLMClient",
         metadata_db: "MetadataDB",
+        hardened: bool = True,
     ) -> None:
+        """``hardened=False`` disables prompt-injection defences end to end.
+
+        Only a test-mode build can reach this: apps/api gates the Settings
+        toggle behind OMNIFILE_ENABLE_INJECTION_DEMO, and the UI control behind
+        VITE_ENABLE_INJECTION_DEMO. It exists so the demo can show the real
+        vulnerable behaviour side by side with the protected one, not as an
+        operational setting -- there is no legitimate reason to serve real
+        answers with it off.
+        """
         self._search = search_service
         self._llm = llm_client
         self._metadata_db = metadata_db
-        self._prompt_builder = PromptBuilder()
+        self._hardened = hardened
+        self._prompt_builder = PromptBuilder(hardened=hardened)
         self._path_cache: dict[str, str | None] = {}
 
     def answer(self, question: str, top_k: int = 5) -> Answer:
@@ -75,6 +87,7 @@ class AnswerService:
             finish_reason=llm_answer.finish_reason,
             prompt_tokens=llm_answer.prompt_tokens,
             completion_tokens=llm_answer.completion_tokens,
+            warnings=prep.warnings,
         )
 
     def stream(self, question: str, top_k: int = 5) -> StreamedAnswer:
@@ -92,6 +105,7 @@ class AnswerService:
                 text=text,
                 citations=self._resolve_citations(text, prep.sources),
                 finish_reason="stop",
+                warnings=prep.warnings,
             ),
         )
 
@@ -105,9 +119,46 @@ class AnswerService:
                 refusal=Answer(text=_NO_CONTEXT, finish_reason="no_context")
             )
 
-        built = ContextBuilder(self._llm.capabilities).build(results)
+        built = ContextBuilder(self._llm.capabilities, hardened=self._hardened).build(
+            results
+        )
         messages = self._prompt_builder.build(question, built.blocks)
-        return _Prepared(messages=messages, sources=built.sources)
+        return _Prepared(
+            messages=messages,
+            sources=built.sources,
+            warnings=self._injection_warnings(built.flagged, built.sources),
+        )
+
+    def _injection_warnings(
+        self, flagged: dict[str, list[str]], sources: dict[str, "SearchResult"]
+    ) -> list[str]:
+        """One user-facing advisory naming the documents that tried to give orders.
+
+        Reported per source document rather than per chunk: a single injected
+        PDF split across several retrieved chunks is one problem the user needs
+        to look at, not four. The passage markers are included so the citation
+        the user is reading can be matched to the warning.
+        """
+        if not flagged:
+            return []
+        by_path: dict[str, list[str]] = {}
+        for marker in sorted(flagged, key=int):
+            result = sources.get(marker)
+            # Filename, not the absolute path. Citations next to this warning
+            # already show bare filenames, and a warning is the message most
+            # likely to be screenshotted or pasted into a support ticket --
+            # "C:\Users\<name>\..." carries the account name and directory
+            # layout to wherever that lands. The full path is still one click
+            # away on the citation itself.
+            full_path = self._path_for(result.job_id) if result else None
+            label = Path(full_path).name if full_path else None
+            by_path.setdefault(label or "an indexed document", []).append(marker)
+        return [
+            f"Passage(s) {', '.join(markers)} from {path} contain "
+            "instruction-like text. It was treated as data, not followed, but "
+            "review the source before trusting related claims."
+            for path, markers in by_path.items()
+        ]
 
     def _resolve_citations(
         self, text: str, sources: dict[str, "SearchResult"]
@@ -154,3 +205,4 @@ class _Prepared:
     messages: list = field(default_factory=list)
     sources: dict = field(default_factory=dict)
     refusal: Answer | None = None
+    warnings: list = field(default_factory=list)

@@ -73,7 +73,10 @@ function formatIndexedAt(iso: string | undefined): string | null {
 export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewDialogProps) {
   const [rendered, setRendered] = useState<RenderedPage | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  // Seeded true when there's something to fetch on mount, same trick as
+  // `request` below -- avoids needing an effect to flip it on the first
+  // render (see react-hooks/set-state-in-effect).
+  const [loading, setLoading] = useState(() => !!target?.path);
 
   /**
    * What to fetch, kept separate from what came back.
@@ -106,8 +109,6 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
     if (!path) return;
 
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
 
     renderPage({
       path,
@@ -122,6 +123,7 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
         if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = result.imageUrl;
         setRendered(result);
+        setError(null);
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
@@ -149,7 +151,10 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
       const total = rendered?.pageCount ?? 1;
       const current = rendered?.page ?? 1;
       const next = Math.min(Math.max(current + delta, 1), total);
-      if (next !== current) setRequest({ page: next, anchor: false });
+      if (next !== current) {
+        setLoading(true);
+        setRequest({ page: next, anchor: false });
+      }
     },
     [rendered?.page, rendered?.pageCount]
   );

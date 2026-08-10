@@ -82,6 +82,12 @@ class SettingsOut(BaseModel):
     contextTokens: int
     defaultTopK: int
     apiKeyPresent: bool
+    # Whether prompt-injection defences are active. Always true in a normal
+    # build. ``injectionDemoAvailable`` tells the UI whether to render the
+    # toggle at all -- the frontend has its own build-time flag, but the server
+    # is the authority on whether flipping it would do anything.
+    promptHardening: bool = True
+    injectionDemoAvailable: bool = False
 
 
 class SettingsIn(BaseModel):
@@ -92,6 +98,10 @@ class SettingsIn(BaseModel):
     maxTokens: int | None = None
     contextTokens: int | None = None
     defaultTopK: int | None = None
+    # Test-mode only. Ignored entirely unless the backend was started with
+    # OMNIFILE_ENABLE_INJECTION_DEMO=1 -- a normal build silently keeps
+    # hardening on rather than trusting a client-supplied flag.
+    promptHardening: bool | None = None
 
 
 class TestConnectionResult(BaseModel):

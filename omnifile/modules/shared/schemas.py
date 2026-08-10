@@ -85,6 +85,14 @@ class MetadataRecord:
     inferred: InferredMetadata
     created_at: datetime
     updated_at: datetime
+    # Identity/change-detection columns (see MetadataDB.upsert_identity) --
+    # None for a record written before this existed, or by a store that never
+    # populates them (see the ABC's no-op defaults). Never used as identity
+    # themselves; job_id is. content_hash is the full-file hash discovery
+    # compares on the next scan; extracted_text_hash is reserved, unwritten.
+    path_normalized: str | None = None
+    content_hash: str | None = None
+    extracted_text_hash: str | None = None
 
 
 @dataclass
@@ -262,13 +270,21 @@ class Citation:
 
 @dataclass
 class Answer:
-    """The generated answer plus the sources it cited and run metadata."""
+    """The generated answer plus the sources it cited and run metadata.
+
+    ``warnings`` carries advisories about the run itself rather than its
+    content -- currently "a retrieved passage contained instruction-like text".
+    Surfacing that matters because the defence against prompt injection is never
+    complete: if a document did try to steer this answer, the user is the one
+    who can judge whether it succeeded, and they can only do that if told.
+    """
 
     text: str
     citations: list[Citation] = field(default_factory=list)
     finish_reason: str | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 # ── Image analysis (VLM) ─────────────────────────────────────────────────

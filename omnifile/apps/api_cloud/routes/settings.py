@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends
 
 from omnifile.apps.api_cloud.dependencies import get_tenant_services
 from omnifile.apps.api_cloud.tenant_services import TenantServices
+from omnifile.apps.api_shared.errors import client_safe_message
 from omnifile.apps.api_shared.wire import Provider, SettingsIn, SettingsOut, TestConnectionResult
 from omnifile.config.generation import GenerationConfig
 
@@ -98,7 +99,8 @@ def test_connection(services: TenantServices = Depends(get_tenant_services)) -> 
             message=f"Connected to {gen.model} ({latency_ms}ms).",
         )
     except Exception as exc:  # noqa: BLE001 - reporting any failure reason to the UI is the point
-        return TestConnectionResult(success=False, message=str(exc)[:300])
+        logger.warning("Test connection failed.", exc_info=True)
+        return TestConnectionResult(success=False, message=client_safe_message(exc))
 
 
 def _rebuild_answer_service(services: TenantServices) -> None:

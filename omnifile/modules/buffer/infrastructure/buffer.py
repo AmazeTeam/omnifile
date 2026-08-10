@@ -315,6 +315,19 @@ class ExtractedImagesQueue(IImageJobQueue, PostgresBase):
     def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM extracted_images WHERE job_id = %s", (job_id,))
 
+    def delete_by_job_id_and_page(self, job_id: str, page_number: int) -> None:
+        self._execute(
+            "DELETE FROM extracted_images WHERE job_id = %s AND page_number = %s",
+            (job_id, page_number),
+        )
+
+    def get_max_image_index(self, job_id: str) -> int:
+        row = self._fetchone(
+            "SELECT MAX(image_index) AS m FROM extracted_images WHERE job_id = %s",
+            (job_id,),
+        )
+        return row["m"] if row and row["m"] is not None else -1
+
 
 class MetadataBuffer(IArtifactBuffer, PostgresBase):
     """Buffer for basic and inferred file metadata."""

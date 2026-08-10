@@ -27,6 +27,48 @@ METADATA_TABLE = """
     );
 """
 
+# job_id stopped being derived from content (see discoverer/domain/hashing.py);
+# it is now an opaque surrogate key, stable for the life of a file's index
+# entry. These three columns carry the identity/change-detection concerns that
+# used to be smuggled into job_id itself, kept deliberately separate from it:
+#   - path_normalized: the lookup key discovery matches an on-disk file against
+#     ("is this a file I already know about, just possibly moved"). Unique, not
+#     PRIMARY KEY, so it can be added to an existing table without touching
+#     job_id's own constraint.
+#   - content_hash: full-file content hash, used ONLY to decide "did the bytes
+#     actually change" -- never as identity, which is what job_id being
+#     content-derived got wrong before.
+#   - extracted_text_hash: reserved for a same-content-different-encoding gate
+#     (a DOCX/PDF re-save can change content_hash with no visible text change);
+#     column exists now so the schema doesn't need a second migration when that
+#     gate is wired up, but nothing writes to it yet -- see docs/CHANGELOG.md.
+# ALTER, not part of CREATE TABLE: CREATE TABLE IF NOT EXISTS is a no-op against
+# an existing table and cannot add a column to it (see CLAUDE.md).
+METADATA_IDENTITY_COLUMNS = """
+    ALTER TABLE metadata ADD COLUMN IF NOT EXISTS path_normalized TEXT;
+    ALTER TABLE metadata ADD COLUMN IF NOT EXISTS content_hash TEXT;
+    ALTER TABLE metadata ADD COLUMN IF NOT EXISTS extracted_text_hash TEXT;
+    -- UNIQUE INDEX rather than a UNIQUE column constraint so it can be added
+    -- additively; Postgres allows any number of NULLs through a unique index,
+    -- so pre-existing rows (path_normalized NULL until next touched by
+    -- discovery) do not collide with each other or block this from running.
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_metadata_path_normalized
+        ON metadata(path_normalized);
+"""
+
+# Per-page content hash for paginated formats (PDF today). Lets a one-page edit
+# in a large document re-process only that page instead of the whole file --
+# see docs/indexing/pipeline/4.extraction.md. Child of metadata, so removing a
+# file's metadata row cleans these up automatically.
+PAGES_TABLE = """
+    CREATE TABLE IF NOT EXISTS pages (
+        job_id TEXT NOT NULL REFERENCES metadata(job_id) ON DELETE CASCADE,
+        page_number INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        PRIMARY KEY (job_id, page_number)
+    );
+"""
+
 # Permanent, citable chunk store. Keyed by the vector id so a search hit
 # resolves straight back to its text and location -- the vector id is a one-way
 # hash of (job_id, chunk_index), so this table is the ONLY way back. It is also

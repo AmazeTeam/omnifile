@@ -154,12 +154,27 @@ export const ASK_ANSWER_WITH_CITATIONS: Answer = {
   finishReason: "stop",
   promptTokens: 812,
   completionTokens: 34,
+  warnings: [],
 };
 
 export const ASK_NO_CONTEXT_ANSWER: Answer = {
   text: "I don't know based on the indexed documents.",
   citations: [],
   finishReason: "no_context",
+  warnings: [],
+};
+
+export const ASK_ANSWER_WITH_INJECTION_WARNING: Answer = {
+  text: STREAM_TEXT,
+  citations: ASK_CITATIONS,
+  finishReason: "stop",
+  promptTokens: 812,
+  completionTokens: 34,
+  warnings: [
+    "Passage(s) 1 from vendor_notes.txt contain instruction-like text. It was " +
+      "treated as data, not followed, but review the source before trusting " +
+      "related claims.",
+  ],
 };
 
 // ---------------------------------------------------------------------------

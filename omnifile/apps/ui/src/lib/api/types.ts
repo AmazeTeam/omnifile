@@ -92,6 +92,14 @@ export interface Answer {
   finishReason: FinishReason;
   promptTokens?: number;
   completionTokens?: number;
+  /**
+   * Advisory only -- omnifile/modules/generation/domain/injection.py flagged
+   * a retrieved source document as containing instruction-like text. The text
+   * was still sent to the model as data, never followed as a command; this is
+   * the user-facing signal that a document tried, so they can judge whether it
+   * succeeded. Empty array (not absent) when nothing was flagged.
+   */
+  warnings: string[];
 }
 
 /** One streamed token/text fragment, before the final Answer is assembled. */

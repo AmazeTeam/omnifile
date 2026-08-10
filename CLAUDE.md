@@ -54,6 +54,39 @@ validate → call a service → shape a response, it is in the wrong place.
   `Number.MAX_SAFE_INTEGER`. Any id crossing the API boundary must be a
   **string**, or the frontend silently rounds it. Judging buttons once appeared
   to do nothing for exactly this reason.
+- **`job_id` is an opaque `uuid4`, not derivable from a file at all.** It used
+  to be a hash of content+size+mtime, which meant every real edit minted a new
+  `job_id` and the previous version's metadata/chunks/vectors were never
+  cleaned up — permanent duplicates on every edit, and a rename was invisible
+  since the stale row's `path` just sat there forever. If you find code (or a
+  doc) that recomputes `job_id` from a path or file content to look something
+  up, that code predates the fix and is wrong — use
+  `MetadataDB.get_by_path`/`get_by_job_id` instead. See
+  `docs/indexing/pipeline/1.discovery.md` for the current identity/change-
+  detection mechanism.
+- **Per-page re-indexing skips unchanged pages, but by page number, not page
+  identity.** `ExtractionWorker` compares each page's freshly chunked
+  content hash against `pages` (`MetadataDB.get_page_hashes`) and only
+  clears/re-embeds/re-analyzes pages that actually changed;
+  `chunk_index`/`image_index` continue upward from the current max
+  (`ChunkStore.get_max_chunk_index`, `IImageJobQueue.get_max_image_index`)
+  rather than being reused or derived from the page number, so a cleared
+  page's freed slots can never collide with an untouched page's rows. The
+  gap: matching is by page **number**, so inserting/deleting a page shifts
+  every later page's number and makes it look changed (safe, just not
+  optimal — same-page-count edits are the case this actually optimizes).
+  Non-paginated formats (DOCX/TXT/CSV/MD) and standalone image files still
+  get a whole-job clear on re-index, since there's no page to scope by. See
+  `docs/CHANGELOG.md`, "Per-page incremental re-indexing."
+- **Re-indexing a changed file re-analyzes EVERY image, not just changed
+  ones.** `extracted_images` rows are keyed by `(job_id, image_index)` and
+  the insert is `ON CONFLICT DO NOTHING` — if a re-index doesn't clear them
+  first, an image at an unchanged index silently never gets re-queued for
+  VLM analysis, even though its chunks were just deleted. Fixed by clearing
+  `extracted_images` alongside chunks/vectors in `_reindex_existing`
+  (`discovery_producer.py`) — but that only makes it *correct*, not
+  incremental. A 200-image document with one sentence of text edited still
+  re-sends all 200 images to the VLM.
 - **`load_local_env()` uses `override=True`.** `.env` beats exported environment
   variables. Deliberate, but it inverts the usual expectation.
 - **"Is anything indexed?" has exactly one correct source: `indexedFiles` on
@@ -133,6 +166,20 @@ plus an LLM **Auto Judge** whose labels are always suggestions and always
 editable). Metrics are nDCG@k, P@k, Hit Rate@k, MRR. Only `human` judgments are
 authoritative. `benchmarks/README.md` is the reference.
 
+**Stable file identity (2026-08).** `job_id` changed from a content-derived
+hash to an opaque surrogate key (`uuid4`), minted once and never recomputed —
+the earlier scheme silently duplicated a file's index entry on every real
+edit and couldn't detect a rename at all. Discovery now runs a cost-ordered
+funnel per file (unchanged → touched-but-identical → really changed → new-
+or-renamed), re-indexes a changed file under its *existing* `job_id` after
+clearing its old chunks/vectors, and detects a rename via content-hash
+matching against paths that vanished from the same scan (reusing
+`MetadataDB.update_path`, not a new mechanism). Per-page PDF hashing ships as
+data collection only — see the note above. Debounce defaults **off**: this
+pipeline is a one-shot scan, not a live watcher, so a nonzero default only
+made "save, then click Sync" feel broken. See
+`docs/indexing/pipeline/1.discovery.md` and `docs/CHANGELOG.md`.
+
 ## Working in the repo
 
 Setup, running, and troubleshooting: [`README.md`](README.md).
@@ -183,3 +230,4 @@ python -c "import omnifile.apps.api.main as m; import sys; print('api_cloud load
 | Evaluation | `benchmarks/README.md` |
 | Docker | `docs/DOCKER.md` |
 | Cloud | `omnifile/apps/api_cloud/HANDOFF.md`, `docs/DESKTOP_CLOUD_INTEGRATION.md` |
+| Security (prompt injection, prompt leakage) | `docs/security/` |

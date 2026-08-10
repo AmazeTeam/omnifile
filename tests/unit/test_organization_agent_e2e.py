@@ -24,7 +24,8 @@ class SchemeLLM:
         payload = json.loads(messages[-1].content[0].text)
         docs, imgs = [], []
         for f in payload["files"]:
-            (imgs if f["kind"] == "image" else docs).append(f["path"])
+            # id-based contract: the listing carries no paths at all.
+            (imgs if f["kind"] == "image" else docs).append(f["id"])
         folders = []
         if docs:
             folders.append({"name": "Documents", "rationale": "text files", "files": docs})
