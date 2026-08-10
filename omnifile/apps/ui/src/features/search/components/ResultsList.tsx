@@ -35,11 +35,12 @@ export function ResultsList({
   const maxScore = Math.max(...groups.map((g) => g.best.score), 0);
   if (loading) {
     return (
-      <div className="flex flex-col gap-3 p-3" aria-hidden="true">
-        {[0, 1, 2].map((i) => (
-          <div key={i} className="flex flex-col gap-2 p-3">
+      <div className="grid grid-cols-1 gap-4 overflow-y-auto p-6 sm:grid-cols-2" aria-hidden="true">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="flex flex-col gap-2 rounded-xl border border-border/60 p-4">
             <Skeleton className="h-3 w-2/5" />
             <Skeleton className="h-2.5 w-full" />
+            <Skeleton className="h-2.5 w-3/4" />
           </div>
         ))}
       </div>
@@ -48,12 +49,17 @@ export function ResultsList({
 
   return (
     <>
+      {/* Roughly half the pane's width per card (sm:grid-cols-2), not a
+          dense single-column list -- see docs/DESIGN_PRINCIPLES.md's Cards
+          section for why this differs from the old flat row treatment.
+          Padding is generous (p-6) so the card grid reads as content sitting
+          inside the workspace surface, not pressed against its edges. */}
       <div
         id="search-results-listbox"
         role="listbox"
         aria-label="Search results"
         className={cn(
-          "flex flex-col gap-1 overflow-y-auto p-2 transition-opacity duration-base ease-standard",
+          "grid grid-cols-1 gap-4 overflow-y-auto p-6 transition-opacity duration-base ease-standard sm:grid-cols-2",
           stale && "opacity-50"
         )}
       >

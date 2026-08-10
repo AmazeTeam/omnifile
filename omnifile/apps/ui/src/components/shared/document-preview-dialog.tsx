@@ -41,6 +41,15 @@ export interface PreviewTarget {
    * formats, where the extractor paginates on its own scale.
    */
   text?: string;
+  /**
+   * The only two fields worth showing from Search's old Inspector panel
+   * (docs/DESIGN_PRINCIPLES.md) -- everything else there (path, modified
+   * date, file type) is either already visible elsewhere or not worth a
+   * permanently-visible panel. Optional: Ask's citations don't carry
+   * indexedAt at all, and reuse this same dialog with these left undefined.
+   */
+  indexedAt?: string;
+  sectionTitle?: string;
 }
 
 interface DocumentPreviewDialogProps {
@@ -50,6 +59,15 @@ interface DocumentPreviewDialogProps {
 
 function fileNameOf(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
+}
+
+function formatIndexedAt(iso: string | undefined): string | null {
+  if (!iso) return null;
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(new Date(iso));
 }
 
 export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewDialogProps) {
@@ -152,6 +170,11 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
   // reader pages away there is nothing to highlight and nothing went wrong,
   // so saying "couldn't find it" there would be plainly false.
   const notFound = rendered !== null && rendered.highlights === 0 && request.anchor;
+  const indexedAt = formatIndexedAt(target?.indexedAt);
+  const location = [
+    target?.pageNumber != null ? `Page ${target.pageNumber}` : null,
+    target?.sectionTitle ?? null,
+  ].filter((part): part is string => part !== null);
 
   return (
     <Dialog open={target !== null} onOpenChange={onOpenChange}>
@@ -169,6 +192,18 @@ export function DocumentPreviewDialog({ target, onOpenChange }: DocumentPreviewD
                 ? "The passage you selected is highlighted."
                 : "Browsing the document."}
           </DialogDescription>
+          {/* The only two fields worth carrying over from Search's old
+              Inspector panel (docs/DESIGN_PRINCIPLES.md) -- where in the
+              document the match sits, and when it was indexed. Absent for
+              Ask's citations (no indexedAt) or a page-only preview with no
+              location, in which case this row doesn't render at all. */}
+          {(location.length > 0 || indexedAt) && (
+            <div className="flex items-center gap-2 font-mono text-[0.68rem] text-muted-foreground">
+              {location.length > 0 && <span>{location.join(" · ")}</span>}
+              {location.length > 0 && indexedAt && <span aria-hidden="true">·</span>}
+              {indexedAt && <span>Indexed {indexedAt}</span>}
+            </div>
+          )}
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted/30 p-4">

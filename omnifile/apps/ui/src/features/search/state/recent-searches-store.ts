@@ -6,6 +6,7 @@ const MAX_RECENT_SEARCHES = 8;
 interface RecentSearchesState {
   recentSearches: string[];
   addRecentSearch: (query: string) => void;
+  removeRecentSearch: (query: string) => void;
   clearRecentSearches: () => void;
 }
 
@@ -30,6 +31,8 @@ export const useRecentSearchesStore = create<RecentSearchesState>()(
             MAX_RECENT_SEARCHES
           ),
         })),
+      removeRecentSearch: (query) =>
+        set((s) => ({ recentSearches: s.recentSearches.filter((q) => q !== query) })),
       clearRecentSearches: () => set({ recentSearches: [] }),
     }),
     { name: "omnifile-recent-searches" }

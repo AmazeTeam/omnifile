@@ -306,84 +306,70 @@ export function SettingsPage() {
         {liveMessage}
       </div>
 
-      <div className="flex flex-1 flex-col gap-6 overflow-y-auto p-6">
-        <Card className="max-w-lg">
+      <div className="flex flex-1 flex-col items-center gap-6 overflow-y-auto p-6">
+        <Card className="w-full max-w-lg">
           <CardHeader>
             <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
               General
             </h2>
           </CardHeader>
           <CardContent>
-            <Field label="Theme" htmlFor="theme-select">
-              <Select value={theme} onValueChange={setTheme}>
-                <SelectTrigger id="theme-select" className="w-40">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="light">Light</SelectItem>
-                  <SelectItem value="dark">Dark</SelectItem>
-                  <SelectItem value="system">System</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field label="Interface scale" htmlFor="zoom-control">
-              <div id="zoom-control">
-                <ZoomControl />
-              </div>
-            </Field>
-            <Field
-              label="Typography"
-              htmlFor="typography-switch"
-              helper="Applies everywhere, immediately. Code and file paths always stay monospace."
-            >
-              <div className="flex items-center gap-2.5">
-                <span
-                  className={cn(
-                    "text-xs",
-                    typography === "sans" ? "font-medium text-foreground" : "text-muted-foreground"
-                  )}
-                >
-                  Sans Serif
-                </span>
-                <Switch
-                  id="typography-switch"
-                  checked={typography === "serif"}
-                  onCheckedChange={(checked) => setTypography(checked ? "serif" : "sans")}
-                  aria-label="Toggle serif typography"
-                />
-                <span
-                  className={cn(
-                    "font-serif text-xs",
-                    typography === "serif" ? "font-medium text-foreground" : "text-muted-foreground"
-                  )}
-                >
-                  Serif
-                </span>
-              </div>
-            </Field>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Also available anywhere with{" "}
-              <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
-                Ctrl
-              </kbd>{" "}
-              +{" "}
-              <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
-                +
-              </kbd>{" "}
-              /{" "}
-              <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
-                −
-              </kbd>{" "}
-              /{" "}
-              <kbd className="rounded border border-border/60 bg-muted px-1 py-0.5 font-mono text-[0.65rem]">
-                0
-              </kbd>
-              .
-            </p>
+            {/* Breathing room between fields -- CardContent has no gap of
+                its own, so without this wrapper the rows sat flush against
+                each other. */}
+            <div className="flex flex-col gap-4">
+              <Field label="Theme" htmlFor="theme-select">
+                <Select value={theme} onValueChange={setTheme}>
+                  <SelectTrigger id="theme-select" className="w-40">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="light">Light</SelectItem>
+                    <SelectItem value="dark">Dark</SelectItem>
+                    <SelectItem value="system">System</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field label="Interface scale" htmlFor="zoom-control">
+                <div id="zoom-control">
+                  <ZoomControl />
+                </div>
+              </Field>
+              <Field label="Typography" htmlFor="typography-switch">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={cn(
+                      "text-xs",
+                      typography === "sans"
+                        ? "font-medium text-foreground"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    Sans Serif
+                  </span>
+                  <Switch
+                    id="typography-switch"
+                    checked={typography === "serif"}
+                    onCheckedChange={(checked) => setTypography(checked ? "serif" : "sans")}
+                    aria-label="Toggle serif typography"
+                  />
+                  <span
+                    className={cn(
+                      "font-serif text-xs",
+                      typography === "serif"
+                        ? "font-medium text-foreground"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    Serif
+                  </span>
+                </div>
+              </Field>
+            </div>
           </CardContent>
         </Card>
 
-        <Card className="max-w-lg">
+        <Card className="w-full max-w-lg">
           <CardHeader>
             <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
               Cloud / Connections
@@ -409,7 +395,7 @@ export function SettingsPage() {
         )}
 
         {!backendDown && settingsAvailable && (
-          <Card className="max-w-lg">
+          <Card className="w-full max-w-lg">
             <CardHeader>
               <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                 AI
@@ -532,7 +518,7 @@ export function SettingsPage() {
         )}
 
         {!backendDown && settingsAvailable && draft && (
-          <Card className="max-w-lg">
+          <Card className="w-full max-w-lg">
             <CardContent className="pt-5">
               <Disclosure>
                 <DisclosureTrigger className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">

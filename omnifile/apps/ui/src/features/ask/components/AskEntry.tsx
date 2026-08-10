@@ -11,22 +11,14 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { DocumentPreviewDialog } from "@/components/shared/document-preview-dialog";
 import { Disclosure, DisclosureContent, DisclosureTrigger } from "@/components/ui/disclosure";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { fadeInUp, staggerContainer } from "@/lib/motion";
+import { cn, formatRelativeTime } from "@/lib/utils";
 import { useSearchSessionStore } from "@/features/search/state/search-store";
 import type { Citation } from "@/lib/api/types";
 
 interface AskEntryProps {
   turn: AskTurn;
-}
-
-function formatTimestamp(iso: string): string {
-  const date = new Date(iso);
-  const isToday = date.toDateString() === new Date().toDateString();
-  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(
-    date
-  );
-  if (isToday) return `Today, ${time}`;
-  return `${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date)}, ${time}`;
 }
 
 /**
@@ -44,7 +36,11 @@ function formatTimestamp(iso: string): string {
 export function AskEntry({ turn }: AskEntryProps) {
   const navigate = useNavigate();
   const setSearchQuery = useSearchSessionStore((s) => s.setQuery);
-  const timestamp = formatTimestamp(turn.createdAt);
+  // Recomputed at render time rather than cached -- fine since it's only
+  // ever seen on hover (Message hides it otherwise), so it's always fresh
+  // exactly when it matters instead of needing a ticking interval to stay
+  // accurate while invisible.
+  const timestamp = formatRelativeTime(turn.createdAt) ?? "";
   const [previewed, setPreviewed] = useState<Citation | null>(null);
 
   function searchInstead() {
@@ -57,17 +53,27 @@ export function AskEntry({ turn }: AskEntryProps) {
 
   return (
     <div className="flex flex-col gap-4">
-      <Message avatar={<UserAvatar />} name="You" timestamp={timestamp}>
-        <p className="text-sm font-medium text-foreground">{turn.question}</p>
+      <Message avatar={<UserAvatar />} timestamp={timestamp} align="right">
+        {/* w-fit: shrinks to the question's own text instead of always
+            claiming the full 80% cap -- a two-word question no longer
+            renders as a wide, mostly-empty box. max-w-[80%] still caps how
+            wide it can grow for a long one. */}
+        <div className="ml-auto w-fit max-w-[80%] rounded-2xl bg-muted px-4 py-2.5">
+          <p className="text-sm font-medium text-foreground">{turn.question}</p>
+        </div>
       </Message>
 
-      <Message avatar={<AssistantAvatar />} name="OmniFile" timestamp={timestamp}>
+      <Message avatar={<AssistantAvatar />} timestamp={timestamp}>
         {turn.status === "error" ? (
           <p role="alert" className="text-sm text-destructive">
             {turn.errorMessage ?? "Couldn't generate a response. Try again."}
           </p>
         ) : (
-          <Card className="p-5">
+          // w-fit/max-w-[80%], same reasoning as the question bubble above --
+          // a short answer no longer stretches the full column width. Long
+          // answers still wrap and end up effectively full-width on their
+          // own, same as before.
+          <Card className="w-fit max-w-[80%] p-5">
             <div
               className="text-sm leading-[1.7] text-foreground"
               style={
@@ -204,25 +210,30 @@ export function AskEntry({ turn }: AskEntryProps) {
 
 function Message({
   avatar,
-  name,
   timestamp,
+  align = "left",
   children,
 }: {
   avatar: ReactNode;
-  name: string;
   timestamp: string;
+  /** Right-aligns the user's own turns (avatar and content mirrored) so the
+   * transcript reads left/right like a normal chat thread instead of every
+   * message stacking on the same side. */
+  align?: "left" | "right";
   children: ReactNode;
 }) {
+  const isRight = align === "right";
   return (
-    <div className="flex gap-3">
-      {avatar}
-      <div className="min-w-0 flex-1">
-        <div className="mb-1 flex items-baseline gap-2">
-          <span className="text-xs font-semibold text-foreground">{name}</span>
-          <span className="text-[11px] text-muted-foreground">{timestamp}</span>
-        </div>
-        {children}
-      </div>
+    <div className={cn("flex items-start gap-3", isRight && "flex-row-reverse")}>
+      {/* No more "You"/"OmniFile" label row above the box -- the avatar sits
+          directly beside it now. The timestamp still exists, just moved to
+          a hover tooltip on the avatar instead of a name row with nothing
+          left in it to anchor to. */}
+      <Tooltip>
+        <TooltipTrigger asChild>{avatar}</TooltipTrigger>
+        <TooltipContent side={isRight ? "left" : "right"}>{timestamp}</TooltipContent>
+      </Tooltip>
+      <div className="min-w-0 flex-1">{children}</div>
     </div>
   );
 }

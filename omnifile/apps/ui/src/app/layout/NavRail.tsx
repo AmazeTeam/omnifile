@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { PanelLeftIcon, type LucideIcon } from "lucide-react";
 import { motion } from "motion/react";
@@ -10,7 +11,7 @@ import {
   SearchIcon,
   SettingsIcon,
 } from "@/app/nav-icons";
-import omnifileLogo from "@/assets/branding/omnifile-logo-horizontal.png";
+import { iconMark } from "@/assets/branding";
 import { IconButton } from "@/components/shared/icon-button";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -57,7 +58,11 @@ function NavItemLink({ to, label, icon: Icon, collapsed }: NavItem & { collapsed
       to={to}
       className={({ isActive }) =>
         cn(
-          "relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors duration-fast ease-standard",
+          "relative flex items-center rounded-lg py-2.5 text-sm font-medium transition-colors duration-fast ease-standard",
+          // Collapsed: no label in flow (sr-only pulls it out), so the icon
+          // must be centered in the item's own width rather than sitting at
+          // a left-biased gap/padding meant for the icon+label pair.
+          collapsed ? "justify-center px-0" : "gap-3 px-3",
           "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
           isActive ? "text-primary" : "text-sidebar-foreground/80"
         )
@@ -77,31 +82,119 @@ function NavItemLink({ to, label, icon: Icon, collapsed }: NavItem & { collapsed
 export function NavRail() {
   const collapsed = useUIStore((s) => s.navCollapsed);
   const toggleNav = useUIStore((s) => s.toggleNav);
+  const navWidth = useUIStore((s) => s.navWidth);
+  const setNavWidth = useUIStore((s) => s.setNavWidth);
   const health = useBackendHealth();
+  const navRef = useRef<HTMLElement>(null);
+  const [resizing, setResizing] = useState(false);
+
+  // Drag-to-resize from the right edge, expanded state only -- collapsing
+  // is a distinct mode (a fixed w-16), not "resize to the minimum," so the
+  // handle plays no role there. clientX doubles as the desired width
+  // directly: the rail is flush against the window's left edge, so its
+  // right-edge x-coordinate *is* its width.
+  const handlePointerDown = useCallback(
+    (event: React.PointerEvent) => {
+      if (collapsed) return;
+      event.preventDefault();
+      setResizing(true);
+
+      function onPointerMove(e: PointerEvent) {
+        setNavWidth(e.clientX);
+      }
+      function onPointerUp() {
+        setResizing(false);
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onPointerUp);
+      }
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
+    },
+    [collapsed, setNavWidth]
+  );
+
+  // Cleanup safety net -- if the component unmounted mid-drag for any
+  // reason, don't leave window-level listeners attached.
+  useEffect(() => () => setResizing(false), []);
+
+  // Ctrl/Cmd+\ toggles the rail from anywhere -- matches VS Code's own
+  // sidebar-toggle shortcut, which is where the choice of key comes from.
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      if (event.key !== "\\" && event.code !== "Backslash") return;
+      event.preventDefault();
+      toggleNav();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggleNav]);
 
   return (
     <nav
+      ref={navRef}
       aria-label="Primary"
+      style={collapsed ? undefined : { width: navWidth }}
       className={cn(
         // Solid, not frosted -- frost is reserved for overlays (dialogs,
         // command palette, context menus), never permanent structural
         // surfaces. See docs/DESIGN_PRINCIPLES.md, "Frost distribution".
         // Not part of the new ambient background wash either -- that lives
         // on <main>, this stays a plain structural surface.
-        "flex h-full flex-col gap-5 border-r border-sidebar-border bg-sidebar p-4 text-sidebar-foreground transition-[width] duration-base ease-standard",
-        collapsed ? "w-[68px]" : "w-64"
+        "relative flex h-full flex-col gap-5 border-r border-sidebar-border bg-sidebar p-4 text-sidebar-foreground",
+        // Suspended while actively dragging -- animating toward a target
+        // that's changing every pointermove reads as laggy/rubber-banding,
+        // not smooth. Only the discrete collapse/expand toggle wants the
+        // transition.
+        !resizing && "transition-[width] duration-base ease-standard",
+        collapsed && "w-16"
       )}
     >
-      <div className="flex items-center justify-between px-1">
-        <div className={cn("flex items-center overflow-hidden", collapsed && "w-0 opacity-0")}>
-          <img src={omnifileLogo} alt="OmniFile" className="h-6 w-auto shrink-0" />
-        </div>
+      <div
+        className={cn(
+          "flex items-center",
+          // -mx-4 cancels the rail's own p-4 for just this row when
+          // collapsed, so the enlarged brand mark below has the full 64px
+          // rail width to sit in rather than the 32px inset every other
+          // collapsed icon uses -- it's the one element meant to dominate.
+          collapsed ? "-mx-4 justify-center" : "justify-between px-1"
+        )}
+      >
+        {!collapsed && (
+          <div className="flex items-center overflow-hidden">
+            <span className="text-lg font-bold tracking-tight whitespace-nowrap">
+              <span className="text-primary">Omni</span>
+              <span className="text-accent">File</span>
+            </span>
+          </div>
+        )}
         <IconButton
           label={collapsed ? "Expand navigation" : "Collapse navigation"}
           size="icon-sm"
+          tooltip={false}
           onClick={toggleNav}
+          className={collapsed ? "size-11" : undefined}
         >
-          <PanelLeftIcon aria-hidden="true" />
+          {/* Collapsed: the brand mark itself is the expand button (also
+              replaces the icon that used to sit in the window's top-left
+              corner -- one mark, one place, instead of two copies). Sized to
+              at least half the rail's own width (36px of 64px) so it reads
+              as the app's mark, not just another toolbar icon. Nudges up on
+              hover (group-hover/button -- the "/button" group is Button's
+              own, applied to every Button/IconButton) so it reads as
+              clickable the way a plain icon glyph wouldn't need to. Expanded:
+              back to the plain collapse chevron next to the wordmark, same
+              as before. */}
+          {collapsed ? (
+            <img
+              src={iconMark}
+              alt=""
+              aria-hidden="true"
+              className="size-9 transition-transform duration-fast ease-standard group-hover/button:scale-110"
+            />
+          ) : (
+            <PanelLeftIcon aria-hidden="true" />
+          )}
         </IconButton>
       </div>
 
@@ -125,7 +218,7 @@ export function NavRail() {
           together at the top, secondary ones (configuration, help) read as
           a distinct, lower-priority group. */}
       <div className="mt-auto flex flex-col gap-4">
-        <ul className="flex flex-col gap-1.5 border-t border-sidebar-border pt-4">
+        <ul className="flex flex-col gap-1.5">
           <li>
             <NavItemLink to="/settings" label="Settings" icon={SettingsIcon} collapsed={collapsed} />
           </li>
@@ -175,6 +268,20 @@ export function NavRail() {
           </div>
         )}
       </div>
+
+      {!collapsed && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize navigation"
+          onPointerDown={handlePointerDown}
+          className={cn(
+            "absolute top-0 right-0 h-full w-1 shrink-0 cursor-col-resize touch-none",
+            "hover:bg-ring/50",
+            resizing && "bg-ring/50"
+          )}
+        />
+      )}
     </nav>
   );
 }

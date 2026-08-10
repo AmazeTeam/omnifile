@@ -91,19 +91,24 @@
   --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
   --font-serif: "Source Serif 4", Georgia, "Times New Roman", serif;
 
-  --text-xs: 0.75rem;
-  --text-sm: 0.8125rem;
-  --text-base: 0.9375rem;
-  --text-lg: 1.0625rem;
-  --text-xl: 1.25rem;
-  --text-2xl: 1.5rem;
-  --text-3xl: 1.875rem;
+  /* Bumped one notch across the whole scale (~10-15%) -- everything read
+     small at the same 100% interface scale (--zoom in ui-store.ts is a
+     separate, user-controlled multiplier on top of this; this is the
+     baseline the multiplier applies to). Proportions between steps are
+     preserved, so hierarchy doesn't shift, just the absolute sizes. */
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.125rem;
   /* Hero/display scale -- added for the visual-overhaul pass. The old 3xl
      ceiling (30px) reads as "slightly bigger body text," not a genuine
      headline; these two exist so a screen's one real hero moment (Home's
      headline today, more later) can actually claim the page. */
-  --text-4xl: 2.25rem;
-  --text-5xl: 3rem;
+  --text-4xl: 2.625rem;
+  --text-5xl: 3.5rem;
 
   /* Radius -- restrained, precise; not the "rounded-lg everywhere" default */
   --radius-xs: 0.25rem;
@@ -209,16 +214,6 @@
     color-mix(in oklch, var(--color-cyan-500) 4%, transparent),
     transparent 55%
   );
-  --dot-grid-color: color-mix(in oklch, var(--foreground) 8%, transparent);
-  /* Cursor-reactive glow tint (see use-interactive-background.ts). Same
-     brand hue as --shadow-glow uses for its light-mode tint. Kept as raw
-     L/C/H components, not a full oklch() color: the glow's alpha needs to
-     scale with --cursor-glow via oklch()'s own alpha slot at the point of
-     use, and color-mix() (the alternative) triggers a Tailwind CSS
-     @supports fallback rewrite that mishandled an adjacent comment and
-     silently corrupted this whole block during testing -- plain oklch()
-     with a calc()'d alpha channel avoids that path entirely. */
-  --cursor-glow-tint: 0.55 0.2 260;
 
   /* Chart series -- brand + accent first, then desaturated neutrals */
   --chart-1: var(--color-brand-500);
@@ -296,13 +291,6 @@
     color-mix(in oklch, var(--color-cyan-400) 7%, transparent),
     transparent 55%
   );
-  --dot-grid-color: color-mix(in oklch, var(--foreground) 6%, transparent);
-  /* Same reasoning as the --shadow-glow dark override: a slightly brighter,
-     more saturated tint reads correctly against near-black instead of
-     washing out. Raw L/C/H components -- see the light-mode definition's
-     comment for why. */
-  --cursor-glow-tint: 0.65 0.18 260;
-
   --chart-1: var(--color-brand-400);
   --chart-2: var(--color-cyan-400);
   --chart-3: var(--color-brand-700);
@@ -395,6 +383,13 @@ html[data-typography="serif"] {
   html {
     color-scheme: light;
     font-family: var(--font-body);
+    /* Kills WebView2/Edge's elastic overscroll glow past the page's
+       boundaries on scroll -- there's nothing beneath it to reveal (this is
+       a single-page app shell, not a browser tab), so the effect only reads
+       as a native-webview tell, not a feature. Chrome doesn't do this by
+       default, which is why it wasn't caught until testing under Tauri's
+       actual WebView2 runtime. */
+    overscroll-behavior: none;
   }
   html.dark {
     color-scheme: dark;
@@ -406,6 +401,7 @@ html[data-typography="serif"] {
     font-size: var(--text-base);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    overscroll-behavior: none;
   }
 
   /* One visible, accessible focus treatment everywhere -- never remove
@@ -425,7 +421,7 @@ html[data-typography="serif"] {
      and a `.serif-headlines` class on <html> (both removed). Still scoped
      to an explicit opt-in attribute, not `h1`/`h2` selectors: several
      existing h1/h2 elements are small, uppercase, tracked-out SECTION
-     LABELS (Settings' group headers, AskAboutCard's label), not display
+     LABELS (Settings' group headers), not display
      headings, and DESIGN_PRINCIPLES.md's own typography rule relies on
      those staying visually secondary. Only genuinely hero-scale headings
      opt in via data-heading="display".
@@ -458,30 +454,101 @@ html[data-typography="serif"] {
     box-shadow: var(--glass-shadow);
   }
 
-  /* Cursor glow + wash + dot texture; see use-interactive-background.ts. */
+  /* App-wide dot grid -- see DESIGN_PRINCIPLES.md's Background section. */
+  .bg-dot-grid {
+    /* Element-level opacity, not a color-mix()'d dot color -- color-mix()
+       previously broke a comment+rule pair in this exact file (see git
+       history), so new rules here avoid it on principle. Two siblings
+       behind <Outlet/> in AppShell.tsx (not ::before/::after, to avoid
+       stacking-context ambiguity with the ref'd element): this one's the
+       always-visible faint grid; .bg-dot-grid-glow below is a brighter
+       copy revealed only near the cursor. Both read --cursor-x/-y and
+       --dot-shift-x/-y by inheritance from <main>, set there by
+       use-interactive-background.ts. */
+    background-image: radial-gradient(var(--foreground) 1px, transparent 1px);
+    background-size: 24px 24px;
+    background-position: var(--dot-shift-x, 0px) var(--dot-shift-y, 0px);
+    opacity: 0.2;
+  }
+
+  .bg-dot-grid-glow {
+    /* Same grid as .bg-dot-grid, full-strength color -- masked to only the
+       area around the cursor and gated by --cursor-glow, so the "brighter
+       near the cursor" effect comes from the mask + opacity, not a second
+       alpha on the dot color itself (again, no color-mix() here). */
+    background-image: radial-gradient(var(--foreground) 1px, transparent 1px);
+    background-size: 24px 24px;
+    background-position: var(--dot-shift-x, 0px) var(--dot-shift-y, 0px);
+    opacity: var(--cursor-glow, 0);
+    -webkit-mask-image: radial-gradient(
+      260px circle at var(--cursor-x, 50%) var(--cursor-y, 40%),
+      black 0%,
+      transparent 70%
+    );
+    mask-image: radial-gradient(
+      260px circle at var(--cursor-x, 50%) var(--cursor-y, 40%),
+      black 0%,
+      transparent 70%
+    );
+  }
+
+  /* The wash only now -- the cursor-tracked colored glow blob and the old
+     barely-visible dot layer this rule used to paint directly were retired
+     in favor of .bg-dot-grid/.bg-dot-grid-glow above: one consistent
+     "halo illuminates the grid" language app-wide instead of two different
+     cursor-reactive effects layered on each other. See
+     use-interactive-background.ts for where --cursor-x/-y/-glow and
+     --dot-shift-x/-y actually get set (still needed here as the default
+     values consumed by this element's own descendants via inheritance). */
   .bg-app-ambient {
     --cursor-x: 50%;
     --cursor-y: 40%;
     --cursor-glow: 0;
     --dot-shift-x: 0px;
     --dot-shift-y: 0px;
-    background-image:
-      radial-gradient(
-        480px circle at var(--cursor-x) var(--cursor-y),
-        oklch(var(--cursor-glow-tint) / calc(var(--cursor-glow) * 0.2)) 0%,
-        transparent 70%
-      ),
-      var(--bg-wash),
-      radial-gradient(var(--dot-grid-color) 1px, transparent 1px);
-    background-size:
-      100% 100%,
-      100% 100%,
-      24px 24px;
-    background-position:
-      0 0,
-      0 0,
-      var(--dot-shift-x) var(--dot-shift-y);
+    background-image: var(--bg-wash);
   }
+}
+
+/* Thin, auto-hiding scrollbar -- replaces WebView2's default wide scrollbar
+   (visible track + up/down arrow buttons, sitting inset from the true edge
+   because of those button end-caps) with a minimal overlay-style thumb, flush
+   to the window edge. Global rather than per-scroll-container: every
+   scrollable surface (main content, result lists, dialogs) should read as
+   the same product, not a mix of styled and native scrollbars. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--border);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--muted-foreground);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* Respect reduced-motion at the root: default all transitions/animations to

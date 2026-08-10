@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 /**
  * No `Card` primitive existed before the visual-overhaul pass -- every
  * card-like surface (StatCard, QuickActionCard, SuggestedQueryChip,
- * IndexingControlPanel, AskAboutCard) hand-built
+ * IndexingControlPanel) hand-built
  * `rounded-lg border border-border/60 bg-card`. This is the one shared
  * recipe, exported both as the `Card` component (for static containers)
  * and as `cardVariants` (for callers that need the same look on a

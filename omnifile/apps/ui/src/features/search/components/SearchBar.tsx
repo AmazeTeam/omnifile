@@ -72,7 +72,13 @@ export function SearchBar({
   return (
     <InputGroup
       className={cn(
-        "h-[58px] rounded-2xl border-border bg-card px-1.5 shadow-[var(--shadow-md)] transition-[box-shadow,border-color] duration-base ease-standard",
+        "h-[58px] rounded-2xl border-border px-1.5 shadow-[var(--shadow-md)] transition-[box-shadow,border-color] duration-base ease-standard",
+        // !important: InputGroup's own base styles include dark:bg-input/30
+        // (a translucent dark-mode default) among other variant-conditional
+        // backgrounds, any of which otherwise wins over a plain bg-card and
+        // lets the app-wide dot-grid show straight through the bar. See
+        // HomePage.tsx's identical override for the same reasoning.
+        "bg-card!",
         "has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:focus-visible]:ring-3 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/20"
       )}
     >
@@ -80,6 +86,7 @@ export function SearchBar({
         <SearchIcon className="size-5" aria-hidden="true" />
       </InputGroupAddon>
       <InputGroupInput
+        id="search-input"
         value={value}
         onChange={(e) => onValueChange(e.target.value)}
         onKeyDown={handleKeyDown}

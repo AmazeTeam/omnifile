@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -141,16 +141,7 @@ describe("SearchPage", () => {
     expect(options).toHaveLength(2);
     expect(options[0]).toHaveAttribute("aria-selected", "true");
 
-    // fireEvent, not userEvent, here: the resizable-panel handle that
-    // mounts once results appear is a tabIndex=0 element, and in this test
-    // environment it ends up holding document.activeElement by the time
-    // results settle -- userEvent's realistic focus simulation follows
-    // that and never lands the keypress on `input`. Dispatching directly
-    // to `input` tests what this test actually cares about (the input's
-    // keydown handler), independent of that environment-specific focus
-    // quirk. Whether real browser usage has the same quirk is a separate,
-    // live question -- see ARCHITECTURE.md.
-    fireEvent.keyDown(input, { key: "ArrowDown" });
+    await user.keyboard("{ArrowDown}");
     await waitFor(() => expect(options[1]).toHaveAttribute("aria-selected", "true"));
     expect(options[0]).toHaveAttribute("aria-selected", "false");
   });

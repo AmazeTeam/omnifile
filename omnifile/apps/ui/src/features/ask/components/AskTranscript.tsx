@@ -10,6 +10,8 @@ interface AskTranscriptProps {
 }
 
 const NEAR_BOTTOM_PX = 48;
+const TOP_FADE_PX = 32;
+const BOTTOM_FADE_PX = 40;
 
 /**
  * Append-only, scrolls independently. Auto-follows the streaming answer
@@ -21,6 +23,7 @@ const NEAR_BOTTOM_PX = 48;
 export function AskTranscript({ turns, isStreaming }: AskTranscriptProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [userScrolledUp, setUserScrolledUp] = useState(false);
+  const [scrolledDown, setScrolledDown] = useState(false);
 
   // Reset "scrolled away" the moment streaming ends, so the next question
   // starts back in follow mode. Adjusted during render (React's documented
@@ -43,6 +46,9 @@ export function AskTranscript({ turns, isStreaming }: AskTranscriptProps) {
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     setUserScrolledUp(distanceFromBottom > NEAR_BOTTOM_PX);
+    // Only fade the top edge once there's actually something above to hint
+    // at -- at scrollTop 0 a fade would imply hidden content that isn't there.
+    setScrolledDown(el.scrollTop > 8);
   }
 
   function jumpToLatest() {
@@ -51,6 +57,13 @@ export function AskTranscript({ turns, isStreaming }: AskTranscriptProps) {
   }
 
   if (turns.length === 0) {
+    // No bg-background here (unlike the populated state below): with no
+    // chat yet there's nothing dense to protect from the app-wide dot-grid,
+    // and an opaque box behind just this centered prompt was blocking the
+    // grid from the rest of the empty page too -- it only showed in the
+    // sliver below/around this box (in practice the composer's own row),
+    // reading as "grid in the lower third" instead of across the whole
+    // blank canvas.
     return (
       <div className="flex flex-1 items-center justify-center p-6">
         <EmptyState title="Ask a question about your indexed documents" />
@@ -58,16 +71,40 @@ export function AskTranscript({ turns, isStreaming }: AskTranscriptProps) {
     );
   }
 
+  // Bottom edge always fades -- the composer sits directly below this
+  // container regardless of scroll position, so that boundary should always
+  // read as "the chat continues past here," not just while scrolled. The top
+  // edge only joins in once scrolled down (see handleScroll's comment: at
+  // scrollTop 0 a top fade would falsely imply hidden content above).
+  const maskImage = `linear-gradient(to bottom, ${
+    scrolledDown ? `transparent, black ${TOP_FADE_PX}px,` : "black 0%,"
+  } black calc(100% - ${BOTTOM_FADE_PX}px), transparent 100%)`;
+
   return (
     <div className="relative flex-1 overflow-hidden">
       <div
         ref={containerRef}
         onScroll={handleScroll}
-        className="h-full space-y-6 overflow-y-auto px-6 py-6"
+        className="h-full overflow-y-auto px-6 py-6"
+        style={{ maskImage, WebkitMaskImage: maskImage }}
       >
-        {turns.map((turn) => (
-          <AskEntry key={turn.id} turn={turn} />
-        ))}
+        {/* bg-background: opaque, matching the page's own resting color
+            exactly (not bg-card) -- blocks the app-wide dot-grid from
+            showing through the message text without reading as a distinct
+            card surface (docs/DESIGN_PRINCIPLES.md, "never behind dense
+            content"). Sized to the chat column itself (max-w-5xl), not the
+            full workspace width, so the grid still shows in the margins on
+            either side -- was previously the full-width parent, blocking it
+            everywhere. Internal padding keeps the first/last message off the
+            card's own edges instead of sitting flush against them.
+            Deliberately wider than the composer below (max-w-3xl) now --
+            a narrower input floating within a wider content area, not the
+            two matched exactly. */}
+        <div className="bg-background mx-auto flex w-full max-w-5xl flex-col space-y-6 rounded-2xl p-6">
+          {turns.map((turn) => (
+            <AskEntry key={turn.id} turn={turn} />
+          ))}
+        </div>
       </div>
       {userScrolledUp && isStreaming && (
         <button

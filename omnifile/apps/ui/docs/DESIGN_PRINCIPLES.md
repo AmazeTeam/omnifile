@@ -34,13 +34,14 @@ done, check it against this list.
   is a workspace. **This is a different claim from item-level cards**
   (visual-overhaul pass): Search's results and Ask's evidence sources are
   now individual `Card`-shaped objects *inside* one still-coherent
-  workspace surface (`SearchWorkspace`'s single bordered container, one
-  scrollable evidence-source grid inside one answer block) — many small
-  cards representing many results is not the same shape as few large
-  cards representing unrelated panels/sections of a screen. If a redesign
-  ever makes entire *sections* of a screen (not list items within one
-  section) into separate floating cards, that's the dashboard drift this
-  rule still warns against.
+  workspace surface (Search: one bordered results container holding a
+  two-column card grid, no separate panel; Ask: one scrollable
+  evidence-source grid inside one answer block) — many small cards
+  representing many results is not the same shape as few large cards
+  representing unrelated panels/sections of a screen. If a redesign ever
+  makes entire *sections* of a screen (not list items within one section)
+  into separate floating cards, that's the dashboard drift this rule
+  still warns against.
 - **Minimal chrome.** No page title that just repeats what the nav
   already shows. No decoration that doesn't carry information.
 - **Progressive disclosure.** Advanced options (filters, retrieval
@@ -48,12 +49,23 @@ done, check it against this list.
   default view is the common case, not the power-user case.
 - **The system is consistent; layouts aren't copy-pasted.** Tokens,
   components, and the principles on this page apply everywhere. Search's
-  specific layout — split-pane, list + inspector — does not. Ask is a
-  conversation, not an inspector. Library manages a collection, not a
-  single result set. Settings is a form. Each screen's layout comes from
-  its own UX process; reaching for "just do what Search did" without
-  going through that process is exactly the kind of local decision this
-  document exists to prevent.
+  specific layout — a centered content column, one results surface, a
+  preview dialog for the full document — does not. Ask is a conversation,
+  not a result set. Library manages a collection, not a single result
+  set. Settings is a form. Each screen's layout comes from its own UX
+  process; reaching for "just do what Search did" without going through
+  that process is exactly the kind of local decision this document exists
+  to prevent.
+  > **Search Inspector removed** (post-visual-overhaul refinement): the
+  > permanent split-pane "list + inspector" layout is gone. Almost
+  > everything the Inspector showed at rest (path, modified date, file
+  > type) wasn't worth a permanently-visible panel; the two fields that
+  > were — a result's location in the document (page/section) and when it
+  > was indexed — moved into `DocumentPreviewDialog`'s header, shown only
+  > once a result is actually opened. A result card now opens that dialog
+  > on a single click instead of requiring a select-then-double-click
+  > step, since there's no longer a second pane for a plain click to
+  > populate.
 
 ## Interaction
 
@@ -107,37 +119,50 @@ done, check it against this list.
 
 ## Background
 
-Added in the visual-overhaul pass. An ambient layer — a soft radial
-gradient wash (brand + cyan hues, ~4–10% alpha depending on theme) plus a
-large-spaced, low-contrast dot-grid texture — applied **once**, in
-`AppShell.tsx` behind `<Outlet/>` (the `.bg-app-ambient` utility, tokens in
-`index.css`: `--bg-wash`, `--dot-grid-color`), not duplicated per screen.
-Individual screens may layer one additional accent gradient on top for a
-genuine focal moment (Home's hero) — that's the exception, not the norm.
+Added in the visual-overhaul pass, revised twice since. Two layers, both
+applied **once** in `AppShell.tsx` behind `<Outlet/>`, not duplicated per
+screen:
 
-- **Low enough alpha that it should never be describable.** If someone
-  could screenshot a component and point at "the gradient," it's too
-  strong. It should read as "this app has depth," not as a visible
-  design element competing with content.
+1. **The wash** (`.bg-app-ambient`, tokens in `index.css`: `--bg-wash`) — a
+   soft radial gradient, brand + cyan hues, ~4–10% alpha depending on theme.
+   Genuinely meant to stay near-invisible.
+2. **The dot grid** (`.bg-dot-grid` + `.bg-dot-grid-glow`) — a visible,
+   describable grid of dots spanning the whole workspace (all of `<main>`,
+   every screen, not just Home), whose brighter copy is revealed in a
+   radial mask around the cursor. Originally a Home-only hero accent (see
+   below); promoted app-wide on request. Unlike the wash, this one is
+   *supposed* to be noticeable — the two layers now serve different jobs
+   instead of the dot grid being a second, even-fainter copy of the wash's
+   own "never describable" rule.
+
 - **Never behind dense content.** Search's result list, Ask's transcript,
   and other information-dense surfaces stay on solid `bg-card`/`bg-surface`
-  — the ambient layer lives on `<main>`'s own background, and dense panels
-  sit on top of it as solid surfaces, the same way they always sat on plain
-  `bg-background`.
+  — both ambient layers live on `<main>`'s own background (as direct,
+  non-scrolling children — see the layout note below), and dense panels
+  sit on top of them as solid surfaces, the same way they always sat on
+  plain `bg-background`.
 - **Not a substitute for the brand-color-as-accent rule above** — the wash
   is neutral-ish and decorative; interactive/selected states still use the
   real `--primary`/`--accent` tokens at full strength.
+- **Layout note:** `<main>` itself is `relative isolate overflow-hidden`,
+  not the scroll container — a separate inner `div` (`h-full w-full
+  overflow-y-auto`) scrolls `<Outlet/>`'s content. The dot-grid layers are
+  siblings of that inner div, not descendants of it, so they stay pinned
+  to `<main>`'s own box regardless of how far a screen's content scrolls.
+  Putting them inside the scrolling div instead would have them scroll
+  away with the content on any screen taller than the viewport.
 
 **Cursor-reactive layer** (`use-interactive-background.ts`, added after the
-visual-overhaul pass): a soft glow follows the pointer and the dot-grid
-warps a few pixels toward it, on the same `.bg-app-ambient` element.
+visual-overhaul pass): a glow follows the pointer and the dot-grid warps a
+few pixels toward it, on the same `.bg-app-ambient` element (`<main>`).
 
 - **Driven by direct `style.setProperty` calls in a `requestAnimationFrame`
   loop, never React state.** A mousemove-driven re-render would touch the
   whole subtree under `<main>` on every pixel of movement; this way only
-  the element's own background (`--cursor-x`/`-y`/`-glow`,
-  `--dot-shift-x`/`-y`) repaints. "Only the background should move" is
-  enforced structurally, not just visually.
+  the element's own custom properties (`--cursor-x`/`-y`/`-glow`,
+  `--dot-shift-x`/`-y`) change, inherited by `.bg-dot-grid`/
+  `.bg-dot-grid-glow` below it in the tree. "Only the background should
+  move" is enforced structurally, not just visually.
 - **Values are lerped toward the raw pointer position, not snapped to
   it** — same "calm motion" reasoning as `lib/motion.ts`'s "no spring, no
   bounce," applied without `motion` itself since this drives CSS custom
@@ -147,21 +172,26 @@ warps a few pixels toward it, on the same `.bg-app-ambient` element.
   before this feature existed (the CSS defaults `--cursor-glow: 0`,
   `--dot-shift-*: 0px` on `.bg-app-ambient` make that the resting state
   either way).
-- Same "never behind dense content" rule above applies unchanged — the
-  glow lives on `<main>`'s background, Search/Ask/Library's solid panels
-  sit on top of it same as always.
-- The glow's color is `oklch(var(--cursor-glow-tint) / calc(var(--cursor-glow) * 0.2))`
-  — `--cursor-glow-tint` is stored as raw `L C H` numbers, not a full
-  `oklch(...)` value, so the alpha channel can be driven live by
-  `--cursor-glow`. Deliberately **not** `color-mix()`: that triggered a
-  real bug in this Tailwind CSS version — a `color-mix()` declaration made
-  the build silently emit a `@supports` progressive-enhancement fallback
-  that corrupted an adjacent multi-line comment into invalid CSS, dropping
-  the whole rule from the compiled output (present in the raw served text,
-  absent from the parsed CSSOM — cost real time to trace). Multi-line
-  comments immediately preceding a rule in this codebase's `index.css`
-  should stay short as a result; this file's a `@layer utilities` block
-  processed through Tailwind's own CSS engine, not a passthrough.
+- **The halo illuminates the grid, it doesn't paint a separate glow.**
+  An earlier version of this layer rendered its own cursor-tracked
+  colored gradient blob (a third `background-image` layer on
+  `.bg-app-ambient`, using a token called `--cursor-glow-tint`) *in
+  addition to* a barely-visible dot layer. Both were retired in favor of
+  `.bg-dot-grid-glow`'s mask-revealed brighter dots: one consistent
+  "cursor lights up the grid" language instead of two overlapping
+  cursor-reactive effects. If a future pass wants a colored glow back,
+  that's a real design decision to make explicitly, not something to
+  silently reintroduce alongside the grid.
+- **`color-mix()` is deliberately avoided for the dot color** (element-level
+  `opacity` is used instead) — a `color-mix()` declaration previously
+  triggered a real bug in this Tailwind CSS version: the build silently
+  emitted a `@supports` progressive-enhancement fallback that corrupted an
+  adjacent multi-line comment into invalid CSS, dropping the whole rule
+  from the compiled output (present in the raw served text, absent from
+  the parsed CSSOM — cost real time to trace). Multi-line comments
+  immediately preceding a rule in this codebase's `index.css` should stay
+  short as a result; this file's a `@layer utilities` block processed
+  through Tailwind's own CSS engine, not a passthrough.
 
 ## Cards
 
@@ -180,15 +210,18 @@ Added in the visual-overhaul pass, alongside `components/ui/card.tsx` (no
   variant, not a bare CSS `transition`. Static/non-clickable cards stay
   `interactive={false}` (the default) — a lift on something that doesn't
   do anything on click is a lie the UI is telling.
-- **Dense, continuously-scrolling list items (Search's `ResultRow`) stay
-  `interactive={false}`** even though they're clickable. `Card`'s
-  hover-lift is tuned for a grid of destinations (Home) — a translateY on
-  hover inside a tightly-packed, fast-scrolling result list reads as
-  jitter, not polish. These rows use `Card` only for its base
-  radius/shadow, layering their own selection/hover background treatment
-  (`bg-accent/10` + accent bar for selected, `hover:bg-muted/70`
-  otherwise) on top — the row itself still reads as an elegant, distinct
-  object, it just doesn't move.
+- **Search's `ResultRow` stays `interactive={false}`** even in its
+  two-column grid shape (post-visual-overhaul refinement — was a
+  single-column stacked list when this rule was first written). `Card`'s
+  hover-lift is tuned for a grid of *destinations* you leave the page for
+  (Home); a result card here is a fast, repeated in-place action (open the
+  preview dialog, keep scanning results) — a translateY on every hover
+  while scanning a grid of them reads as busywork, not polish, regardless
+  of column count. These rows use `Card` only for its base radius/shadow,
+  layering their own selection/hover background treatment (`bg-accent/10`
+  + accent bar for selected, `hover:bg-muted/70` otherwise) on top — the
+  row itself still reads as an elegant, distinct object, it just doesn't
+  move.
 
 ## Typography
 

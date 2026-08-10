@@ -129,11 +129,15 @@ export function IndexingControlPanel({ className }: { className?: string }) {
   return (
     <section
       className={cn(
-        "rounded-2xl bg-card/40 shadow-[var(--shadow-sm)]",
+        // Fully opaque -- bg-card/40 let the app-wide dot-grid show straight
+        // through this panel despite sitting above it in stacking order;
+        // translucency and an opaque background behind dense content don't
+        // mix (docs/DESIGN_PRINCIPLES.md, "never behind dense content").
+        "rounded-2xl bg-card shadow-[var(--shadow-sm)]",
         // A real border here, not decorative -- the only visual cue that
         // the pipeline is paused, so it earns the exception DESIGN_
         // PRINCIPLES.md's "Cards" section carves out.
-        isPaused && "border border-warning/40 bg-warning/5",
+        isPaused && "border border-warning/40",
         className
       )}
     >

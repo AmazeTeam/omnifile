@@ -9,7 +9,7 @@ import {
   FolderPlusIcon,
   LibraryBigIcon,
 } from "lucide-react";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 
 import { AskIcon, SearchIcon } from "@/app/nav-icons";
 import { iconMark } from "@/assets/branding";
@@ -21,6 +21,7 @@ import { SuggestedQueryChip } from "@/components/shared/suggested-query-chip";
 import { QuickActionCard } from "@/features/home/components/QuickActionCard";
 import { StatCard } from "@/features/home/components/StatCard";
 import { useAsk } from "@/features/ask/hooks/use-ask";
+import { useAskTransitionStore } from "@/features/ask/state/ask-transition-store";
 import { useCloudIndex } from "@/features/library/hooks/use-cloud-index";
 import { useLibrary } from "@/features/library/hooks/use-library";
 import type { LibrarySource } from "@/lib/api";
@@ -28,6 +29,7 @@ import { useSearchSessionStore } from "@/features/search/state/search-store";
 import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { getSettings } from "@/lib/api/real-settings";
 import { useBackendHealth } from "@/lib/api/use-backend-health";
+import { useSlashFocus } from "@/lib/hooks/use-slash-focus";
 import { fadeInUp, staggerContainer } from "@/lib/motion";
 import { cn, formatRelativeTime } from "@/lib/utils";
 
@@ -50,6 +52,7 @@ type LaunchMode = "ask" | "search";
  * same launch()/mode/value state, same routes, same data sources.
  */
 export function HomePage() {
+  const prefersReducedMotion = useReducedMotion();
   const cloudModeEnabled = useBackendModeStore((s) => s.cloudModeEnabled);
   const health = useBackendHealth();
   const backendDown = !health.isLoading && !health.data?.reachable;
@@ -62,11 +65,32 @@ export function HomePage() {
   const [value, setValue] = useState("");
   const { submit: submitAsk } = useAsk();
   const setSearchQuery = useSearchSessionStore((s) => s.setQuery);
+  const startAskTransition = useAskTransitionStore((s) => s.start);
+  useSlashFocus("home-input");
 
-  function launch() {
-    const trimmed = value.trim();
+  function launch(override?: string) {
+    const trimmed = (override ?? value).trim();
     if (!trimmed || backendDown) return;
     if (mode === "ask") {
+      // getElementById, not a ref -- this is a one-off synchronous read at
+      // the moment of submit, not something rendered from on every render,
+      // and InputGroup (input-group.tsx) is a plain function component
+      // that doesn't forward refs. Captured before submit()/navigate():
+      // Home is about to unmount, and there's no DOM element left
+      // afterward for AskPage to measure "where this came from." Skipped
+      // under reduced-motion, matching use-interactive-background.ts's own
+      // convention of opting out at the source rather than a downstream
+      // check: with nothing in the store, AskPage's overlay logic never
+      // triggers at all.
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const box = document.getElementById("home-composer-box");
+      if (!reduceMotion && box) {
+        const rect = box.getBoundingClientRect();
+        startAskTransition({
+          question: trimmed,
+          originRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+        });
+      }
       void submitAsk(trimmed);
       navigate("/ask");
     } else {
@@ -77,30 +101,108 @@ export function HomePage() {
   }
 
   return (
-    <div className="mx-auto flex h-full max-w-3xl flex-col gap-16 overflow-y-auto px-6 py-16">
+    // No overflow-y-auto/h-full of its own -- AppShell's <main> is the one
+    // scroll owner (and the one place the scrollbar styling in index.css
+    // sits flush to the real window edge). A second, narrower scroll
+    // container here previously put Home's own scrollbar at the edge of
+    // this centered column instead of the window.
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-16 px-6 pb-16">
       <motion.div
-        className="flex flex-col items-center gap-4 text-center"
+        className="relative flex flex-col items-center gap-4 pt-[37vh] text-center"
         variants={staggerContainer}
         initial="hidden"
         animate="visible"
       >
-        <motion.div variants={fadeInUp} className="flex flex-col items-center gap-4">
-          <img src={iconMark} alt="" className="size-14" aria-hidden="true" />
+        {/* Behind the headline on purpose -- deliberately overlapping the
+            text rather than sitting politely above it, though nudged up
+            further than a plain center-on-the-pt-line placement would put
+            it (half its height plus another 50%, not 40%) specifically to
+            keep that overlap light -- the headline/paragraph/composer/cards
+            below are untouched, so this is the only knob for how much the
+            two interfere. Centered horizontally via left-1/2 plus a fixed
+            -ml (not translate(-50%), which would fight the wobble below for
+            the same `transform` property). The circle patch and the logo
+            image both live inside this one wobbling wrapper as plain
+            (non-motion) children, sized/centered with simple inset
+            utilities -- previously they were two independently-positioned
+            motion elements, which could drift out of sync since only the
+            image itself wobbled. Now there is exactly one thing moving, so
+            the patch can never be caught lagging behind it. Idle wobble --
+            little bursts of translation/rotation in different directions,
+            looping continuously, purely decorative (never conveys state) so
+            it's fully skipped rather than just shortened under
+            prefers-reduced-motion. */}
+        <motion.div
+          className="pointer-events-none absolute top-[calc(37vh-310px)] left-1/2 z-0 -ml-[155px] h-[310px] w-[310px] select-none"
+          animate={
+            prefersReducedMotion
+              ? undefined
+              : {
+                  x: [0, 3, -2, 3, -2, 1, 0],
+                  y: [0, -2, 3, -1, 2, -3, 0],
+                  rotate: [0, -3, 3, -2, 3, -3, 0],
+                }
+          }
+          transition={{ duration: 11, repeat: Infinity, ease: "easeInOut" }}
+        >
+          {/* Backing circle sitting between the app-wide dot-grid (behind
+              everything) and the logo image itself -- without it, the
+              grid's dots show straight through the logo art's own soft/
+              translucent glow regions, which reads as "grid painted on the
+              logo" rather than the logo simply sitting in front of it.
+              bg-background is the solid base (still opaque -- this can't be
+              see-through, or the grid problem comes right back); bg-app-
+              ambient layers the same brand/cyan radial wash the rest of the
+              page washes with on top of that base color, so the patch picks
+              up a hint of the same light-blue tint instead of reading as a
+              flat, neutral cutout against it. Inset further from the
+              image's own edges than the ring itself needs (14px, was 9px)
+              so the patch reads as smaller than the ring's outer border,
+              not a same-size disc traced exactly onto it. */}
+          <div
+            aria-hidden="true"
+            className="bg-background bg-app-ambient absolute inset-[14px] rounded-full"
+          />
+          <img src={iconMark} alt="" aria-hidden="true" className="absolute inset-0 size-full" />
+        </motion.div>
+
+        <motion.div
+          variants={fadeInUp}
+          className="relative z-10 flex flex-col items-center gap-4"
+        >
           <h1
             data-heading="display"
             className="text-5xl font-semibold tracking-tight text-foreground"
           >
-            Your knowledge, <span className="text-primary">one question away</span>
+            Your Local <span className="text-primary">AI Search Engine</span>
           </h1>
           <p className="max-w-md text-sm text-muted-foreground">
             Search your documents or ask a question to get accurate answers.
           </p>
         </motion.div>
 
-        <motion.div variants={fadeInUp} className="w-full">
+        <motion.div variants={fadeInUp} className="relative z-10 w-full">
           <InputGroup
+            id="home-composer-box"
             className={cn(
-              "h-[60px] w-full rounded-2xl border-border bg-card px-2 shadow-[var(--shadow-md)]",
+              "h-[60px] w-full rounded-2xl border-border px-2 shadow-[var(--shadow-md)]",
+              // !important, not another targeted override: InputGroup's own
+              // base styles set the background from several different
+              // variant combinations (dark:bg-input/30, has-disabled:bg-
+              // input/50, dark:has-disabled:bg-input/80 among them, since
+              // this bar always contains the submit arrow button, which
+              // starts disabled with an empty input) -- chasing each one
+              // individually kept missing a combination and leaving the
+              // grid visible through the gap. One unconditional override
+              // beats all of them regardless of which variant is live.
+              // has-disabled:opacity-50 is the one that actually mattered
+              // most here and was missed the first time around: it fades
+              // the *whole box* (border, icon, placeholder text, and the
+              // bg-card fix above) to 50%, not just the background-color,
+              // which is exactly why the bar looked washed-out with the
+              // grid bleeding through right up until there was text in it
+              // (the moment the submit button stops being disabled).
+              "bg-card! opacity-100!",
               "transition-[box-shadow,border-color] duration-base ease-standard",
               "has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:focus-visible]:ring-3 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/20"
             )}
@@ -113,6 +215,7 @@ export function HomePage() {
               )}
             </InputGroupAddon>
             <InputGroupInput
+              id="home-input"
               value={value}
               onChange={(e) => setValue(e.target.value)}
               onKeyDown={(e) => {
@@ -133,7 +236,7 @@ export function HomePage() {
               <Button
                 size="icon-sm"
                 className="rounded-lg"
-                onClick={launch}
+                onClick={() => launch()}
                 disabled={backendDown || !value.trim()}
               >
                 <ArrowRightIcon aria-hidden="true" />
@@ -142,7 +245,14 @@ export function HomePage() {
           </InputGroup>
         </motion.div>
 
-        <motion.div variants={fadeInUp} className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
+        {/* relative z-10: without it these sat behind the (much bigger,
+            now-solid) logo above whenever it overlapped this far down --
+            the logo's z-0 lost to these only when both actually competed in
+            the same stacking context, which wasn't reliably the case. */}
+        <motion.div
+          variants={fadeInUp}
+          className="relative z-10 grid w-full grid-cols-1 gap-3 sm:grid-cols-2"
+        >
           <QuickActionCard
             icon={SearchIcon}
             title="Search"
@@ -163,7 +273,7 @@ export function HomePage() {
           />
         </motion.div>
 
-        <motion.div variants={fadeInUp} className="w-full">
+        <motion.div variants={fadeInUp} className="relative z-10 w-full">
           <h2 className="mb-2 text-left text-xs font-semibold tracking-wide text-muted-foreground uppercase">
             Try asking
           </h2>
@@ -178,10 +288,13 @@ export function HomePage() {
                 <SuggestedQueryChip
                   query={suggestion.query}
                   description={suggestion.description}
-                  // Populates the input only -- never auto-submits. See
-                  // docs/DESIGN_PRINCIPLES.md, "never move focus automatically":
-                  // the user should see what they're about to run before it runs.
-                  onClick={() => setValue(suggestion.query)}
+                  // Fills the input and runs it immediately -- a suggestion
+                  // is a complete, pre-vetted query, not a partial draft the
+                  // user still needs to review before submitting.
+                  onClick={() => {
+                    setValue(suggestion.query);
+                    launch(suggestion.query);
+                  }}
                 />
               </motion.div>
             ))}
