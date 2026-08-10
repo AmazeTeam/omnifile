@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from omnifile.modules.shared.schemas import BasicMetadata, MetadataRecord
     from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
     from omnifile.modules.storage.contracts.vector_store import IVectorStore
+    from omnifile.modules.text_indexing.application.admission import AdmissionGate
 
 logger = logging.getLogger(__name__)
 
@@ -98,10 +99,13 @@ class DiscoveryProducer:
         chunks_buffer: "IArtifactBuffer | None" = None,
         vector_buffer: "IArtifactBuffer | None" = None,
         extracted_images: "IImageJobQueue | None" = None,
+        gate: "AdmissionGate | None" = None,
     ) -> None:
         """
         Purpose: inject collaborators (no work here).
-        Inputs: discoverer, jobs, metadata_buffer, metadata_db, config.
+        Inputs: discoverer, jobs, metadata_buffer, metadata_db, config, and the
+            admission gate consulted before each enqueue (optional -- absent
+            means "always admit", which is what a one-shot CLI run wants).
             chunk_store/vector_store/chunks_buffer/vector_buffer/
             extracted_images are accepted for backward-compatible
             construction but are UNUSED here as of the per-page re-index
@@ -124,6 +128,7 @@ class DiscoveryProducer:
         self._extracted_images = extracted_images
         self._chunks_buffer = chunks_buffer
         self._vector_buffer = vector_buffer
+        self._gate = gate
 
     def seed(
         self,
@@ -175,6 +180,18 @@ class DiscoveryProducer:
             if stop_event is not None and stop_event.is_set():
                 logger.info("Discovery: stop requested; halting after %d job(s).", enqueued)
                 break
+
+            # Hold the walk while paused, rather than racing ahead filling the
+            # queue with work nothing is allowed to claim. Re-checks stop_event
+            # each tick so a stop while paused is still honoured immediately.
+            while self._gate is not None and not self._gate.may_admit():
+                if stop_event is not None and stop_event.is_set():
+                    logger.info(
+                        "Discovery: stop requested while paused; halting after %d job(s).",
+                        enqueued,
+                    )
+                    return enqueued
+                self._gate.wait_until_open(self._config.poll_interval_seconds)
 
             file_path = str(meta.path)
 

@@ -43,6 +43,7 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
+from omnifile.modules.text_indexing.application.admission import AdmissionGate
 from omnifile.modules.text_indexing.contracts.engine import ITextIndexingEngine
 
 if TYPE_CHECKING:
@@ -82,11 +83,16 @@ class TextIndexingEngine(ITextIndexingEngine):
         jobs: "IJobQueue",
         config: "WorkerConfig",
         extracted_images: "IImageJobQueue | None" = None,
+        gate: "AdmissionGate | None" = None,
     ) -> None:
         self._producer = producer
         self._orchestrator = orchestrator
         self._jobs = jobs
         self._config = config
+        # The same gate the orchestrator and producer were wired with; the
+        # factory passes one instance to all three. A gate built here instead
+        # would leave pause() flipping a switch nothing reads.
+        self._gate = gate or AdmissionGate()
         # Optional so callers that never touch images (e.g. a fake-heavy unit
         # test wiring the engine directly) don't need to supply one; the
         # factory always does. Resume support for the image pipeline (below)
@@ -185,6 +191,20 @@ class TextIndexingEngine(ITextIndexingEngine):
         self._orchestrator.stop()
         logger.info("TextIndexingEngine stopped.")
 
+    def pause(self) -> None:
+        """Stop claiming new work; let everything in flight finish.
+
+        Not a stop: the worker threads stay alive and job state is untouched,
+        so resuming costs nothing and no recovery pass is needed. Safe to call
+        when no run is active -- the gate simply stays closed until resume(),
+        which also means a run started while paused waits rather than racing.
+        """
+        self._gate.pause()
+
+    def resume(self) -> None:
+        """Start claiming work again. Idempotent."""
+        self._gate.resume()
+
     def status(self) -> dict:
         """Return a {job_status: count} snapshot plus whether discovery is finished."""
         counts = self._jobs.status_counts()
@@ -193,6 +213,7 @@ class TextIndexingEngine(ITextIndexingEngine):
             "enqueued": self._enqueued,
             "discovery_done": self._discovery_done.is_set(),
             "active": self._jobs.has_active_jobs(),
+            "paused": self._gate.is_paused,
         }
 
     def run_blocking(self, path: "Path", recursive: bool = True) -> dict:

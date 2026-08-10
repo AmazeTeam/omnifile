@@ -51,6 +51,12 @@ class SearchResultOut(BaseModel):
     path: str
     modifiedAt: Optional[str] = None
     indexedAt: Optional[str] = None
+    # "text" | "image" -- whether this chunk is the document's own text or
+    # text derived from an image (VLM caption/OCR). imageIndex is -1 for
+    # document text, >= 0 for image-derived chunks. Powers the Search
+    # screen's All/Documents/Images filter.
+    sourceKind: str = "text"
+    imageIndex: int = -1
 
 
 class AskRequest(BaseModel):

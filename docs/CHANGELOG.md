@@ -7,6 +7,193 @@ commit for the full diff and reasoning.
 
 ---
 
+## UI redesign: filterable Search, evidence-first Ask, calmer indexing status
+
+Asked for: adopt a reference video's design philosophy (answer-first with
+collapsed evidence sources, suggested-query chips, calm motion) without
+copying its branding, scoped to what OmniFile's UI already does well per
+`apps/ui/docs/DESIGN_PRINCIPLES.md` — a refinement pass on specific screens,
+not a rewrite.
+
+- **Search gained an All/Documents/Images filter.** The distinguishing field
+  (`source_kind`/`image_index`: whether a chunk is a document's own text or
+  VLM-derived text from an embedded image) already existed on every
+  `SearchResult` and at rest in the chunk store — it was just never threaded
+  through the query path or exposed on the wire. Added `Query.source_type`,
+  filtered post-fusion in `HybridSearchService.search` (post-resolve, not a
+  retriever-level pre-filter — `IRetriever.retrieve()` has no filter
+  parameter, and `source_kind` isn't known until the chunk is resolved; the
+  already-over-fetched `candidate_k` pool is resolved in full when a filter
+  is active, one batched `chunk_store` call, not per-candidate), and
+  re-ranked the filtered results contiguously from 1 so `rank` never reads
+  "#2, #5, #9" after filtering. `sourceType` mirrored on both desktop and
+  cloud's `/search` routes (structurally identical endpoints, same wire
+  shape from `api_shared/wire.py`).
+- **Ask's sources are now a collapsed "Evidence-based sources (N)"
+  disclosure** (was an always-visible list) with a relevance badge per
+  source. The badge is **relative to that answer's own top citation, not a
+  literal reading of `score`** — with the default hybrid strategy, `score`
+  is an RRF fusion score (`weight/(k+rank)`, k=60), so the single best
+  result scores ~0.016. Showing that as "2% match" would read as "barely
+  relevant" for the strongest citation. Normalizing against the citation
+  list's own max gives an honest relative signal instead of a misleading
+  absolute one.
+- **New `Disclosure` primitive** (`components/ui/disclosure.tsx`, built on
+  Radix Collapsible) replaced three independent hand-rolled copies of the
+  same `useState` + `ChevronDownIcon` pattern (Settings' "Advanced" section,
+  Library's indexing "Settings" panel, and Ask's new evidence disclosure).
+- **Library's indexing status card simplified** to status / files remaining
+  / current file / a progress bar, with detailed per-worker counts moved
+  behind the migrated `Disclosure` — all backed by data already exposed by
+  `getIndexStatus`; ETA was **deliberately left out**, since no backend
+  timing/throughput data exists to back an estimate.
+- **New optional "Editorial headings" setting** (Settings, local-only via
+  `useUIStore`'s persist middleware, not backend-persisted — a pure
+  client-rendering preference with nothing for a server round-trip to do)
+  applies a serif face to genuinely major headings app-wide via an explicit
+  `data-heading="display"` opt-in attribute, **not** a blanket `h1`/`h2` CSS
+  selector — several existing `h1`/`h2` elements are small, uppercase,
+  tracked-out section labels, and a blanket selector would have wrongly
+  restyled them.
+- **Home gained suggested-query chips and Search gained a recent-searches
+  list** (new persisted `recent-searches-store.ts`, capped at 8, deliberately
+  its own store rather than folded into the explicitly in-memory-only
+  `useSearchSessionStore`). Both scoped strictly to Documents + Images — the
+  backend doesn't index video/audio/code yet, so no example query or filter
+  option implies a capability that doesn't exist.
+- **Fixed two pre-existing bugs found while implementing the above:**
+  `apiClient.search`'s mock-client wrapper silently dropped its `opts`
+  parameter (only ever forwarded `query`), which would have made the new
+  Search filter a no-op end to end; and the two-line `completedFrom`/
+  `totalFrom` progress helpers were private to `use-library.ts` despite a
+  second caller now needing them — extracted to
+  `features/library/lib/progress.ts` and both call sites updated.
+- **Verified:** `pnpm build`, `pnpm lint` (no new problems — the sole error
+  and four warnings are all pre-existing, in files this change never
+  touched), `pnpm test` 21/21, `tsc -b --noEmit` clean. Backend:
+  `pytest tests/unit` 229/229, `pytest tests/integration` 4/4.
+
+---
+
+## Indexing can be paused, resumed and tuned from the Library
+
+Asked for: pause/resume that "integrates cleanly with a future job
+scheduling/queue system", plus the worker configuration surfaced in the UI.
+
+- **Built as admission control, not a stop switch.** The engine had no held
+  state — jobs move `queued → active → terminal` via atomic claiming — so the
+  question was where the decision belongs. It is now a single `AdmissionGate`
+  (`text_indexing/application/admission.py`) asked *before* every claim, by the
+  worker loop and the discovery producer alike. That is deliberately the seam a
+  real scheduler takes over: priorities, per-source ordering, concurrency caps
+  and time windows all replace the body of one method, while the orchestrator
+  and stage workers never change, because they already ask rather than assume.
+  A boolean on the engine would have left every caller reading engine state
+  directly — the coupling that makes scheduling a rewrite later.
+- **Drain-safe by construction.** Because the gate is consulted before claiming
+  and never during, a `run_once()` already underway always completes. Pausing
+  therefore cannot abandon a job mid-stage, tear a write, or strand a row in a
+  `*-ing` state needing recovery — which is what makes it safe to expose as a
+  button at all. Threads stay alive and no job state changes, so resume is
+  instant. Discovery honours the same gate, so a paused run stops enqueuing
+  instead of racing ahead with work nothing may claim; both loops use a
+  *bounded* wait so a stop issued while paused still lands promptly.
+  `tests/unit/test_admission.py` pins all of this, including stop-while-paused.
+- **Configuration is honest about when it applies.** Thread counts are fixed
+  when the orchestrator spins up its threads, so `PUT /index/config` returns
+  `409` during an active run and the panel disables the fields rather than
+  accepting a change that would silently do nothing. Bounds are served
+  alongside the values so the UI cannot drift from what the backend enforces;
+  the embedding model is shown but not settable (FR-13.8).
+- **Fixed an N+1 introduced by the previous entry's `partialFiles`.** Root
+  cause: it looked up the job row and image count *per affected job*, on
+  `/index/status` — an endpoint two hooks poll every couple of seconds, against
+  a shared pool of 10 connections. Under normal polling the pool was exhausted
+  and the backend returned 500s with `psycopg_pool.PoolTimeout`, then failed to
+  start at all. Replaced with two aggregate queries (`IJobQueue.get_many`,
+  `IImageJobQueue.counts_by_job`, both single-statement overrides of concrete
+  port defaults), and `_current_work` now derives its stage from counts already
+  fetched — so the endpoint issues a fixed handful of queries regardless of how
+  many documents have failed images.
+- **Verified:** `pnpm build`, `pnpm lint` (no new problems — the single error is
+  the pre-existing one in `document-preview-dialog.tsx`), `pnpm test` 21/21, and
+  `tests/unit/test_admission.py` 5/5. **Not yet verified live:** the local
+  PostgreSQL service was stopped partway through, so pause/resume was exercised
+  against the API once (pause held `analyzing_images` flat for 12s) but the
+  resume half and the config endpoints have not been driven end-to-end.
+
+---
+
+## Search/Ask/Library claimed an empty index while search returned results
+
+A UI/UX review of the desktop app. One finding was a real correctness bug; the
+rest are clarity and feedback fixes in the same pass.
+
+- **"No documents indexed yet" was answering the wrong question.** Root cause:
+  `useHasIndexedContent` returned `sources.length > 0`, and `sources` is
+  populated *only* by this client's own "Add folder" button (Source is a
+  frontend-only concept — see `library-store.ts`). So it reported "did I
+  personally click Add folder", not "is anything indexed". Anyone who indexed
+  with the CLI worker — the route `README.md` documents for browser mode,
+  which has no folder picker — restored a database, or switched machines was
+  told their populated index was empty. Confirmed live: `GET /search?q=time
+  series` returned ranked results with page numbers while the Search page
+  showed the empty state.
+- **The obvious fix would not have worked.** `GET /index/status`'s `counts`
+  reads the *transient* jobs buffer, which housekeeping prunes after the
+  retention window, so a fully-indexed corpus reports `counts={}` forever.
+  Only the permanent store can answer this, so `MetadataDB.count_files()` was
+  added (concrete default returning 0, like `update_path`, so test fakes need
+  not implement it) and surfaced as `indexedFiles`. The hook now ORs that with
+  the local list, so a folder mid-first-run — enqueued, nothing committed yet
+  — still doesn't flash the empty state. Regression test added for the exact
+  case: backend has files, local list empty.
+- **Indexing progress named nothing.** The poll loop only wrote to the store
+  on *completion*, so a long run showed an indeterminate spinner for its whole
+  duration. `currentFile` and `currentStage` were added to the status payload
+  (stages checked furthest-along first, so the reported stage is the real
+  one), and the loop now publishes every tick. ETA is computed from observed
+  throughput but withheld until discovery has finished *and* 3 files have
+  completed — with one or two samples it swings between "2 minutes" and "40
+  minutes", which is worse than no estimate. Verified live: "Analyzing images
+  · 6 of 7 files · The Explanatory Gap.pptx".
+- **A document that lost images looked identical to a complete one.** The
+  fan-in barrier releases a parent once every image reaches a terminal state,
+  *including permanently failed* (FR-7.7) — so the document is `done` and
+  nothing said otherwise. `partialFiles` now reports them, grouped by parent
+  job, via `IImageJobQueue.list_by_status` (promoted to the port; the concrete
+  queue already had it). Found real damage on the sample corpus: 211/217,
+  105/136, 1/4 and 3/30 images indexed, all four previously shown as clean
+  successes, all lost to Groq rate limits. Raw provider JSON (org ids, billing
+  links) is mapped to an actionable line, with the original kept in `title`.
+- **Settings accepted values it should not have.** Max answer tokens and
+  Context budget had no visible bound and no client-side check — a context
+  budget above the model's window breaks every later Ask. Bounds now live in
+  one `NUMERIC_BOUNDS` map feeding the input's `min`/`max`, the helper text
+  and the validation message, and blur validates before saving. Verified:
+  `999999999` showed "Must be between 256–128,000" and the backend still held
+  `6000`. The save confirmation is now a "Saved" label rather than a 3.5px
+  checkmark, since saving happens on blur — the moment attention moves away.
+- **Two discoverability fixes.** The nav rail's "Help & Support" row had no
+  destination and its dimmed styling read as "disabled right now" rather than
+  "does not exist"; removed until there is something to point at. The
+  Retrieval Evaluation page's pipeline worker counts moved behind an Advanced
+  disclosure — they change indexing speed, never a score — leaving only the
+  controls that affect the result visible by default.
+- **Verified:** `pnpm build`, `pnpm lint` (clean for every touched file),
+  `pnpm test` 21/21, and each item exercised in the running app against a live
+  backend. `pytest` was 224 passed / 4 failed in `tests/integration/`; the
+  module diff is 32 added lines forming three new methods with nothing
+  existing modified, and those tests assert against global job state
+  (`list_by_status(DONE) == []`) — the known non-isolation issue — but the
+  baseline comparison was **not** completed, so treat their pre-existing
+  status as unconfirmed.
+
+Two things found and deliberately **not** fixed here: completion still
+requires `discoveryDone`, an in-process engine flag, so a UI attached to a run
+started elsewhere (or after a backend restart mid-run) shows "indexing"
+forever; and pause/resume was scoped out, since the engine has no held state
+and it belongs with a real job-scheduling design.
 ## Per-page incremental re-indexing (skip unchanged pages/images on re-index)
 
 Asked directly, again: "if a 200-page document has one page edited, does the

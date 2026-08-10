@@ -1,0 +1,15 @@
+{
+  "id": "eval_d4e695a885",
+  "kind": "corpus_eval",
+  "name": "test",
+  "paths": [
+    "D:\\Desktop\\corpus\\New folder"
+  ],
+  "dbName": "omnifile_eval_eval_d4e695a885",
+  "status": "retrieved",
+  "createdAt": "2026-08-04T07:05:20.559141+00:00",
+  "num_queries": 10,
+  "indexedAt": "2026-08-04T07:08:41.110296+00:00",
+  "documentCount": 3,
+  "lastRunAt": "2026-08-04T07:09:36.998156+00:00"
+}

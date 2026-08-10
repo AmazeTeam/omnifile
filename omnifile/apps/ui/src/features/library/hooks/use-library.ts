@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { completedFrom, totalFrom } from "@/features/library/lib/progress";
 import { useLibraryStore } from "@/features/library/state/library-store";
-import type { LibraryFailedFile, LibrarySource } from "@/lib/api";
+import type { LibraryFailedFile, LibraryPartialFile, LibrarySource } from "@/lib/api";
 import {
   getIndexStatus,
   removeFolder as realRemoveFolder,
   startIndexing,
   type IndexStatusFailedFile,
+  type IndexStatusPartialFile,
 } from "@/lib/api/real-library";
 import { notifyTaskComplete } from "@/lib/notifications";
 import { NotSupportedError, platform } from "@/lib/platform";
@@ -25,6 +27,33 @@ function failuresUnder(path: string, failedFiles: IndexStatusFailedFile[]): Libr
   return failedFiles
     .filter((f) => f.path.startsWith(path))
     .map((f) => ({ path: f.path, reason: f.errorMessage ?? f.errorCode ?? "Unknown error" }));
+}
+
+/** Same path-prefix attribution as failuresUnder, for documents that finished
+ * but lost images. */
+function partialsUnder(path: string, partialFiles: IndexStatusPartialFile[]): LibraryPartialFile[] {
+  return partialFiles
+    .filter((f) => f.path.startsWith(path))
+    .map((f) => ({
+      path: f.path,
+      totalImages: f.totalImages,
+      failedImages: f.failedImages,
+      reason: f.errorMessage ?? undefined,
+    }));
+}
+
+/**
+ * Seconds remaining, from this run's own observed throughput.
+ *
+ * Deliberately not shown until 3 files have completed: with one or two
+ * samples the estimate swings wildly (a big PDF followed by a small one), and
+ * a countdown that jumps from "2 minutes" to "40 minutes" and back is worse
+ * than no countdown at all.
+ */
+function estimateEta(completed: number, total: number, elapsedMs: number): number | undefined {
+  if (completed < 3 || total <= completed || elapsedMs <= 0) return undefined;
+  const msPerFile = elapsedMs / completed;
+  return Math.round(((total - completed) * msPerFile) / 1000);
 }
 
 /**
@@ -113,20 +142,25 @@ export function useLibrary() {
   useEffect(() => {
     if (!activeSource) return;
 
+    const startedAt = Date.now();
+
     const interval = setInterval(async () => {
       try {
         const status = await getIndexStatus();
         if (!status.active && status.discoveryDone) {
           const failures = failuresUnder(activeSource.path, status.failedFiles);
+          const partials = partialsUnder(activeSource.path, status.partialFiles);
           const indexed = status.counts.done ?? 0;
           upsertSource({
             ...activeSource,
             health: "up-to-date",
             progress: undefined,
+            progressDetail: undefined,
             documentCount: indexed,
             lastIndexedAt: new Date().toISOString(),
             failedCount: failures.length || undefined,
             failedFiles: failures.length ? failures : undefined,
+            partialFiles: partials.length ? partials : undefined,
           });
           // Indexing a large folder is a walk-away task -- tell the user it
           // finished even if they've switched to another window.
@@ -137,7 +171,30 @@ export function useLibrary() {
               indexed === 1 ? "" : "s"
             }${failures.length ? ` · ${failures.length} failed` : ""}`,
           });
+          return;
         }
+
+        // Still running: publish what the pipeline is doing right now. This
+        // used to update only on completion, so a long run showed an
+        // indeterminate spinner and nothing else for its whole duration.
+        const completed = completedFrom(status.counts);
+        const total = Math.max(totalFrom(status.counts), status.enqueued, completed);
+        upsertSource({
+          ...activeSource,
+          health: "indexing",
+          progress: total > 0 ? completed / total : undefined,
+          progressDetail: {
+            currentFile: status.currentFile ?? undefined,
+            currentStage: status.currentStage ?? undefined,
+            completed,
+            total,
+            // Only once discovery has finished walking: until then `total`
+            // is still climbing, so any estimate built on it is fiction.
+            etaSeconds: status.discoveryDone
+              ? estimateEta(completed, total, Date.now() - startedAt)
+              : undefined,
+          },
+        });
       } catch {
         upsertSource({
           ...activeSource,

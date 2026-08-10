@@ -1,10 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default permissions. fs:allow-write-text-file is paired with dialog:allow-save: writing is limited to the file the user just picked in the save dialog (the dialog plugin adds that exact path to the fs scope), so it grants no ambient filesystem access.",
+  "description": "Default permissions. fs:allow-write-text-file is paired with dialog:allow-save: writing is limited to the file the user just picked in the save dialog (the dialog plugin adds that exact path to the fs scope), so it grants no ambient filesystem access.\n\ncore:window:allow-* (start-dragging/minimize/maximize/unmaximize/toggle-maximize/close) back TitleBar.tsx's custom title bar -- core:default's core:window:default only covers read-only queries plus allow-internal-toggle-maximize (the native double-click-to-maximize gesture on a data-tauri-drag-region element), which is why that gesture worked before these were added but dragging and the button clicks silently did nothing.",
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
     "dialog:allow-open",
     {
       "identifier": "opener:allow-open-path",

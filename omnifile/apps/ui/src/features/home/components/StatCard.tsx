@@ -2,6 +2,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { LucideIcon } from "lucide-react";
 
+import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 interface StatCardProps {
@@ -43,11 +44,10 @@ const TONE_TEXT: Record<NonNullable<StatCardProps["tone"]>, string> = {
 
 /**
  * Every card on Home links somewhere real -- this is the one shape they all
- * share, styled consistently with Library's row containers (rounded-lg,
- * border-border/60) rather than introducing a new "Card" primitive. Each
- * instance surfaces a value already computed from real state (Library's
- * sources, backend health, Settings) and its `to` is an existing route --
- * nothing here is decorative or a placeholder.
+ * share. Each instance surfaces a value already computed from real state
+ * (Library's sources, backend health, Settings) and its `to` is an existing
+ * route -- nothing here is decorative or a placeholder. Built on the shared
+ * `Card` primitive (visual-overhaul pass) via `asChild`.
  */
 export function StatCard({
   icon: Icon,
@@ -59,35 +59,31 @@ export function StatCard({
   tone = "neutral",
 }: StatCardProps) {
   return (
-    <Link
-      to={to}
-      className={cn(
-        "flex flex-col gap-3 rounded-xl border border-border/60 bg-card p-4 shadow-sm",
-        "transition-colors duration-base ease-standard hover:border-border hover:bg-muted/40"
-      )}
-    >
-      <div className="flex items-center justify-between">
-        <span
-          className={cn("flex size-9 items-center justify-center rounded-full", TONE_ICON[tone])}
-        >
-          <Icon className="size-4" aria-hidden="true" />
-        </span>
-        <ChevronRightIcon className="size-4 text-muted-foreground/50" aria-hidden="true" />
-      </div>
-      <div>
-        <div className="text-lg font-semibold text-foreground">{value}</div>
-        <div className="text-xs text-muted-foreground">{label}</div>
-      </div>
-      {caption && <p className="text-xs text-muted-foreground">{caption}</p>}
-      {status && (
-        <p className={cn("flex items-center gap-1.5 text-xs", TONE_TEXT[tone])}>
+    <Card interactive asChild>
+      <Link to={to} className="flex flex-col gap-4 p-5">
+        <div className="flex items-center justify-between">
           <span
-            className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[tone])}
-            aria-hidden="true"
-          />
-          {status}
-        </p>
-      )}
-    </Link>
+            className={cn("flex size-10 items-center justify-center rounded-full", TONE_ICON[tone])}
+          >
+            <Icon className="size-4.5" aria-hidden="true" />
+          </span>
+          <ChevronRightIcon className="size-4 text-muted-foreground/50" aria-hidden="true" />
+        </div>
+        <div>
+          <div className="text-xl font-semibold text-foreground">{value}</div>
+          <div className="text-xs text-muted-foreground">{label}</div>
+        </div>
+        {caption && <p className="text-xs text-muted-foreground">{caption}</p>}
+        {status && (
+          <p className={cn("flex items-center gap-1.5 text-xs", TONE_TEXT[tone])}>
+            <span
+              className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[tone])}
+              aria-hidden="true"
+            />
+            {status}
+          </p>
+        )}
+      </Link>
+    </Card>
   );
 }

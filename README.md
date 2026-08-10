@@ -13,28 +13,48 @@ configure.
 
 ## Quick start
 
-From a fresh clone, four steps. Details for each are in the sections below.
+From a fresh clone, one command:
 
 ```bash
-# 1. Database (Docker) — PostgreSQL with pgvector, nothing to install
-docker compose up -d --wait
-
-# 2. Backend dependencies
-python -m venv .venv && . .venv/bin/activate    # Windows: .\.venv\Scripts\Activate.ps1
-pip install -e .
-
-# 3. Configuration
-cp .env.example .env                            # Windows: Copy-Item .env.example .env
-#    then put your Groq key in .env (only needed for Ask)
-
-# 4. Frontend dependencies
-corepack enable pnpm
-cd omnifile/apps/ui && pnpm install
+python scripts/setup.py
 ```
 
-Then run the two processes, in separate terminals:
+That's it. The script:
+
+1. Checks Python, and offers to install **Node** and **Docker** for you via your OS's
+   package manager (winget / Homebrew / apt-get / dnf / pacman) if either is missing.
+2. Starts the database (`docker compose up -d --wait`).
+3. Creates the Python venv and installs backend dependencies.
+4. Copies `.env` from the template and prompts for a Groq key (optional — Search works
+   without one).
+5. Installs frontend dependencies (`corepack enable pnpm` + `pnpm install`).
+6. Installs **Rust**, needed only for the native desktop window (skip-able).
+7. If it detects an NVIDIA GPU, installs a matching CUDA build of `torch` (skip-able,
+   optional — the app already works on CPU, just slower on embeddings).
+
+It's **idempotent** — re-run it any time after fixing something it flagged, and every
+already-done step is detected and skipped. See `python scripts/setup.py --help` for flags
+(`--yes` for unattended/no prompts, `--skip-rust`, `--skip-gpu`).
+
+**Two things it can't fully finish for you, both one-time and both explained clearly by the
+script if they apply:**
+- **Docker Desktop**, if the script just installed it fresh, needs one manual launch (accept
+  its license, let it finish starting; Windows may also need a WSL2 restart) before
+  `docker compose` will work — the script tells you this and stops there; just re-run it
+  after.
+- On Windows, installing **Node** or **Rust** updates PATH in a way a *brand-new terminal
+  isn't guaranteed to see* (Windows caches environment from your last login) — the script
+  refreshes this automatically within its own run, but if it still can't find a tool it just
+  installed, a full log-out/in (not just a new terminal) reliably fixes it.
+
+See [Prerequisites](#prerequisites) for what each of these actually needs, or
+[Installation](#installation) to do every step by hand instead of running the script.
+
+Once it prints `Setup complete`, run the two long-lived processes it lists, each in its own
+terminal:
 
 ```bash
+. .venv/bin/activate    # Windows: .\.venv\Scripts\Activate.ps1
 python -m uvicorn omnifile.apps.api.main:app --port 8000
 ```
 ```bash
@@ -47,37 +67,80 @@ The desktop window opens. Add a folder in **Library**, then use **Search** and *
 
 ## Prerequisites
 
-| Needed for | Requirement |
-|---|---|
-| Everything | **Python 3.10+** |
-| Everything | **Node.js 18+** (pnpm comes from `corepack enable pnpm`) |
-| Database | **Docker Desktop** — *or* a local PostgreSQL with `pgvector` available |
-| Ask, image analysis, query generation | A free **[Groq API key](https://console.groq.com/keys)**. Search works without it |
-| Desktop window only | **Rust** ([rustup.rs](https://rustup.rs)); on Windows also the *Desktop development with C++* workload from [VS Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) |
+Everything below is what `scripts/setup.py` installs or checks — read this if you want to
+know exactly what's happening, or if something needs a manual step it can't do for you.
+
+| Needed for | Requirement | Setup script |
+|---|---|---|
+| Database | **Docker Desktop** — *or* a local PostgreSQL with `pgvector` available | ✅ installs it; you launch it once if freshly installed |
+| Everything | **Node.js 18+** (pnpm comes from `corepack enable pnpm`) | ✅ installs and verifies it |
+| Everything | **Python 3.10+** | ✅ checked, not installed — get it from [python.org](https://python.org) first |
+| Ask, image analysis, query generation | A free **[Groq API key](https://console.groq.com/keys)**. Search works without it | ✅ prompted for during setup |
+| Desktop window only | **Rust**; on Windows also the *Desktop development with C++* workload | ✅ Rust yes; the C++ workload is only detected, with a link if missing |
+| Faster embeddings (optional) | NVIDIA GPU + matching CUDA torch build | ✅ auto-detected and installed |
 
 You can skip Rust entirely and run the UI in a browser with `pnpm dev` — everything works
 except the native folder picker (see [Usage](#usage)).
+
+### Docker
+
+Runs PostgreSQL with the `pgvector` extension — the only backing service OmniFile needs. The
+API and desktop app themselves run natively, not in a container; see
+[docs/DOCKER.md](docs/DOCKER.md) for why.
+
+If you'd rather install it yourself instead of letting the setup script do it:
+**[docker.com/products/docker-desktop](https://www.docker.com/products/docker-desktop/)**
+(Windows/macOS), or [Docker Engine](https://docs.docker.com/engine/install/) directly on
+Linux (add your user to the `docker` group afterwards: `sudo usermod -aG docker $USER`, then
+log out/in). On Windows, accept the WSL2 backend when the installer offers it.
+
+Either way, **start Docker Desktop and wait for it to report "running"** (the whale icon
+settles in the system tray) before running `docker compose` commands — they fail outright if
+the daemon isn't up yet. Verify with:
+```bash
+docker run hello-world
+```
+
+**Already have a native PostgreSQL install?** This is the single most common setup snag, and
+it's sneakier on Windows than the error message suggests — see
+[Troubleshooting](#troubleshooting) below.
+
+### Node.js
+
+Needed for the frontend (`pnpm`, which ships via Node's `corepack`) — required even if you
+only ever use the browser UI (`pnpm dev`), not the native desktop window.
+
+If installing yourself instead of via the setup script: get Node 18+ from
+[nodejs.org](https://nodejs.org/), or via [nvm](https://github.com/nvm-sh/nvm) (macOS/Linux)
+/ [nvm-windows](https://github.com/coreybutler/nvm-windows) (Windows) if you want to manage
+multiple versions. **Open a new terminal after installing** (or, on Windows, see the PATH
+note in [Quick start](#quick-start) if a new terminal still doesn't see it), then verify:
+```bash
+node --version      # v18.x or newer
+corepack --version  # ships with Node 16.9+; `npm install -g corepack` if missing
+```
 
 ---
 
 ## Installation
 
+`scripts/setup.py` (see [Quick start](#quick-start)) does everything below for you,
+including installing Docker and Node themselves. This section is for doing it by hand, or
+understanding exactly what the script did.
+
 ### Database
 
-Docker is the recommended path — it gives you PostgreSQL with the `pgvector` extension
-already present, which is the fiddly part of a manual install:
+With Docker installed and running (see [Prerequisites](#docker)):
 
 ```bash
 docker compose up -d --wait      # returns only once the database is genuinely ready
 ```
 
-The defaults match `.env.example`, so no configuration is needed. Only PostgreSQL is
-containerised; the backend and desktop app run natively so they can read your local files.
-See [`docs/DOCKER.md`](docs/DOCKER.md) — **especially if you already have PostgreSQL on
-port 5432**, which is the most common setup problem.
+Only PostgreSQL is containerised; the backend and desktop app run natively so they can read
+your local files. Full detail, including the port-5432 conflict: [docs/DOCKER.md](docs/DOCKER.md).
 
 <details>
-<summary>Prefer a local PostgreSQL install?</summary>
+<summary>Prefer a local PostgreSQL install instead of Docker?</summary>
 
 Create an empty database; OmniFile creates its own tables and the `vector` extension on
 first connect.
@@ -120,6 +183,10 @@ corepack enable pnpm                  # pnpm ships with Node via corepack
 cd omnifile/apps/ui && pnpm install
 ```
 
+On Windows, `corepack enable pnpm` needs write access to Node's install directory
+(`C:\Program Files\nodejs`) — if it fails with `EPERM`, re-run from an **Administrator**
+terminal.
+
 ### GPU acceleration (optional)
 
 `pip install -e .` always resolves `torch` to the **CPU-only** build — PyPI hosts no CUDA
@@ -130,8 +197,10 @@ nvidia-smi          # note the "CUDA Version: X.Y" in the header
 
 # install a torch build for a CUDA version <= that. --force-reinstall is required:
 # pip matches on version number alone (ignoring the +cpu/+cu130 suffix), so without it
-# pip reports "already satisfied" and installs nothing.
-pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 --force-reinstall
+# pip reports "already satisfied" and installs nothing. This is a ~2GB download (it bundles
+# the CUDA runtime) -- --timeout/--retries help on an ordinary connection.
+pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 \
+  --force-reinstall --timeout 120 --retries 5
 ```
 
 ```bash
@@ -139,7 +208,8 @@ python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_
 ```
 
 `sentence-transformers` auto-detects CUDA; no code changes needed. Confirmed working:
-`torch==2.13.0+cu130` on a GTX 1650 SUPER, ~6× embedding throughput vs CPU.
+`torch==2.13.0+cu130` on a GTX 1650 SUPER, ~6× embedding throughput vs CPU. This step is
+fully optional — CPU-only torch works fine, just slower.
 
 ---
 
@@ -159,13 +229,17 @@ METADATA_DATABASE_URL=postgresql://postgres:123@localhost:5432/omnifile_test
 GROQ_API_KEY=gsk_your_key_here
 ```
 
-- **`METADATA_DATABASE_URL`** — already matches the Docker defaults. Change it only if you
-  moved the database port or use a local PostgreSQL with different credentials.
+- **`METADATA_DATABASE_URL`** — matches the Docker defaults out of the box. Change the port
+  in it only if you moved `OMNIFILE_POSTGRES_PORT` (see the port-5432 note in
+  [Troubleshooting](#troubleshooting) — it's common enough to read even if nothing's
+  failed yet).
 - **`GROQ_API_KEY`** — needed for Ask, image analysis, and query generation. Search works
   without it.
-- **`GROQ_API_KEYS`** *(optional)* — a comma-separated list. Image analysis rotates across
-  them, which matters because a large index makes far more VLM calls than one key's rate
-  limit allows.
+- **`GROQ_API_KEYS`** *(optional, commented out by default)* — a comma-separated list.
+  Image analysis rotates across them, which matters because a large index makes far more
+  VLM calls than one key's rate limit allows. Leave it commented unless you have real keys
+  to put there — uncommenting it with placeholder values makes the VLM client rotate
+  through fake keys instead of falling back to `GROQ_API_KEY`.
 - **`OMNIFILE_ENABLE_BENCHMARK=1`** *(optional)* — exposes the evaluation tooling; see
   [Retrieval evaluation](#retrieval-evaluation-test-mode).
 
@@ -180,10 +254,11 @@ GROQ_API_KEY=gsk_your_key_here
 
 ## Running
 
-Two processes, two terminals.
+Two processes, two terminals — same commands as [Quick start](#quick-start).
 
 ```bash
 # Terminal 1 — backend (leave running)
+. .venv/bin/activate    # Windows: .\.venv\Scripts\Activate.ps1
 python -m uvicorn omnifile.apps.api.main:app --port 8000
 ```
 
@@ -296,25 +371,68 @@ benchmarking never touches your own index. Full detail:
 
 ## Troubleshooting
 
-**`docker compose up` fails to bind port 5432**
-Something already listens there — usually a local PostgreSQL install. Either stop it, or
-move the container and update `METADATA_DATABASE_URL` to match. Both routes, with commands,
-are in [`docs/DOCKER.md`](docs/DOCKER.md).
+**Backend crashes on startup with `extension "vector" is not available`**
+You have a native PostgreSQL install *and* the Docker container both listening on port
+5432 — on Windows in particular, both can end up bound simultaneously without
+`docker compose up` ever reporting an error, because the container's own healthcheck runs
+*inside* the container and never touches the host port. New connections from the host
+(the backend, `psql`, anything) can silently land on the native server instead, which
+doesn't have `pgvector` installed. Check which is actually answering:
+```bash
+docker ps                    # confirms the container is up
+netstat -ano | grep 5432     # Windows: two different PIDs both LISTENING means the conflict
+```
+Fix by moving the container to another port — leaves your native install untouched:
+```dotenv
+# .env
+OMNIFILE_POSTGRES_PORT=5433
+METADATA_DATABASE_URL=postgresql://postgres:123@localhost:5433/omnifile_test
+```
+then `docker compose down && docker compose up -d --wait`. (Stopping the native service
+instead also works, but touches something you may still need — see
+[docs/DOCKER.md](docs/DOCKER.md#if-you-already-have-postgresql-on-5432) for that route.)
+
+**`docker compose up` fails outright (not the silent case above)**
+Either the daemon isn't running yet (start Docker Desktop, wait for it to report
+"running"), or something else already has the port and *this time* the bind genuinely
+fails. Same two fixes as above, with more detail in
+[docs/DOCKER.md](docs/DOCKER.md#if-you-already-have-postgresql-on-5432).
 
 **The app shows "Backend unavailable"**
-The backend isn't running or crashed at startup. Check its terminal. It also takes tens of
-seconds on first start while the embedding model loads — `/health` doesn't answer until
-then.
+The backend isn't running or crashed at startup — check its terminal for the real error
+(often the port-5432 issue above). It also takes tens of seconds on first start while the
+embedding model loads — `/health` doesn't answer until then.
 
-**`pnpm: command not found`**
-Run `corepack enable pnpm` (Node ships corepack). On Windows this may need an
-Administrator terminal once.
+**`corepack enable pnpm` fails with `EPERM`**
+Windows-only: `corepack` needs write access to Node's install directory
+(`C:\Program Files\nodejs`) to place the `pnpm` shim. Re-run from an **Administrator**
+terminal. `scripts/setup.py` surfaces this exact error and fix if it hits it.
+
+**`pnpm: command not found` (and the above doesn't apply)**
+Run `corepack enable pnpm` (Node ships corepack).
+
+**Just installed Node, Rust, or Docker, but a new terminal still doesn't see it (Windows)**
+"Open a new terminal" is the usual advice, but on Windows it isn't always enough: a new
+console typically inherits its environment from `explorer.exe`, which only refreshes PATH
+on login — a change an installer just made to the registry may not be visible even in a
+brand-new window. `scripts/setup.py` refreshes PATH from the registry itself within its own
+run, so this mostly only bites you outside the script. If it persists, fully log out and
+back in (not just a new terminal), or check the tool's known install directory directly
+(e.g. `C:\Program Files\nodejs`) to confirm it's actually there.
 
 **`pnpm tauri dev` fails with `cargo metadata … program not found`**
-Rust isn't installed, or your terminal predates the install. Install from
-[rustup.rs](https://rustup.rs), then open a **new** terminal. Windows also needs the
-*Desktop development with C++* workload. If you don't need the native window, `pnpm dev`
-requires none of this.
+Rust isn't installed, or your terminal predates the install (see the PATH note above).
+Install from [rustup.rs](https://rustup.rs) (or re-run `scripts/setup.py`), then open a
+**new** terminal. Windows also needs the *Desktop development with C++* workload. If you
+don't need the native window, `pnpm dev` requires none of this.
+
+**GPU torch install times out or fails to download**
+The wheel is ~2GB (it bundles the CUDA runtime), so an ordinary connection can trip pip's
+default timeout well before it finishes. This step is entirely optional — the app already
+works on the CPU-only torch from the backend install, just slower on embeddings. Retry with
+a longer timeout (`pip install ... --timeout 120 --retries 5`, see
+[GPU acceleration](#gpu-acceleration-optional)) once on a better connection, or just skip it
+and move on.
 
 **Library is empty after switching to Docker**
 The container is a different, empty database — anything indexed earlier lives in your old

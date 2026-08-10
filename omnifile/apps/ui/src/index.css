@@ -89,14 +89,26 @@
     -apple-system, "Segoe UI", "Segoe UI Variable", system-ui, Roboto, "Helvetica Neue", Arial,
     sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+  --font-serif: "Source Serif 4", Georgia, "Times New Roman", serif;
 
-  --text-xs: 0.75rem;
-  --text-sm: 0.8125rem;
-  --text-base: 0.9375rem;
-  --text-lg: 1.0625rem;
-  --text-xl: 1.25rem;
-  --text-2xl: 1.5rem;
-  --text-3xl: 1.875rem;
+  /* Bumped one notch across the whole scale (~10-15%) -- everything read
+     small at the same 100% interface scale (--zoom in ui-store.ts is a
+     separate, user-controlled multiplier on top of this; this is the
+     baseline the multiplier applies to). Proportions between steps are
+     preserved, so hierarchy doesn't shift, just the absolute sizes. */
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.125rem;
+  /* Hero/display scale -- added for the visual-overhaul pass. The old 3xl
+     ceiling (30px) reads as "slightly bigger body text," not a genuine
+     headline; these two exist so a screen's one real hero moment (Home's
+     headline today, more later) can actually claim the page. */
+  --text-4xl: 2.625rem;
+  --text-5xl: 3.5rem;
 
   /* Radius -- restrained, precise; not the "rounded-lg everywhere" default */
   --radius-xs: 0.25rem;
@@ -115,6 +127,12 @@
 
 :root {
   --radius: var(--radius-md);
+
+  /* Global body typeface -- Settings -> Typography (sans/serif). Theme-
+     independent (no .dark override): a reading-style preference, not a
+     color-scheme one. Overridden by [data-typography="serif"] below.
+     Monospace (--font-mono) is never touched by this switch. */
+  --font-body: var(--font-sans);
 
   /* Surfaces */
   --background: var(--color-neutral-50);
@@ -158,6 +176,15 @@
   --shadow-md: 0 4px 12px hsl(var(--shadow-color) / 0.1), 0 2px 4px hsl(var(--shadow-color) / 0.04);
   --shadow-lg:
     0 12px 32px hsl(var(--shadow-color) / 0.14), 0 4px 8px hsl(var(--shadow-color) / 0.05);
+  /* Hover-lift ceiling -- one step past --shadow-lg, for a card actively
+     being interacted with (see components/ui/card.tsx). */
+  --shadow-xl:
+    0 20px 48px hsl(var(--shadow-color) / 0.18), 0 6px 12px hsl(var(--shadow-color) / 0.06);
+  /* Brand-tinted ambient glow -- paired with --shadow-xl on card hover, not
+     used alone. Light: a soft brand/cyan wash. Dark: a faint brand-hue rim
+     rather than a light glow, which would look like a stray light source
+     against a near-black surface. */
+  --shadow-glow: 0 0 0 1px oklch(0.55 0.2 260 / 0.06), 0 8px 24px -4px oklch(0.55 0.2 260 / 0.18);
 
   /* Frost -- subtle, for elevated panels (sidebar, hover cards). Depth cue,
      not a visual effect: low blur, near-opaque. */
@@ -171,6 +198,22 @@
   --glass-blur: 20px;
   --glass-border: color-mix(in oklch, var(--color-neutral-0) 40%, transparent);
   --glass-shadow: var(--shadow-lg);
+
+  /* Ambient background wash -- a distinct concept from frost/glass (those
+     stay reserved for overlays; see DESIGN_PRINCIPLES.md). Applied once,
+     behind <Outlet/> in AppShell, not per-screen. Very low alpha: it should
+     read as "the app has depth," never as a visible gradient someone could
+     screenshot and name. */
+  --bg-wash: radial-gradient(
+    ellipse 1200px 600px at 50% -10%,
+    color-mix(in oklch, var(--color-brand-500) 6%, transparent),
+    transparent 60%
+  ),
+  radial-gradient(
+    ellipse 900px 500px at 100% 0%,
+    color-mix(in oklch, var(--color-cyan-500) 4%, transparent),
+    transparent 55%
+  );
 
   /* Chart series -- brand + accent first, then desaturated neutrals */
   --chart-1: var(--color-brand-500);
@@ -226,6 +269,9 @@
   --ring: var(--color-brand-400);
 
   --shadow-color: 255 60% 2%;
+  /* Faint brand-hue rim instead of light's soft glow -- a bright glow
+     against a near-black surface reads as a stray light source, not depth. */
+  --shadow-glow: 0 0 0 1px oklch(0.65 0.18 260 / 0.14), 0 8px 24px -4px oklch(0 0 0 / 0.4);
 
   --frost-bg: color-mix(in oklch, var(--surface) 82%, transparent);
   --frost-border: color-mix(in oklch, var(--border) 60%, transparent);
@@ -233,6 +279,18 @@
   --glass-bg: color-mix(in oklch, var(--surface) 60%, transparent);
   --glass-border: color-mix(in oklch, var(--color-neutral-0) 8%, transparent);
 
+  /* Lower alpha than light mode -- the same 6%/4% wash reads muddy against
+     near-black rather than as a soft highlight. */
+  --bg-wash: radial-gradient(
+    ellipse 1200px 600px at 50% -10%,
+    color-mix(in oklch, var(--color-brand-400) 10%, transparent),
+    transparent 60%
+  ),
+  radial-gradient(
+    ellipse 900px 500px at 100% 0%,
+    color-mix(in oklch, var(--color-cyan-400) 7%, transparent),
+    transparent 55%
+  );
   --chart-1: var(--color-brand-400);
   --chart-2: var(--color-cyan-400);
   --chart-3: var(--color-brand-700);
@@ -247,6 +305,16 @@
   --sidebar-accent-foreground: var(--color-neutral-100);
   --sidebar-border: var(--color-neutral-800);
   --sidebar-ring: var(--color-brand-400);
+}
+
+/* Settings -> Typography. Applies immediately (data attribute, no reload)
+   and independently of light/dark -- see use-typography.ts. Deliberately
+   unlayered (not inside @layer base): --font-body's default lives in the
+   unlayered :root block above, and any rule inside a named layer loses to
+   an unlayered one regardless of specificity, so a base-layer override
+   here would be silently ignored. */
+html[data-typography="serif"] {
+  --font-body: var(--font-serif);
 }
 
 @theme inline {
@@ -277,8 +345,16 @@
   --color-border-subtle: var(--border-subtle);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  /* --radius-md deliberately NOT redefined here: :root's --radius already
+     is `var(--radius-md)` (line ~127), pointing at @theme's primitive
+     0.5rem. Redefining --radius-md as `var(--radius)` here used to create
+     a direct circular reference (--radius -> --radius-md -> --radius),
+     which CSS resolves to invalid/empty -- silently zeroing out
+     border-radius on every `rounded-*` utility across the whole app,
+     found while verifying the new Card primitive's corners weren't
+     rendering. Found and fixed in the visual-overhaul pass, but the bug
+     predates it. */
   --radius-sm: calc(var(--radius) - 0.25rem);
-  --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 0.25rem);
   --radius-xl: calc(var(--radius) + 0.5rem);
   --color-sidebar-ring: var(--sidebar-ring);
@@ -306,7 +382,14 @@
 
   html {
     color-scheme: light;
-    @apply font-sans;
+    font-family: var(--font-body);
+    /* Kills WebView2/Edge's elastic overscroll glow past the page's
+       boundaries on scroll -- there's nothing beneath it to reveal (this is
+       a single-page app shell, not a browser tab), so the effect only reads
+       as a native-webview tell, not a feature. Chrome doesn't do this by
+       default, which is why it wasn't caught until testing under Tauri's
+       actual WebView2 runtime. */
+    overscroll-behavior: none;
   }
   html.dark {
     color-scheme: dark;
@@ -314,10 +397,11 @@
 
   body {
     @apply bg-background text-foreground;
-    font-family: var(--font-sans);
+    font-family: var(--font-body);
     font-size: var(--text-base);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    overscroll-behavior: none;
   }
 
   /* One visible, accessible focus treatment everywhere -- never remove
@@ -330,6 +414,24 @@
 
   ::selection {
     background: color-mix(in oklch, var(--primary) 25%, transparent);
+  }
+
+  /* The visual-overhaul pass (see DESIGN_PRINCIPLES.md) made this the
+     unconditional default -- was previously gated behind a Settings toggle
+     and a `.serif-headlines` class on <html> (both removed). Still scoped
+     to an explicit opt-in attribute, not `h1`/`h2` selectors: several
+     existing h1/h2 elements are small, uppercase, tracked-out SECTION
+     LABELS (Settings' group headers), not display
+     headings, and DESIGN_PRINCIPLES.md's own typography rule relies on
+     those staying visually secondary. Only genuinely hero-scale headings
+     opt in via data-heading="display".
+
+     Unconditionally serif regardless of Settings -> Typography above: this
+     is a fixed brand/editorial accent on hero headlines, not part of the
+     reading-style choice that switch controls. Selecting "Sans Serif" still
+     leaves these headings serif by design. */
+  [data-heading="display"] {
+    font-family: var(--font-serif);
   }
 }
 
@@ -351,6 +453,102 @@
     border: 1px solid var(--glass-border);
     box-shadow: var(--glass-shadow);
   }
+
+  /* App-wide dot grid -- see DESIGN_PRINCIPLES.md's Background section. */
+  .bg-dot-grid {
+    /* Element-level opacity, not a color-mix()'d dot color -- color-mix()
+       previously broke a comment+rule pair in this exact file (see git
+       history), so new rules here avoid it on principle. Two siblings
+       behind <Outlet/> in AppShell.tsx (not ::before/::after, to avoid
+       stacking-context ambiguity with the ref'd element): this one's the
+       always-visible faint grid; .bg-dot-grid-glow below is a brighter
+       copy revealed only near the cursor. Both read --cursor-x/-y and
+       --dot-shift-x/-y by inheritance from <main>, set there by
+       use-interactive-background.ts. */
+    background-image: radial-gradient(var(--foreground) 1px, transparent 1px);
+    background-size: 24px 24px;
+    background-position: var(--dot-shift-x, 0px) var(--dot-shift-y, 0px);
+    opacity: 0.2;
+  }
+
+  .bg-dot-grid-glow {
+    /* Same grid as .bg-dot-grid, full-strength color -- masked to only the
+       area around the cursor and gated by --cursor-glow, so the "brighter
+       near the cursor" effect comes from the mask + opacity, not a second
+       alpha on the dot color itself (again, no color-mix() here). */
+    background-image: radial-gradient(var(--foreground) 1px, transparent 1px);
+    background-size: 24px 24px;
+    background-position: var(--dot-shift-x, 0px) var(--dot-shift-y, 0px);
+    opacity: var(--cursor-glow, 0);
+    -webkit-mask-image: radial-gradient(
+      260px circle at var(--cursor-x, 50%) var(--cursor-y, 40%),
+      black 0%,
+      transparent 70%
+    );
+    mask-image: radial-gradient(
+      260px circle at var(--cursor-x, 50%) var(--cursor-y, 40%),
+      black 0%,
+      transparent 70%
+    );
+  }
+
+  /* The wash only now -- the cursor-tracked colored glow blob and the old
+     barely-visible dot layer this rule used to paint directly were retired
+     in favor of .bg-dot-grid/.bg-dot-grid-glow above: one consistent
+     "halo illuminates the grid" language app-wide instead of two different
+     cursor-reactive effects layered on each other. See
+     use-interactive-background.ts for where --cursor-x/-y/-glow and
+     --dot-shift-x/-y actually get set (still needed here as the default
+     values consumed by this element's own descendants via inheritance). */
+  .bg-app-ambient {
+    --cursor-x: 50%;
+    --cursor-y: 40%;
+    --cursor-glow: 0;
+    --dot-shift-x: 0px;
+    --dot-shift-y: 0px;
+    background-image: var(--bg-wash);
+  }
+}
+
+/* Thin, auto-hiding scrollbar -- replaces WebView2's default wide scrollbar
+   (visible track + up/down arrow buttons, sitting inset from the true edge
+   because of those button end-caps) with a minimal overlay-style thumb, flush
+   to the window edge. Global rather than per-scroll-container: every
+   scrollable surface (main content, result lists, dialogs) should read as
+   the same product, not a mix of styled and native scrollbars. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--border);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--muted-foreground);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* Respect reduced-motion at the root: default all transitions/animations to

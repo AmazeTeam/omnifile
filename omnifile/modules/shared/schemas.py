@@ -140,12 +140,19 @@ class Query:
     text: str
     top_k: int = 10
     strategy: SearchStrategy = SearchStrategy.HYBRID
+    # "document" | "image" | None. Deliberately its own vocabulary, not the
+    # chunk's own source_kind ("text"/"image") -- "document" reads naturally
+    # in the API/UI, "text" is the internal name source_kind already used
+    # before this filter existed. None means unfiltered.
+    source_type: str | None = None
 
     def __post_init__(self) -> None:
         if not self.text or not self.text.strip():
             raise ValueError("Query text must not be empty.")
         if self.top_k <= 0:
             raise ValueError("top_k must be greater than zero.")
+        if self.source_type not in (None, "document", "image"):
+            raise ValueError('source_type must be "document", "image", or None.')
 
 
 @dataclass
@@ -258,6 +265,7 @@ class Citation:
     section_title: str | None = None
     source_kind: str = "text"
     image_index: int = -1
+    score: float = 0.0
 
 
 @dataclass

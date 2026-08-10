@@ -57,6 +57,13 @@ export interface SearchResult {
    */
   modifiedAt?: string;
   indexedAt?: string;
+  /** "text" (the document's own text) or "image" (VLM caption/OCR text from
+   * an embedded image) -- imageIndex is -1 for "text", >= 0 for "image".
+   * Powers the Search screen's All/Documents/Images filter. Not equivalent
+   * to file-type.ts's extension-based icon inference: a PDF with embedded
+   * images has image-derived chunks despite a .pdf extension. */
+  sourceKind: "text" | "image";
+  imageIndex: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -71,6 +78,10 @@ export interface Citation {
   path: string | null;
   pageNumber?: number;
   sectionTitle?: string;
+  /** Relevance score of the underlying search result this citation resolved
+   * from -- same scale as SearchResult.score. Powers the evidence-sources
+   * disclosure's match-% badge. */
+  score: number;
 }
 
 export type FinishReason = "stop" | "no_context" | "length" | "error";
@@ -134,6 +145,32 @@ export interface LibraryFailedFile {
   reason: string;
 }
 
+/** A document that finished indexing but lost some of its images to a failed
+ * vision-model call. Its text is searchable; those images' content is not --
+ * which is otherwise indistinguishable from a fully-indexed document. */
+export interface LibraryPartialFile {
+  path: string;
+  totalImages: number;
+  failedImages: number;
+  reason?: string;
+}
+
+/** Live detail for an in-flight run, so progress can name what it is doing
+ * rather than only moving a bar. */
+export interface LibraryProgressDetail {
+  /** File currently in the pipeline. */
+  currentFile?: string;
+  /** Human-readable stage, e.g. "Extracting text". */
+  currentStage?: string;
+  /** Files finished so far in this run. */
+  completed: number;
+  /** Files discovered so far. Grows while discovery is still walking. */
+  total: number;
+  /** Seconds remaining, estimated from observed throughput. Absent until
+   * enough files have completed for the estimate to mean anything. */
+  etaSeconds?: number;
+}
+
 export interface LibrarySource {
   id: string;
   path: string;
@@ -151,6 +188,10 @@ export interface LibrarySource {
    * for the rest). Backed by apps/api's real per-job error tracking. */
   failedCount?: number;
   failedFiles?: LibraryFailedFile[];
+  /** Documents that completed with one or more images unanalysed. */
+  partialFiles?: LibraryPartialFile[];
+  /** Live stage/file/ETA detail, present only while health === "indexing". */
+  progressDetail?: LibraryProgressDetail;
 }
 
 // ---------------------------------------------------------------------------

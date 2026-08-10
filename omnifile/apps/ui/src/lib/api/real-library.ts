@@ -17,11 +17,31 @@ export interface IndexStatusFailedFile {
   errorMessage: string | null;
 }
 
+/** A document that finished indexing but lost some of its images to a failed
+ * VLM call. Its text is searchable; those images' content is not. */
+export interface IndexStatusPartialFile {
+  path: string;
+  totalImages: number;
+  failedImages: number;
+  errorMessage: string | null;
+}
+
 export interface IndexStatus {
   counts: Record<string, number>;
   enqueued: number;
   discoveryDone: boolean;
   active: boolean;
+  /** Files in the PERMANENT store -- the only trustworthy answer to "is there
+   * anything to search?". `counts` reads the transient jobs buffer, which
+   * housekeeping prunes, so it reports zero for a fully-indexed corpus. */
+  indexedFiles: number;
+  /** The file and pipeline stage currently in flight, when active. */
+  currentFile: string | null;
+  currentStage: string | null;
+  partialFiles: IndexStatusPartialFile[];
+  /** Admission is closed -- nothing new is being claimed. Independent of
+   * `active`: a just-paused run is both, until its in-flight jobs finish. */
+  paused: boolean;
   /** Every currently-failed job across the whole index, not scoped to one
    * folder -- there's no backend concept of "this source's" failures
    * (same reason there's no "list sources"). Callers attribute these to a
@@ -54,6 +74,51 @@ export async function startIndexing(path: string): Promise<IndexStatus> {
 export async function getIndexStatus(): Promise<IndexStatus> {
   const response = await fetch(new URL("/index/status", getApiBaseUrl()));
   return asJson<IndexStatus>(response);
+}
+
+/** Stops the pipeline claiming NEW work; anything in flight still finishes.
+ * Not a stop: no job state changes, so resuming is instant. */
+export async function pauseIndexing(): Promise<IndexStatus> {
+  const response = await fetch(new URL("/index/pause", getApiBaseUrl()), { method: "POST" });
+  return asJson<IndexStatus>(response);
+}
+
+export async function resumeIndexing(): Promise<IndexStatus> {
+  const response = await fetch(new URL("/index/resume", getApiBaseUrl()), { method: "POST" });
+  return asJson<IndexStatus>(response);
+}
+
+/** Pipeline tuning knobs. Bounds come from the server alongside the values so
+ * the UI never hardcodes a range that can drift from what's enforced. */
+export interface IndexingConfig {
+  extractWorkers: number;
+  imageAnalysisWorkers: number;
+  embedWorkers: number;
+  storeWorkers: number;
+  embedBatchSize: number;
+  pollIntervalSeconds: number;
+  /** Reported, never settable: changing it invalidates every stored vector. */
+  embeddingModel: string;
+  maxWorkersPerStage: number;
+  maxEmbedBatchSize: number;
+}
+
+export async function getIndexingConfig(): Promise<IndexingConfig> {
+  const response = await fetch(new URL("/index/config", getApiBaseUrl()));
+  return asJson<IndexingConfig>(response);
+}
+
+/** Applies to the NEXT run -- thread counts are fixed when the orchestrator
+ * spins up. Throws (409) if a run is currently active. */
+export async function updateIndexingConfig(
+  patch: Partial<Omit<IndexingConfig, "embeddingModel" | "maxWorkersPerStage" | "maxEmbedBatchSize">>
+): Promise<IndexingConfig> {
+  const response = await fetch(new URL("/index/config", getApiBaseUrl()), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  return asJson<IndexingConfig>(response);
 }
 
 export interface RemoveFolderResult {

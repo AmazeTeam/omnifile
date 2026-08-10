@@ -70,6 +70,7 @@ def build_text_indexing_engine(
     )
     from omnifile.modules.discoverer.infrastructure.discoverer import File_Discoverer
     from omnifile.modules.image_analysis.application.image_worker import ImageWorker
+    from omnifile.modules.text_indexing.application.admission import AdmissionGate
     from omnifile.modules.text_indexing.application.discovery_producer import (
         DiscoveryProducer,
     )
@@ -150,11 +151,16 @@ def build_text_indexing_engine(
 
         vision_client = OpenAICompatibleVisionClient(image_config)
 
+    # ONE gate, shared by the producer, the orchestrator and the engine: pause()
+    # on the engine has to close the same gate the workers and discovery ask,
+    # or it flips a switch nothing reads.
+    gate = AdmissionGate()
+
     producer = DiscoveryProducer(
         File_Discoverer(), jobs, metadata_buffer, metadata_db, config,
         chunk_store=chunk_store, vector_store=vector_store,
         chunks_buffer=chunks_buffer, vector_buffer=vector_buffer,
-        extracted_images=extracted_images,
+        extracted_images=extracted_images, gate=gate,
     )
 
     stages = [
@@ -200,8 +206,10 @@ def build_text_indexing_engine(
             config.store_workers,
         ),
     ]
-    orchestrator = WorkerOrchestrator(stages, config)
-    return TextIndexingEngine(producer, orchestrator, jobs, config, extracted_images)
+    orchestrator = WorkerOrchestrator(stages, config, gate=gate)
+    return TextIndexingEngine(
+        producer, orchestrator, jobs, config, extracted_images, gate=gate
+    )
 
 
 def build_housekeeper(

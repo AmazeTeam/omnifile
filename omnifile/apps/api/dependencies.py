@@ -13,7 +13,7 @@ from fastapi import Request
 
 if TYPE_CHECKING:
     from omnifile.config.worker import WorkerConfig
-    from omnifile.modules.buffer.contracts.buffer import IJobQueue
+    from omnifile.modules.buffer.contracts.buffer import IImageJobQueue, IJobQueue
     from omnifile.modules.generation.application.answer_service import AnswerService
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
@@ -44,6 +44,10 @@ def get_chunk_store(request: Request) -> "ChunkStore":
 
 def get_jobs_queue(request: Request) -> "IJobQueue":
     return request.app.state.jobs_queue
+
+
+def get_image_queue(request: Request) -> "IImageJobQueue":
+    return request.app.state.image_queue
 
 
 def get_vector_store(request: Request) -> "IVectorStore":

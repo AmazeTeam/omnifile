@@ -1,0 +1,7 @@
+# Cargo/rustc write this file with LF regardless of platform; without a
+# pinned eol, Windows' core.autocrlf checks it out as CRLF and every build
+# flips it back to LF, showing up as a spurious "modified" with zero real
+# diff content. Force LF in both the repo and the working tree so it stops
+# flip-flopping between contributors on different OSes.
+omnifile/apps/ui/src-tauri/Cargo.toml text eol=lf
+omnifile/apps/ui/src-tauri/Cargo.lock text eol=lf

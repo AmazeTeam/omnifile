@@ -31,9 +31,14 @@ def search(
     q: str = QueryParam(..., min_length=1),
     top_k: int = QueryParam(10, ge=1, le=100),
     strategy: SearchStrategy = QueryParam(SearchStrategy.HYBRID),
+    source_type: Optional[str] = QueryParam(
+        None, pattern="^(document|image)$", alias="sourceType"
+    ),
     services: "TenantServices" = Depends(get_tenant_services),
 ) -> list[SearchResultOut]:
-    results = services.search_service.search(Query(text=q, top_k=top_k, strategy=strategy))
+    results = services.search_service.search(
+        Query(text=q, top_k=top_k, strategy=strategy, source_type=source_type)
+    )
     resolved = (_to_out(r, services) for r in results)
     return [r for r in resolved if r is not None]
 
@@ -62,4 +67,6 @@ def _to_out(result: "SearchResult", services: "TenantServices") -> Optional[Sear
         path=str(record.basic.path),
         modifiedAt=modified_at,
         indexedAt=indexed_at,
+        sourceKind=result.source_kind,
+        imageIndex=result.image_index,
     )

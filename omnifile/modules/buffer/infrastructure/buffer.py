@@ -158,6 +158,14 @@ class JobsBuffer(IJobQueue, PostgresBase):
             "SELECT * FROM jobs WHERE status = %s ORDER BY updated_at ASC", (status,)
         )
 
+    def get_many(self, job_ids: List[str]) -> List[dict]:
+        if not job_ids:
+            return []
+        return self._fetchall(
+            "SELECT * FROM jobs WHERE job_id = ANY(%s)",
+            (list(job_ids),),
+        )
+
     def list_by_path_prefix(self, prefix: str) -> List[dict]:
         # starts_with(), not LIKE + '%' -- prefix is a filesystem path (see
         # PostgresMetadataDB.list_job_ids_by_path_prefix for the same reasoning).
@@ -293,6 +301,16 @@ class ExtractedImagesQueue(IImageJobQueue, PostgresBase):
             "SELECT * FROM extracted_images WHERE status = %s ORDER BY updated_at ASC",
             (status,),
         )
+
+    def counts_by_job(self, job_ids: List[str]) -> dict:
+        if not job_ids:
+            return {}
+        rows = self._fetchall(
+            "SELECT job_id, count(*) AS n FROM extracted_images "
+            "WHERE job_id = ANY(%s) GROUP BY job_id",
+            (list(job_ids),),
+        )
+        return {row["job_id"]: int(row["n"]) for row in rows}
 
     def delete_by_job_id(self, job_id: str) -> None:
         self._execute("DELETE FROM extracted_images WHERE job_id = %s", (job_id,))

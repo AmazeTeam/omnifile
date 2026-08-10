@@ -3,7 +3,7 @@ import { CheckIcon, Loader2Icon } from "lucide-react";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Progress } from "@/components/ui/progress";
 import { Stat } from "@/features/benchmark/components/primitives";
-import { formatDuration } from "@/features/benchmark/lib/format";
+import { formatDuration } from "@/lib/format";
 import type { BenchmarkStatus } from "@/lib/api/real-benchmark";
 import { cn } from "@/lib/utils";
 

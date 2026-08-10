@@ -40,6 +40,76 @@ The component is responsible for:
 
 ---
 
+## Library: what `GET /index/status` reports
+
+The status payload carries four things beyond the aggregate `counts`, each
+answering a question `counts` cannot:
+
+| Field | Answers | Why `counts` can't |
+|---|---|---|
+| `indexedFiles` | Is there anything to search? | `counts` reads the transient jobs buffer, which housekeeping prunes — a fully-indexed corpus reports `counts={}` |
+| `currentFile` / `currentStage` | What is happening right now? | `counts` gives totals per status, never which file or how far along |
+| `partialFiles` | Which documents lost image content? | A document whose images failed is `done` like any other |
+
+**`indexedFiles` is the only correct source for "is anything indexed".** The
+frontend's `useLibraryStore` records folders added through this client's
+Add-folder button and nothing else, so it is empty after indexing with the CLI
+worker (the documented browser-mode route — no folder picker), after restoring
+a database, or on a second machine. `useHasIndexedContent` ORs the backend
+count with the local list so a folder mid-first-run still doesn't flash the
+empty state.
+
+**`partialFiles` exists because a completed document can be incomplete.** The
+fan-in barrier releases a parent once every image reaches a terminal state,
+permanently-failed included (FR-7.7) — correct for throughput, invisible to
+the user. Entries are grouped by parent job and rendered as a *warning*, not
+an error: the document is searchable, only its failed images' content is
+missing. Provider errors are mapped to an actionable line (rate limits are the
+common case) with the raw message kept in `title`.
+
+Progress detail is published on **every** poll tick, not only at completion.
+The ETA is derived from the run's own throughput and is deliberately withheld
+until discovery has finished and at least three files have completed — before
+that the total is still climbing and the estimate swings far enough to read as
+broken.
+
+## Library: pause, resume and pipeline tuning
+
+`IndexingControlPanel` sits above the source list, not on a row, because the
+backend runs **one** pipeline — pausing pauses all of it. It shows the live
+stage and file, and appears with controls only when there is something to act
+on (work in flight, or a paused engine that needs un-pausing).
+
+| Endpoint | Effect |
+|---|---|
+| `POST /index/pause` | Stop admitting new work. In-flight files finish. |
+| `POST /index/resume` | Start admitting again. Idempotent. |
+| `GET /index/config` | Current worker counts, batch size, poll interval, and their bounds |
+| `PUT /index/config` | Update them; `409` while a run is active |
+
+**Pause is not stop.** No job state changes and the worker threads stay alive,
+so resuming is instant and needs no recovery pass — see
+[`indexing/engine/worker_orchestrator.md`](../indexing/engine/worker_orchestrator.md)
+for the admission-gate design and its drain-safety guarantee. `paused` is
+reported independently of `active`, because a just-paused run is briefly both
+while its in-flight jobs finish.
+
+**Configuration applies to the next run.** Thread counts are fixed when the
+orchestrator spins up its threads, so changing them mid-run would silently do
+nothing; the API returns `409` and the panel disables the fields while active
+rather than pretending otherwise. Bounds are served *with* the values so the UI
+never hardcodes a range that can drift from what the backend enforces. The
+embedding model is shown but not settable — changing it would invalidate every
+stored vector (FR-13.8).
+
+**Known gap:** the completion branch also requires `discoveryDone`, which is an
+in-process engine flag rather than database state. A backend that did not
+itself start the run reports `false` indefinitely, so a source attached to a
+run started elsewhere — or surviving a backend restart mid-run — stays
+"indexing" until reloaded.
+
+---
+
 ## Interface scale (zoom)
 
 The interface can be scaled with the standard desktop shortcuts —
@@ -203,10 +273,12 @@ from normal builds**.
 **What it does.** One page (no sub-tabs), laid out as a numbered workflow —
 **① Dataset → ② Configuration → ③ Run → ④ Progress → ⑤ Results**. Datasets are
 selectable cards showing indexed state, corpus size and their isolated database.
-Configuration is split into *Evaluation* (top_k, queries, docs) and *Pipeline
-workers* (**extract / embed / store** — every worker count the indexing pipeline
-accepts), plus reranker and force-reindex toggles; the reranker model field is
-progressively disclosed only when the reranker is on. Results show headline
+Configuration shows *Evaluation* (top_k, queries, docs) plus the reranker and
+force-reindex toggles by default; the **extract / embed / store** worker counts
+sit behind an *Advanced · pipeline workers* disclosure, because they change
+indexing speed only and never affect a score — a first run should see just the
+controls that alter the result. The reranker model field is progressively
+disclosed only when the reranker is on. Results show headline
 metrics, the full per-strategy table (nDCG/Recall/Precision/Hit-Rate/MRR +
 latency), run provenance (embedding model, chunk config, hybrid weights, git
 commit, timestamp), and JSON/CSV export.

@@ -1,13 +1,17 @@
 import { useState } from "react";
-import { FolderPlusIcon, SparklesIcon, Undo2Icon } from "lucide-react";
+import { CheckIcon, FolderPlusIcon, SparklesIcon, Undo2Icon } from "lucide-react";
+import { motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 
+import { librarianArt } from "@/assets/branding";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
 import { ApplyOrganizationDialog } from "@/features/library/components/ApplyOrganizationDialog";
 import { CloudIndexPanel } from "@/features/library/components/CloudIndexPanel";
+import { IndexingControlPanel } from "@/features/library/components/IndexingControlPanel";
 import { LibrarySourceRow } from "@/features/library/components/LibrarySourceRow";
 import { OrganizationTree } from "@/features/library/components/OrganizationTree";
 import { RemoveFolderDialog } from "@/features/library/components/RemoveFolderDialog";
@@ -26,9 +30,53 @@ import {
 } from "@/lib/api/real-organize";
 import { platform } from "@/lib/platform";
 import { runPlatformAction } from "@/lib/platform-action";
+import { cn } from "@/lib/utils";
 
 function handleOpenOrganizedFile(file: OrganizeFile) {
   void runPlatformAction(() => platform.openFile({ path: file.path }), "open the file");
+}
+
+/**
+ * Purely atmospheric -- sits in the page's own margin gutter (the same space
+ * the max-w-5xl content column already leaves on a wide window), so it never
+ * competes with or sits under the opaque content card. First child in DOM
+ * order (not a negative z-index) so it paints above the app-wide dot-grid but
+ * below the page's real content, which comes after it in the tree. Hidden
+ * below `lg` -- at narrower widths the content column fills the available
+ * space and there's no gutter left to put it in.
+ *
+ * Side is picked once per mount, not fixed -- "sometimes right, sometimes
+ * left" per the brief, so the corner isn't identical every single visit.
+ * Same slow idle wobble as Home's logo (lib/motion.ts doesn't have a shared
+ * variant for this since Home's is also one-off; duration is longer here --
+ * "slowly" was explicit -- and gated behind prefers-reduced-motion the same
+ * way).
+ */
+function LibrarianDecoration() {
+  const prefersReducedMotion = useReducedMotion();
+  const [side] = useState<"left" | "right">(() => (Math.random() < 0.5 ? "left" : "right"));
+
+  return (
+    <motion.img
+      src={librarianArt}
+      alt=""
+      aria-hidden="true"
+      className={cn(
+        "pointer-events-none absolute bottom-0 hidden h-80 w-auto opacity-70 select-none lg:block",
+        side === "right" ? "right-4" : "left-4"
+      )}
+      animate={
+        prefersReducedMotion
+          ? undefined
+          : {
+              x: [0, 4, -3, 5, -3, 0],
+              y: [0, -5, 4, -3, 5, 0],
+              rotate: [0, -3, 2, -2, 3, 0],
+            }
+      }
+      transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
+    />
+  );
 }
 
 /** Shared by both modes' Organization tab -- same empty/analyzing/populated
@@ -77,6 +125,87 @@ function OrganizationView({
 }
 
 /**
+ * Desktop-only: picking *which* folders the next analysis covers. Previously
+ * this was a row of checkboxes on the List tab (selection buried in a screen
+ * about indexing, not organizing) and analysis always covered every source
+ * regardless. Moved here, onto the Organization tab itself, as the thing you
+ * see first -- cards you check, then one big button that acts on exactly
+ * what's checked.
+ */
+function OrganizeFolderPicker({
+  sources,
+  selectedIds,
+  onToggle,
+  onOrganize,
+  organizing,
+}: {
+  sources: LibrarySource[];
+  selectedIds: Set<string>;
+  onToggle: (id: string) => void;
+  onOrganize: () => void;
+  organizing: boolean;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-5">
+      <p className="self-start text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+        Select folders to organize
+      </p>
+      <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {sources.map((source) => {
+          const checked = selectedIds.has(source.id);
+          return (
+            <Card key={source.id} interactive asChild>
+              {/* aria-pressed on the one real control -- the checkmark below
+                  is a visual echo, not a second (invalid, nested) control. */}
+              <button
+                type="button"
+                aria-pressed={checked}
+                onClick={() => onToggle(source.id)}
+                className={cn(
+                  "flex w-full items-start gap-3 p-4 text-left",
+                  checked && "ring-2 ring-primary/50"
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors duration-fast ease-standard",
+                    checked
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-input"
+                  )}
+                >
+                  {checked && <CheckIcon className="size-3" />}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold text-foreground">
+                    {source.displayName}
+                  </p>
+                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                    {source.path}
+                  </p>
+                  {source.documentCount != null && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {source.documentCount} document{source.documentCount === 1 ? "" : "s"}
+                    </p>
+                  )}
+                </div>
+              </button>
+            </Card>
+          );
+        })}
+      </div>
+      <Button size="lg" onClick={onOrganize} disabled={organizing || selectedIds.size === 0}>
+        <SparklesIcon aria-hidden="true" />
+        {organizing
+          ? "Analyzing…"
+          : `Organize ${selectedIds.size} folder${selectedIds.size === 1 ? "" : "s"}`}
+      </Button>
+    </div>
+  );
+}
+
+/**
  * Knowledge management, not a second Search: this screen answers "what does
  * OmniFile know, and can I trust it" -- never previews document content.
  * See the Library UX & IA discovery doc for the full reasoning, including
@@ -104,6 +233,21 @@ export function LibraryPage() {
   // not persisted like sources: re-analyze after adding/removing folders
   // rather than showing a stale tree.
   const [view, setView] = useState<"list" | "organization">("list");
+  // null means "no manual selection made yet" -> every current source counts
+  // as selected, preserving the old organize-everything default. Once the
+  // user checks/unchecks a row this becomes a concrete set that Organize
+  // Library reads from instead of always using the full source list.
+  const [selectedSourceIds, setSelectedSourceIds] = useState<Set<string> | null>(null);
+  const selectedIds = selectedSourceIds ?? new Set(sources.map((s) => s.id));
+  function toggleSourceSelected(id: string) {
+    setSelectedSourceIds((prev) => {
+      const base = prev ?? new Set(sources.map((s) => s.id));
+      const next = new Set(base);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
   const [organizeFolders, setOrganizeFolders] = useState<OrganizeFolder[] | null>(null);
   const [organizing, setOrganizing] = useState(false);
   // One plan id per analysed source -- applying is per-plan server-side,
@@ -119,13 +263,17 @@ export function LibraryPage() {
   const [cloudView, setCloudView] = useState<"list" | "organization">("list");
 
   async function runAnalysis() {
+    // Only the folders checked in the List view -- previously every source
+    // was analyzed regardless of selection, with no way to organize a
+    // subset of the library.
+    const targets = sources.filter((s) => selectedIds.has(s.id));
     setOrganizing(true);
     try {
       // One call per source; a folder name that happens to repeat across
       // sources just renders as two separate clusters -- no merge logic to
       // get wrong for a per-source concept like Library's Source.
       await runPlatformAction(async () => {
-        const results = await Promise.all(sources.map((s) => analyzeOrganization(s.path)));
+        const results = await Promise.all(targets.map((s) => analyzeOrganization(s.path)));
         setOrganizeFolders(results.flatMap((r) => r.folders));
         setPlanIds(results.map((r) => r.planId).filter((id): id is string => !!id));
         // A fresh analysis supersedes any earlier run: those plans describe a
@@ -199,8 +347,9 @@ export function LibraryPage() {
     const canAnalyze = !!cloudIndex.status?.discoveryDone && !cloudIndex.status?.active;
 
     return (
-      <div className="flex h-full flex-col">
-        <div className="flex items-center justify-between border-b border-border/60 px-6 py-3">
+      <div className="relative flex h-full flex-col">
+        <LibrarianDecoration />
+        <div className="bg-background flex items-center justify-between border-b border-border/60 px-6 py-3">
           <div className="flex items-center gap-4">
             <h1 className="text-sm font-medium text-foreground">Library</h1>
             <Tabs
@@ -235,12 +384,16 @@ export function LibraryPage() {
           </div>
         ) : cloudView === "organization" ? (
           <div className="flex-1 overflow-y-auto p-6">
-            <OrganizationView
-              folders={cloudOrganize.folders}
-              analyzing={cloudOrganize.analyzing}
-              canAnalyze={canAnalyze}
-              onAnalyze={() => void cloudOrganize.runAnalysis()}
-            />
+            {/* Fair side margins on a wide window -- the top bar above stays
+                full width, only the content column narrows. */}
+            <div className="mx-auto h-full w-full max-w-5xl">
+              <OrganizationView
+                folders={cloudOrganize.folders}
+                analyzing={cloudOrganize.analyzing}
+                canAnalyze={canAnalyze}
+                onAnalyze={() => void cloudOrganize.runAnalysis()}
+              />
+            </div>
           </div>
         ) : (
           <CloudIndexPanel />
@@ -250,7 +403,8 @@ export function LibraryPage() {
   }
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="relative flex h-full flex-col">
+      <LibrarianDecoration />
       {/* Async status changes (a source finishing or failing while the user
           is doing something else) need an explicit announcement -- unlike
           Search/Ask's synchronous UI, nothing here guarantees focus is
@@ -259,7 +413,7 @@ export function LibraryPage() {
         {announcement}
       </div>
 
-      <div className="flex items-center justify-between border-b border-border/60 px-6 py-3">
+      <div className="bg-background flex items-center justify-between border-b border-border/60 px-6 py-3">
         <div className="flex items-center gap-4">
           <h1 className="text-sm font-medium text-foreground">Library</h1>
           <Tabs value={view} onValueChange={(v) => setView(v as "list" | "organization")}>
@@ -283,29 +437,18 @@ export function LibraryPage() {
                   Undo
                 </Button>
               )}
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void runAnalysis()}
-                disabled={backendDown || organizing || sources.length === 0}
-              >
-                <SparklesIcon aria-hidden="true" />
-                {organizing ? "Analyzing…" : "Organize Library"}
-              </Button>
               {/* Only offered once there is a plan to apply -- and the plan
                   ids are what make it possible, so an analysis that returned
                   none (cloud, or an older API) simply stays read-only. */}
-              {organizeFolders !== null &&
-                organizeFolders.length > 0 &&
-                planIds.length > 0 && (
-                  <Button
-                    size="sm"
-                    onClick={() => setConfirmingApply(organizeFolders)}
-                    disabled={backendDown || organizing}
-                  >
-                    Apply
-                  </Button>
-                )}
+              {organizeFolders !== null && organizeFolders.length > 0 && planIds.length > 0 && (
+                <Button
+                  size="sm"
+                  onClick={() => setConfirmingApply(organizeFolders)}
+                  disabled={backendDown || organizing}
+                >
+                  Apply
+                </Button>
+              )}
             </>
           )}
           <Button size="sm" onClick={() => void addFolder()} disabled={backendDown}>
@@ -316,49 +459,74 @@ export function LibraryPage() {
       </div>
 
       <div className="flex-1 overflow-y-auto p-6">
-        {backendDown ? (
-          <div className="flex h-full items-center justify-center">
-            <ErrorState
-              className="max-w-md"
-              title="Backend unavailable"
-              description="OmniFile can't reach its indexing backend right now. Library will resume automatically once it's back."
-            />
-          </div>
-        ) : sources.length === 0 ? (
-          <div className="flex h-full items-center justify-center">
-            <EmptyState
-              className="max-w-md"
-              title="No folders in your library yet"
-              description="Add a folder to make its documents searchable and askable."
-              action={
-                <Button size="sm" onClick={() => void addFolder()}>
-                  <FolderPlusIcon aria-hidden="true" />
-                  Add folder
-                </Button>
-              }
-            />
-          </div>
-        ) : view === "organization" ? (
-          <OrganizationView
-            folders={organizeFolders}
-            analyzing={organizing}
-            canAnalyze={true}
-            onAnalyze={() => void runAnalysis()}
-          />
-        ) : (
-          <div className="rounded-lg border border-border/60">
-            {sources.map((source) => (
-              <div key={source.id} className="px-4">
-                <LibrarySourceRow
-                  source={source}
-                  onSync={() => void sync(source)}
-                  onRemoveRequest={() => setPendingRemoval(source)}
-                  busy={removing && pendingRemoval?.id === source.id}
-                />
+        {/* Fair side margins on a wide window -- the top bar above (title,
+            tabs, actions) stays full width; only the content column here
+            narrows. */}
+        <div className="mx-auto h-full w-full max-w-5xl">
+          {backendDown ? (
+            <div className="flex h-full items-center justify-center">
+              <ErrorState
+                className="max-w-md"
+                title="Backend unavailable"
+                description="OmniFile can't reach its indexing backend right now. Library will resume automatically once it's back."
+              />
+            </div>
+          ) : sources.length === 0 ? (
+            <div className="flex h-full items-center justify-center">
+              <EmptyState
+                className="max-w-md"
+                title="No folders in your library yet"
+                description="Add a folder to make its documents searchable and askable."
+                action={
+                  <Button size="sm" onClick={() => void addFolder()}>
+                    <FolderPlusIcon aria-hidden="true" />
+                    Add folder
+                  </Button>
+                }
+              />
+            </div>
+          ) : view === "organization" ? (
+            <div className="flex flex-col gap-6">
+              <OrganizeFolderPicker
+                sources={sources}
+                selectedIds={selectedIds}
+                onToggle={toggleSourceSelected}
+                onOrganize={() => void runAnalysis()}
+                organizing={organizing}
+              />
+              {organizeFolders !== null &&
+                (organizeFolders.length === 0 ? (
+                  <div className="flex items-center justify-center">
+                    <EmptyState
+                      className="max-w-md"
+                      title="No clusters proposed"
+                      description="The organization agent didn't find enough indexed content to group yet."
+                    />
+                  </div>
+                ) : (
+                  <OrganizationTree folders={organizeFolders} onOpenFile={handleOpenOrganizedFile} />
+                ))}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-4">
+              {/* Engine-wide, so it sits above the list rather than on a row:
+                  there is one pipeline, and pausing pauses all of it. */}
+              <IndexingControlPanel />
+              <div className="rounded-2xl border border-border/60 bg-card shadow-[var(--shadow-sm)]">
+                {sources.map((source) => (
+                  <div key={source.id} className="px-4">
+                    <LibrarySourceRow
+                      source={source}
+                      onSync={() => void sync(source)}
+                      onRemoveRequest={() => setPendingRemoval(source)}
+                      busy={removing && pendingRemoval?.id === source.id}
+                    />
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        )}
+            </div>
+          )}
+        </div>
       </div>
 
       <RemoveFolderDialog

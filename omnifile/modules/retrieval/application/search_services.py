@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from omnifile.modules.retrieval.contracts.search_interface import (
@@ -62,11 +63,42 @@ class HybridSearchService(ISearchService):
 
         fused = self._retrieve_and_fuse(query, candidate_k)
 
+        if query.source_type is not None:
+            # source_kind lives on the chunk, not the fused candidate, so a
+            # source_type filter can only be applied once chunk data is
+            # resolved. Resolving the *whole* over-fetched candidate_k pool
+            # (already fetched above, one batched chunk_store call -- not
+            # per-candidate) rather than pre-slicing to top_k/rerank_candidates
+            # first avoids silently dropping real matches that would have
+            # been cut by that slice before their source_kind was ever known.
+            resolved = self._filter_by_source_type(self._resolve(fused), query.source_type)
+            if self._reranker is not None:
+                return self._reranker.rerank(
+                    query.text, resolved[: self._config.rerank_candidates], top_k
+                )
+            return resolved[:top_k]
+
         if self._reranker is not None:
             resolved = self._resolve(fused[: self._config.rerank_candidates])
             return self._reranker.rerank(query.text, resolved, top_k)
 
         return self._resolve(fused[:top_k])
+
+    @staticmethod
+    def _filter_by_source_type(
+        results: list[SearchResult], source_type: str
+    ) -> list[SearchResult]:
+        # UI-facing "document"/"image" vs. the chunk's own "text"/"image"
+        # source_kind -- kept as separate vocabularies deliberately (see
+        # Query.source_type's docstring): "document" reads naturally in the
+        # API/UI, "text" is the internal name that already existed on
+        # SearchResult/Citation before this filter did.
+        wanted_kind = "text" if source_type == "document" else "image"
+        filtered = [r for r in results if r.source_kind == wanted_kind]
+        # Re-rank contiguously from 1 -- results were ranked against the
+        # unfiltered pool, so without this a filtered list reads "#2, #5,
+        # #9" instead of "#1, #2, #3" wherever `rank` is displayed.
+        return [replace(r, rank=i + 1) for i, r in enumerate(filtered)]
 
     def _retrieve_and_fuse(self, query: Query, candidate_k: int) -> list[RetrievalCandidate]:
         # Compared by value, not identity: SearchStrategy is a str Enum, so a

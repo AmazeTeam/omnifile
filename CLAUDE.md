@@ -89,6 +89,38 @@ validate → call a service → shape a response, it is in the wrong place.
   re-sends all 200 images to the VLM.
 - **`load_local_env()` uses `override=True`.** `.env` beats exported environment
   variables. Deliberate, but it inverts the usual expectation.
+- **"Is anything indexed?" has exactly one correct source: `indexedFiles` on
+  `GET /index/status`,** which counts the permanent `metadata` table. Not
+  `counts` — that reads the transient jobs buffer, which housekeeping prunes,
+  so a fully-indexed corpus reports `counts={}`. And not the frontend's
+  `sources` list, which only records folders added through *this client's*
+  Add-folder button; an index built by the CLI worker or restored from a dump
+  leaves it empty. Search/Ask/Library each got this wrong and told users with
+  a populated index that it was empty.
+- **A document can be `done` and still be missing content.** The fan-in
+  barrier releases a parent once every image reaches a terminal state,
+  including permanently failed — so a document whose diagrams all failed VLM
+  analysis is indistinguishable from a complete one unless you check
+  `partialFiles`. Rate limits make this common, not theoretical: one sample
+  run finished with a document at 3 of 30 images indexed.
+- **Pause is admission control, not shutdown.** `AdmissionGate`
+  (`text_indexing/application/admission.py`) is asked before every claim, so a
+  `run_once()` already underway always finishes — pausing can never strand a
+  job in a `*-ing` state. One gate instance is shared by the engine, the
+  orchestrator and the discovery producer; building one per collaborator makes
+  `pause()` close a gate nothing reads. This is the seam a real scheduler
+  replaces, which is why worker counts and ordering belong behind it rather
+  than in a flag on the engine.
+- **Anything on `/index/status` runs on a polled endpoint.** It is fetched
+  every couple of seconds by two hooks, against a shared pool of **10**
+  connections. A per-job lookup added there is an N+1 that exhausts the pool
+  and takes the whole backend down with `PoolTimeout` — which already happened
+  once. Aggregate instead (`IJobQueue.get_many`,
+  `IImageJobQueue.counts_by_job`).
+- **`discoveryDone` is an in-process engine flag, not database state.** A
+  backend that did not itself start the run reports `false` forever, so the
+  UI's completion branch never fires and a source shows "indexing" until
+  reloaded. Known, unfixed.
 - **Vite reads env only from `omnifile/apps/ui/`,** never the repo root. The two
   benchmark flags therefore live in two different files (see below).
 - **`pnpm dev` has no native folder picker.** Anything touching

@@ -1,24 +1,36 @@
 import { useBackendModeStore } from "@/lib/api/backend-mode";
 import { useCloudIndex } from "./use-cloud-index";
+import { useIndexedFileCount } from "./use-indexed-file-count";
 import { useLibrary } from "./use-library";
 
 /**
- * "Is there anything to search/ask over" -- desktop's real answer is
- * useLibrary()'s sources (the same persisted store Library itself renders,
- * NOT apiClient.listSources(), which is permanently fixture-backed and
- * never reflects real state -- see lib/api/index.ts's own comment on why
- * that stayed a mock). Cloud's real answer is useCloudIndex()'s status.
- * Shared here so Search and Ask can't drift on what "nothing indexed"
- * means between the two.
+ * "Is there anything to search/ask over" -- shared so Search, Ask and Library
+ * can't drift on what "nothing indexed" means.
+ *
+ * Desktop asks the BACKEND first and only falls back to the local source list.
+ * It used to be `sources.length > 0` alone, and `sources` is populated purely
+ * by this client's own "Add folder" button -- so it answered "did *I* click
+ * Add folder", not "is anything indexed". Anyone who indexed via the CLI
+ * worker (the documented route in browser mode, which has no folder picker),
+ * restored a database, or switched machines was told their populated index was
+ * empty while search returned results underneath them.
+ *
+ * The local list still counts, so a folder that is mid-first-run -- enqueued
+ * but with nothing committed to permanent storage yet -- doesn't flash the
+ * empty state.
  */
 export function useHasIndexedContent(): { hasContent: boolean; isLoading: boolean } {
   const cloudModeEnabled = useBackendModeStore((s) => s.cloudModeEnabled);
   const { sources } = useLibrary();
   const cloud = useCloudIndex();
+  const indexed = useIndexedFileCount();
 
   if (cloudModeEnabled) {
     const done = cloud.status?.counts?.done ?? 0;
     return { hasContent: done > 0, isLoading: cloud.isLoadingStatus };
   }
-  return { hasContent: sources.length > 0, isLoading: false };
+  return {
+    hasContent: indexed.count > 0 || sources.length > 0,
+    isLoading: indexed.isLoading && sources.length === 0,
+  };
 }

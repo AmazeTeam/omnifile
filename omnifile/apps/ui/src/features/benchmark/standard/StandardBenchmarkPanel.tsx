@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ChevronDownIcon,
   DatabaseIcon,
   LayersIcon,
   PlayIcon,
@@ -107,28 +108,36 @@ export function StandardBenchmarkPanel() {
       <Section
         step={2}
         title="Configuration"
-        description="Evaluation parameters and indexing pipeline workers"
+        description="What to evaluate, and how much of it"
       >
-        <div className="grid gap-4 lg:grid-cols-2">
-          <fieldset className="min-w-0" disabled={running}>
-            <legend className="mb-2 text-[0.68rem] font-semibold tracking-wide text-muted-foreground uppercase">
-              Evaluation
-            </legend>
-            <div className="grid grid-cols-3 gap-2">
-              <NumberField id="bench-topk" label="top_k" value={topK} min={1} max={100}
-                onChange={setTopK} hint="Results per query" />
-              <NumberField id="bench-queries" label="Queries" value={queries}
-                onChange={setQueries} hint="0 = all judged" />
-              <NumberField id="bench-docs" label="Docs" value={docs}
-                onChange={setDocs} hint="0 = full corpus" />
-            </div>
-          </fieldset>
+        <fieldset className="min-w-0" disabled={running}>
+          <legend className="mb-2 text-[0.68rem] font-semibold tracking-wide text-muted-foreground uppercase">
+            Evaluation
+          </legend>
+          <div className="grid grid-cols-3 gap-2 sm:max-w-md">
+            <NumberField id="bench-topk" label="top_k" value={topK} min={1} max={100}
+              onChange={setTopK} hint="Results per query" />
+            <NumberField id="bench-queries" label="Queries" value={queries}
+              onChange={setQueries} hint="0 = all judged" />
+            <NumberField id="bench-docs" label="Docs" value={docs}
+              onChange={setDocs} hint="0 = full corpus" />
+          </div>
+        </fieldset>
 
-          <fieldset className="min-w-0" disabled={running}>
-            <legend className="mb-2 text-[0.68rem] font-semibold tracking-wide text-muted-foreground uppercase">
-              Pipeline workers
-            </legend>
-            <div className="grid grid-cols-3 gap-2">
+        {/* Worker counts tune throughput, not what gets measured -- they never
+            change a score. Collapsed behind the same disclosure Settings uses
+            for its own advanced fields, so a first run shows only the controls
+            that affect the result. */}
+        <details className="group mt-4">
+          <summary className="flex w-fit cursor-pointer items-center gap-1.5 text-[0.68rem] font-semibold tracking-wide text-muted-foreground uppercase">
+            <ChevronDownIcon
+              className="size-3.5 transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
+            Advanced · pipeline workers
+          </summary>
+          <fieldset className="mt-3 min-w-0" disabled={running}>
+            <div className="grid grid-cols-3 gap-2 sm:max-w-md">
               <NumberField id="bench-extract" label="Extract" value={extractWorkers} min={1} max={16}
                 onChange={setExtractWorkers} hint="Parse threads" />
               <NumberField id="bench-embed" label="Embed" value={embedWorkers} min={1} max={16}
@@ -136,10 +145,13 @@ export function StandardBenchmarkPanel() {
               <NumberField id="bench-store" label="Store" value={storeWorkers} min={1} max={16}
                 onChange={setStoreWorkers} hint="DB writers" />
             </div>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Affects indexing speed only — scores are identical at any setting.
+            </p>
           </fieldset>
-        </div>
+        </details>
 
-        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+        <div className="mt-4 grid gap-2 sm:grid-cols-2">
           <Toggle
             label="Cross-encoder reranker"
             description="Re-scores a wider pool. Slower, usually better."

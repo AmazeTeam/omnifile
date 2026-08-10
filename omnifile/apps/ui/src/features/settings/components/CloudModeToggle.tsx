@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 
-import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { Switch } from "@/components/ui/switch";
 import { useBackendModeStore } from "@/lib/api/backend-mode";
 
 /**
@@ -9,14 +9,18 @@ import { useBackendModeStore } from "@/lib/api/backend-mode";
  * invalidates every backend-derived query (health, search results, Ask
  * state, cloud account/Drive status) so nothing on screen is left showing
  * data fetched from the backend that's no longer active.
+ *
+ * A `Switch`, not a "Switch to X" button -- this is a binary mode setting
+ * (same shape as Typography's Sans/Serif switch above it), and a toggle
+ * communicates "this is a persistent state," not a one-off action.
  */
 export function CloudModeToggle() {
   const cloudModeEnabled = useBackendModeStore((s) => s.cloudModeEnabled);
   const setCloudModeEnabled = useBackendModeStore((s) => s.setCloudModeEnabled);
   const queryClient = useQueryClient();
 
-  function toggle() {
-    setCloudModeEnabled(!cloudModeEnabled);
+  function toggle(checked: boolean) {
+    setCloudModeEnabled(checked);
     void queryClient.invalidateQueries();
   }
 
@@ -34,9 +38,7 @@ export function CloudModeToggle() {
         <StatusBadge tone={cloudModeEnabled ? "brand" : "neutral"}>
           {cloudModeEnabled ? "Cloud" : "Desktop"}
         </StatusBadge>
-        <Button size="sm" variant="outline" onClick={toggle}>
-          Switch to {cloudModeEnabled ? "Desktop" : "Cloud"}
-        </Button>
+        <Switch checked={cloudModeEnabled} onCheckedChange={toggle} aria-label="Toggle cloud mode" />
       </div>
     </div>
   );

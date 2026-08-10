@@ -1,8 +1,10 @@
 import * as React from "react";
+import { motion } from "motion/react";
 
+import { fadeInUp, scaleIn, staggerContainer } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
-interface EmptyStateProps extends React.ComponentProps<"div"> {
+interface EmptyStateProps extends Omit<React.ComponentProps<typeof motion.div>, "title"> {
   icon?: React.ReactNode;
   title: string;
   description?: React.ReactNode;
@@ -12,7 +14,11 @@ interface EmptyStateProps extends React.ComponentProps<"div"> {
 /**
  * A neutral "nothing here yet" container -- empty library, no search
  * results. Distinct from ErrorState: nothing went wrong, there's just
- * nothing to show.
+ * nothing to show. Used app-wide (Home, Search, Ask, Library), so the
+ * visual-overhaul pass touches this once rather than per-screen: a soft
+ * filled surface (no dashed wireframe border -- that read as "placeholder,"
+ * not "considered state"), a slightly larger icon with a subtle glow ring,
+ * and a fade/rise entrance so it never just snaps into view.
  */
 export function EmptyState({
   icon,
@@ -23,25 +29,31 @@ export function EmptyState({
   ...props
 }: EmptyStateProps) {
   return (
-    <div
+    <motion.div
       data-slot="empty-state"
       role="status"
+      variants={staggerContainer}
+      initial="hidden"
+      animate="visible"
       className={cn(
-        "flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border px-6 py-12 text-center",
+        "flex flex-col items-center justify-center gap-3 rounded-2xl bg-muted/30 px-6 py-16 text-center",
         className
       )}
       {...props}
     >
       {icon && (
-        <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground [&_svg]:size-5">
+        <motion.div
+          variants={scaleIn}
+          className="flex size-14 items-center justify-center rounded-full bg-primary/10 text-primary shadow-[var(--shadow-glow)] [&_svg]:size-6"
+        >
           {icon}
-        </div>
+        </motion.div>
       )}
-      <div className="space-y-1">
+      <motion.div variants={fadeInUp} className="space-y-1">
         <p className="text-sm font-medium text-foreground">{title}</p>
         {description && <p className="max-w-sm text-sm text-muted-foreground">{description}</p>}
-      </div>
-      {action}
-    </div>
+      </motion.div>
+      {action && <motion.div variants={fadeInUp}>{action}</motion.div>}
+    </motion.div>
   );
 }

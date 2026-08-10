@@ -28,6 +28,8 @@ import logging
 import threading
 from typing import TYPE_CHECKING, Protocol
 
+from omnifile.modules.text_indexing.application.admission import AdmissionGate
+
 if TYPE_CHECKING:
     from omnifile.config.worker import WorkerConfig
 
@@ -62,15 +64,20 @@ class WorkerOrchestrator:
         self,
         stages: "list[tuple[_StageWorker, int]]",
         config: "WorkerConfig",
+        gate: "AdmissionGate | None" = None,
     ) -> None:
         """
         Inputs:
             stages: (worker, thread_count) pairs -- how many threads to devote to
                     each stage worker.
             config: supplies poll_interval_seconds (idle back-off).
+            gate: admission control -- consulted before each claim. Defaults to
+                  a permanently-open gate so callers that never pause (tests,
+                  the CLI worker) need not supply one.
         """
         self._stages = [(worker, max(1, int(count))) for worker, count in stages]
         self._config = config
+        self._gate = gate or AdmissionGate()
         self._stop_event = threading.Event()
         self._threads: list[threading.Thread] = []
 
@@ -102,6 +109,14 @@ class WorkerOrchestrator:
         """Poll one worker until stop: run_once() while there is work, else sleep."""
         poll = self._config.poll_interval_seconds
         while not self._stop_event.is_set():
+            # Admission is checked BEFORE claiming, never during: a run_once()
+            # already underway always finishes, so pausing never abandons a job
+            # mid-stage or leaves a row in a '*-ing' state needing recovery.
+            # Bounded wait rather than an indefinite one so stop() still takes
+            # effect promptly while paused.
+            if not self._gate.may_admit():
+                self._gate.wait_until_open(poll)
+                continue
             try:
                 did_work = worker.run_once()
             except Exception:  # noqa: BLE001 - a worker loop must never die silently
