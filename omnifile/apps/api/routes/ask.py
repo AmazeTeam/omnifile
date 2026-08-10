@@ -75,6 +75,7 @@ async def ask(
                 "finishReason": answer.finish_reason,
                 "promptTokens": answer.prompt_tokens,
                 "completionTokens": answer.completion_tokens,
+                "warnings": answer.warnings,
             },
         )
 

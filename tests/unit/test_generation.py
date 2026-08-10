@@ -150,7 +150,12 @@ def test_prompt_builder_puts_system_first_and_frames_the_question():
     assert messages[0].role == Role.SYSTEM
     assert "ONLY" in messages[0].content[0].text  # grounding instruction
     assert messages[1].role == Role.USER
-    assert any("Question: What is X?" == b.text for b in messages[1].content)
+    # The question is fenced rather than prefixed with "Question:" so the model
+    # can tell it apart from the untrusted passages above it (see
+    # test_prompt_injection.py for the trust-boundary tests themselves).
+    user_text = "\n".join(b.text for b in messages[1].content)
+    assert "<user_question>" in user_text
+    assert "What is X?" in user_text
 
 
 # ── AnswerService: citations ──────────────────────────────────────────────

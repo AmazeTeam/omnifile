@@ -127,6 +127,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         database_url=worker_config.metadata_database_url,
         embedding_model=worker_config.embedding_model_name,
     )
+    # Prompt-injection defences are ON, always, unless a test-mode build is
+    # explicitly demoing the vulnerable path. The flag only decides whether the
+    # Settings toggle is *offered*; hardening itself starts enabled either way,
+    # so a demo build that is never toggled behaves exactly like a real one.
+    app.state.injection_demo_enabled = (
+        os.environ.get("OMNIFILE_ENABLE_INJECTION_DEMO") == "1"
+    )
+    app.state.prompt_hardening = True
+
     # Reuses the search service and metadata store just built above rather than
     # letting build_answer_service construct its own -- one embedding model
     # load and one DB connection, not two.
@@ -135,6 +144,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         generation_config,
         search_service=app.state.search_service,
         metadata_db=app.state.metadata_db,
+        hardened=app.state.prompt_hardening,
     )
     app.state.indexing_engine = build_text_indexing_engine(
         worker_config, metadata_db=app.state.metadata_db

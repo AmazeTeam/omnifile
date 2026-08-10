@@ -198,3 +198,4 @@ python -c "import omnifile.apps.api.main as m; import sys; print('api_cloud load
 | Evaluation | `benchmarks/README.md` |
 | Docker | `docs/DOCKER.md` |
 | Cloud | `omnifile/apps/api_cloud/HANDOFF.md`, `docs/DESKTOP_CLOUD_INTEGRATION.md` |
+| Prompt injection / Ask & Organization security | `docs/PROMPT_INJECTION_SECURITY.md` |
