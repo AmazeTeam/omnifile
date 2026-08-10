@@ -125,15 +125,36 @@ def test_propose_falls_back_to_group_by_kind_without_llm():
 
 
 def test_propose_parses_llm_json():
+    """The scheme contract is id-based: the listing carries opaque ids, and the
+    model answers with those ids -- never a path (see _listing_entry)."""
     class LLM:
         def generate(self, messages):
-            paths = [f["path"] for f in json.loads(messages[-1].content[0].text)["files"]]
+            listing = json.loads(messages[-1].content[0].text)["files"]
+            assert all("path" not in f for f in listing), "path leaked into the prompt"
+            ids = [f["id"] for f in listing]
             return Answer(text=json.dumps({"folders": [
-                {"name": "All", "rationale": "everything", "files": paths}]}), citations=[])
+                {"name": "All", "rationale": "everything", "files": ids}]}), citations=[])
 
     out = nodes.propose_scheme(_deps(llm_client=LLM()))({"file_profiles": _profiles()})
     assert [sf.name for sf in out["scheme"]] == ["All"]
     assert len(out["scheme"][0].file_paths) == 2
+
+
+def test_propose_ignores_model_invented_file_ids():
+    """Ids the listing never contained are dropped, not resolved to something.
+
+    An out-of-range or non-numeric id is the id-based equivalent of a fabricated
+    path: the model naming a file it was not shown.
+    """
+    class LLM:
+        def generate(self, messages):
+            return Answer(text=json.dumps({"folders": [
+                {"name": "All", "rationale": "x", "files": [0, 99, "../etc/passwd", None]}
+            ]}), citations=[])
+
+    out = nodes.propose_scheme(_deps(llm_client=LLM()))({"file_profiles": _profiles()})
+    # Only the one real id (0) survives.
+    assert len(out["scheme"][0].file_paths) == 1
 
 
 def test_propose_bad_llm_output_degrades_to_fallback():

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Iterator
 
 from omnifile.modules.generation.application.context_builder import ContextBuilder
@@ -143,7 +144,14 @@ class AnswerService:
         by_path: dict[str, list[str]] = {}
         for marker in sorted(flagged, key=int):
             result = sources.get(marker)
-            label = self._path_for(result.job_id) if result else None
+            # Filename, not the absolute path. Citations next to this warning
+            # already show bare filenames, and a warning is the message most
+            # likely to be screenshotted or pasted into a support ticket --
+            # "C:\Users\<name>\..." carries the account name and directory
+            # layout to wherever that lands. The full path is still one click
+            # away on the citation itself.
+            full_path = self._path_for(result.job_id) if result else None
+            label = Path(full_path).name if full_path else None
             by_path.setdefault(label or "an indexed document", []).append(marker)
         return [
             f"Passage(s) {', '.join(markers)} from {path} contain "

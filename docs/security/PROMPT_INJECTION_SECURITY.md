@@ -75,7 +75,7 @@ Here it's deliberately the *last* line, not the only one.
 
 ### 3.1 New files
 
-**[`omnifile/modules/generation/domain/injection.py`](../omnifile/modules/generation/domain/injection.py)**
+**[`omnifile/modules/generation/domain/injection.py`](../../omnifile/modules/generation/domain/injection.py)**
 — pure domain logic, no I/O, no LLM calls.
 
 | Symbol | Protects against |
@@ -84,7 +84,7 @@ Here it's deliberately the *last* line, not the only one.
 | `sanitize_untrusted_text()` (line 48) | Forged closing/opening fences and chat-format role tokens (`<\|im_start\|>system`, etc.) inside retrieved text or the user's question. Case- and whitespace-tolerant (`< / untrusted_retrieved_context >` is still caught). Does **not** touch natural-language instructions — rewriting prose would corrupt legitimate documents and is not the property this function provides. |
 | `detect_injection()` (line 126) | Nothing, by itself — it's advisory pattern-detection, used only to generate a user-visible warning. It never removes, reorders, or blocks a chunk. Seven signatures: instruction-override, role-reassignment, forged-role-marker, prompt-disclosure, evidence-suppression, recommendation-steering, and answer-substitution (added after a live attack defeated the first six — see §7b). |
 
-**[`omnifile/modules/agentic/domain/path_safety.py`](../omnifile/modules/agentic/domain/path_safety.py)**
+**[`omnifile/modules/agentic/domain/path_safety.py`](../../omnifile/modules/agentic/domain/path_safety.py)**
 — pure domain logic, deterministic, no LLM/model input of any kind.
 
 | Symbol | Protects against |
@@ -95,7 +95,7 @@ Here it's deliberately the *last* line, not the only one.
 
 ### 3.2 Modified files
 
-**[`omnifile/modules/generation/application/prompt_builder.py`](../omnifile/modules/generation/application/prompt_builder.py)**
+**[`omnifile/modules/generation/application/prompt_builder.py`](../../omnifile/modules/generation/application/prompt_builder.py)**
 — the single place all three prompt inputs (trusted system instructions,
 semi-trusted user question, untrusted retrieved passages) are assembled.
 `_SYSTEM_PROMPT` (line 37) now states, in addition to the existing
@@ -109,14 +109,14 @@ and places a trusted reminder sentence *after* the untrusted block —
 immediately before the question — because an injected command is typically the
 last thing in a passage and recency carries disproportionate model weight.
 
-**[`omnifile/modules/generation/application/context_builder.py`](../omnifile/modules/generation/application/context_builder.py)**
+**[`omnifile/modules/generation/application/context_builder.py`](../../omnifile/modules/generation/application/context_builder.py)**
 — `ContextBuilder.build()` now runs every retrieved chunk through
 `sanitize_untrusted_text()` before rendering it as `"[n] <text>"`, and through
 `detect_injection()` to populate `BuiltContext.flagged: dict[marker, labels]`.
 Flagged chunks are still included in full — only forged delimiters are
 altered, never the prose.
 
-**[`omnifile/modules/generation/application/answer_service.py`](../omnifile/modules/generation/application/answer_service.py)**
+**[`omnifile/modules/generation/application/answer_service.py`](../../omnifile/modules/generation/application/answer_service.py)**
 — `_prepare()` now threads `built.flagged` into `_injection_warnings()`, which
 maps flagged markers back to their source document path and produces one
 warning per document (not per chunk, so a single injected PDF split across
@@ -138,12 +138,12 @@ using the same `bg-warning/10 text-warning` tokens as Search's existing
 an error state — the answer is valid and was generated correctly; the banner
 reports that a document tried to interfere.
 
-**[`omnifile/modules/shared/schemas.py`](../omnifile/modules/shared/schemas.py)**
+**[`omnifile/modules/shared/schemas.py`](../../omnifile/modules/shared/schemas.py)**
 — `Answer` gained `warnings: list[str] = field(default_factory=list)`. Purely
 additive; every existing call site that constructs an `Answer` without
 `warnings=` still works.
 
-**[`omnifile/modules/agentic/application/nodes.py`](../omnifile/modules/agentic/application/nodes.py)**
+**[`omnifile/modules/agentic/application/nodes.py`](../../omnifile/modules/agentic/application/nodes.py)**
 — two independent enforcement points, both calling the same
 `validate_move()`:
 - `plan_moves()` (line ~377): builds `allowed_sources` from the scan
@@ -221,7 +221,7 @@ graph.
 
 ## 5. Tests and verification performed
 
-New file: [`tests/unit/test_prompt_injection.py`](../tests/unit/test_prompt_injection.py)
+New file: [`tests/unit/test_prompt_injection.py`](../../tests/unit/test_prompt_injection.py)
 — 37 tests, all passing. Organized by what they can and cannot prove (stated
 in the file's own module docstring): they do not attempt to test whether an
 LLM resists a jailbreak, because that is a property of the model, not of this

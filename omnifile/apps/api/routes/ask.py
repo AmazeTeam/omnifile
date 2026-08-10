@@ -27,6 +27,7 @@ from starlette.concurrency import iterate_in_threadpool
 from starlette.responses import StreamingResponse
 
 from omnifile.apps.api.dependencies import get_answer_service
+from omnifile.apps.api_shared.errors import client_safe_message
 from omnifile.apps.api_shared.wire import AskRequest, sse_frame
 
 if TYPE_CHECKING:
@@ -49,10 +50,17 @@ async def ask(
                 yield sse_frame("delta", {"text": delta.text})
         except Exception as exc:
             logger.exception("Ask stream failed for question: %r", payload.question)
-            # Real backend error, not a hardcoded generic string -- same fix
-            # applied to apps/api_cloud's identical bug class; safe to
-            # surface, LLM-client errors here never echo back a credential.
-            yield sse_frame("error", {"message": f"Couldn't generate a response: {exc}"})
+            # Real backend error, not a hardcoded generic string -- a generic
+            # one sends users log-hunting for something the response already
+            # knew. But this except also catches PostgreSQL failures, whose
+            # text names the host, port and database user, so the message goes
+            # through client_safe_message: provider errors forwarded (they
+            # carry no credentials), infrastructure errors reduced to a generic
+            # sentence. The full traceback is in the log line above either way.
+            yield sse_frame(
+                "error",
+                {"message": f"Couldn't generate a response: {client_safe_message(exc)}"},
+            )
             return
 
         answer = streamed.answer
