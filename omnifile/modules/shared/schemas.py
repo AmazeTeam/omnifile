@@ -85,6 +85,14 @@ class MetadataRecord:
     inferred: InferredMetadata
     created_at: datetime
     updated_at: datetime
+    # Identity/change-detection columns (see MetadataDB.upsert_identity) --
+    # None for a record written before this existed, or by a store that never
+    # populates them (see the ABC's no-op defaults). Never used as identity
+    # themselves; job_id is. content_hash is the full-file hash discovery
+    # compares on the next scan; extracted_text_hash is reserved, unwritten.
+    path_normalized: str | None = None
+    content_hash: str | None = None
+    extracted_text_hash: str | None = None
 
 
 @dataclass

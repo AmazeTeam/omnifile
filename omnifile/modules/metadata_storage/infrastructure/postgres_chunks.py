@@ -117,3 +117,27 @@ class PostgresChunkStore(ChunkStore):
         with self._connect() as conn:
             conn.execute("DELETE FROM chunks WHERE job_id = %s", (job_id,))
             conn.commit()
+
+    def get_max_chunk_index(self, job_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(chunk_index) AS m FROM chunks WHERE job_id = %s",
+                (job_id,),
+            ).fetchone()
+        return row["m"] if row and row["m"] is not None else -1
+
+    def get_vector_ids_by_job_and_page(self, job_id: str, page_number: int) -> list[int]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT vector_id FROM chunks WHERE job_id = %s AND page_number = %s",
+                (job_id, page_number),
+            ).fetchall()
+        return [row["vector_id"] for row in rows]
+
+    def delete_by_job_id_and_page(self, job_id: str, page_number: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM chunks WHERE job_id = %s AND page_number = %s",
+                (job_id, page_number),
+            )
+            conn.commit()
