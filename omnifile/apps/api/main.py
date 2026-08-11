@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from omnifile.apps.api.routes.ask import router as ask_router
+from omnifile.apps.api.routes.chats import router as chats_router
 from omnifile.apps.api.routes.indexing import router as indexing_router
 from omnifile.apps.api.routes.organize import router as organize_router
 from omnifile.apps.api.routes.preview import router as preview_router
@@ -93,6 +94,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from omnifile.modules.embedding.infrastructure.local_embedding import (
         LocalEmbeddingService,
     )
+    from omnifile.modules.conversation.infrastructure.postgres_chat_store import (
+        PostgresChatStore,
+    )
     from omnifile.modules.generation.application.factory import build_answer_service
     from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
     from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
@@ -121,6 +125,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         worker_config, retrieval_config, embedder=app.state.embedder
     )
     app.state.metadata_db = PostgresMetadataDB(worker_config.metadata_database_url)
+    app.state.chat_store = PostgresChatStore(worker_config.metadata_database_url)
     app.state.chunk_store = PostgresChunkStore(worker_config.metadata_database_url)
     app.state.jobs_queue = JobsBuffer(worker_config.metadata_database_url)
     # Read-only here: Library reports which documents completed with an image
@@ -151,6 +156,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         search_service=app.state.search_service,
         metadata_db=app.state.metadata_db,
         hardened=app.state.prompt_hardening,
+        chat_store=app.state.chat_store,
     )
     app.state.indexing_engine = build_text_indexing_engine(
         worker_config, metadata_db=app.state.metadata_db
@@ -210,6 +216,7 @@ def health() -> dict[str, bool]:
 
 app.include_router(search_router)
 app.include_router(ask_router)
+app.include_router(chats_router)
 app.include_router(indexing_router)
 app.include_router(settings_router)
 app.include_router(organize_router)

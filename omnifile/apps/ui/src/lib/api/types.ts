@@ -108,6 +108,27 @@ export interface AnswerDelta {
 }
 
 // ---------------------------------------------------------------------------
+// Chats -- REAL SHAPE (apps/api_shared/wire.py: ChatSummaryOut, ChatMessageOut;
+// apps/api/routes/chats.py, apps/api_cloud/routes/chats.py)
+// ---------------------------------------------------------------------------
+
+/** One row in the chat tray -- GET /chats. */
+export interface ChatSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One persisted turn -- GET /chats/{id}/messages. */
+export interface ChatMessage {
+  role: "user" | "assistant";
+  text: string;
+  citations: Citation[];
+  createdAt: string;
+}
+
+// ---------------------------------------------------------------------------
 // Indexing job status -- REAL SHAPE (the JobStatus enum + engine.status()'s
 // {counts, enqueued, discovery_done, active} dict, both as implemented today
 // in modules/text_indexing/application/engine.py).

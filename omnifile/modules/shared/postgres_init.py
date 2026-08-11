@@ -93,6 +93,40 @@ CHUNKS_TABLE = """
 """
 
 
+# Chat sessions + their messages, for Ask's multi-turn conversation memory
+# and multi-chat tray. No user_id column on either table: desktop has no
+# multi-user concept, and cloud's per-tenant database *is* the isolation
+# boundary (same as metadata/chunks above) -- one schema, unmodified, for
+# both apps. `id` is client-generated (crypto.randomUUID()), not a DB
+# sequence, so the frontend can start a chat with no round-trip.
+CHAT_SESSIONS_TABLE = """
+    CREATE TABLE IF NOT EXISTS chat_sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL
+    );
+"""
+
+# Child of chat_sessions; ON DELETE CASCADE so deleting a chat removes its
+# messages in one statement, same pattern as pages/chunks -> metadata above.
+# citations is JSON-encoded text (json.dumps/loads), not JSONB -- matches
+# the only existing precedent for structured data in a TEXT column
+# (buffer.py's vector buffer), rather than introducing JSONB as a new
+# pattern for one table.
+CHAT_MESSAGES_TABLE = """
+    CREATE TABLE IF NOT EXISTS chat_messages (
+        id BIGSERIAL PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        text TEXT NOT NULL,
+        citations TEXT,
+        created_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, id);
+"""
+
+
 def vectors_table(dimension: int) -> str:
     """DDL for the permanent embedding store.
 

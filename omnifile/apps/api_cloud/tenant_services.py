@@ -31,6 +31,7 @@ from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
 
 if TYPE_CHECKING:
+    from omnifile.modules.conversation.contracts.chat_store import ChatStore
     from omnifile.modules.generation.application.answer_service import AnswerService
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.retrieval.contracts.search_interface import ISearchService
@@ -47,6 +48,7 @@ class TenantServices:
     search_service: "ISearchService"
     answer_service: "AnswerService"
     metadata_db: "MetadataDB"
+    chat_store: "ChatStore"
     # Set by routes/index.py after each Drive download -- lets the next
     # /index call clean up the previous run's temp directory instead of
     # leaking one per call for the process's lifetime. None until the first
@@ -91,6 +93,9 @@ class TenantServiceRegistry:
             return services
 
     def _build(self, user_id: str) -> TenantServices:
+        from omnifile.modules.conversation.infrastructure.postgres_chat_store import (
+            PostgresChatStore,
+        )
         from omnifile.modules.generation.application.factory import build_answer_service
         from omnifile.modules.metadata_storage.infrastructure.postgres import (
             PostgresMetadataDB,
@@ -117,6 +122,10 @@ class TenantServiceRegistry:
         # apps/api/main.py's lifespan uses, one metadata connection object
         # shared rather than each factory building its own.
         metadata_db = PostgresMetadataDB(tenant_db_url)
+        # Same tenant database, no separate user_id column needed -- the
+        # database itself is this tenant's isolation boundary, same as
+        # metadata_db above.
+        chat_store = PostgresChatStore(tenant_db_url)
 
         search_service = build_search_service(worker_config, retrieval_config)
         indexing_engine = build_text_indexing_engine(worker_config, metadata_db=metadata_db)
@@ -128,6 +137,7 @@ class TenantServiceRegistry:
             generation_config,
             search_service=search_service,
             metadata_db=metadata_db,
+            chat_store=chat_store,
         )
 
         return TenantServices(
@@ -136,6 +146,7 @@ class TenantServiceRegistry:
             search_service=search_service,
             answer_service=answer_service,
             metadata_db=metadata_db,
+            chat_store=chat_store,
             generation_config=generation_config,
             retrieval_config=retrieval_config,
         )

@@ -44,7 +44,9 @@ async def ask(
     answer_service: "AnswerService" = Depends(get_answer_service),
 ) -> StreamingResponse:
     async def event_stream():
-        streamed = answer_service.stream(payload.question, top_k=payload.topK)
+        streamed = answer_service.stream(
+            payload.question, top_k=payload.topK, chat_id=payload.chatId
+        )
         try:
             async for delta in iterate_in_threadpool(iter(streamed)):
                 yield sse_frame("delta", {"text": delta.text})

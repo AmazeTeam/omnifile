@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from omnifile.config.generation import GenerationConfig
     from omnifile.config.worker import WorkerConfig
+    from omnifile.modules.conversation.contracts.chat_store import ChatStore
     from omnifile.modules.generation.application.answer_service import AnswerService
     from omnifile.modules.generation.contracts.llm_client import LLMClient
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
@@ -20,11 +21,14 @@ def build_answer_service(
     llm_client: "Optional[LLMClient]" = None,
     metadata_db: "Optional[MetadataDB]" = None,
     hardened: bool = True,
+    chat_store: "Optional[ChatStore]" = None,
 ) -> "AnswerService":
     """Wire an AnswerService over the retrieval layer and an LLM adapter.
 
     Every collaborator is injectable so tests can supply a fake LLM (and fake
-    stores) and never touch a network or an API key.
+    stores) and never touch a network or an API key. ``chat_store`` is
+    optional -- a caller that doesn't pass one gets today's stateless
+    behaviour (no history, no persistence) unchanged.
     """
     from omnifile.config.generation import GenerationConfig
     from omnifile.modules.generation.application.answer_service import AnswerService
@@ -53,4 +57,6 @@ def build_answer_service(
         llm_client=llm_client,
         metadata_db=metadata_db,
         hardened=hardened,
+        chat_store=chat_store,
+        history_window=generation_config.history_window,
     )

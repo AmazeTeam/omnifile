@@ -1,11 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { EraserIcon } from "lucide-react";
 import { motion } from "motion/react";
 
-import { IconButton } from "@/components/shared/icon-button";
 import { AskComposer } from "@/features/ask/components/AskComposer";
 import { AskComposerTransitionOverlay } from "@/features/ask/components/AskComposerTransitionOverlay";
 import { AskTranscript } from "@/features/ask/components/AskTranscript";
+import { ChatTray } from "@/features/ask/components/ChatTray";
 import { useAsk } from "@/features/ask/hooks/use-ask";
 import { useAskTransitionStore } from "@/features/ask/state/ask-transition-store";
 import { NoIndexedContentEmptyState } from "@/features/library/components/NoIndexedContentEmptyState";
@@ -25,7 +24,7 @@ export function AskPage() {
   const [draft, setDraft] = useState("");
   const [lastQuestion, setLastQuestion] = useState("");
   const health = useBackendHealth();
-  const { turns, isStreaming, submit, cancel, clear } = useAsk();
+  const { turns, isStreaming, submit, cancel } = useAsk();
   const { hasContent, isLoading: contentLoading } = useHasIndexedContent();
   useSlashFocus("ask-input");
 
@@ -100,71 +99,61 @@ export function AskPage() {
   }
 
   return (
-    <div className="relative flex h-full flex-col">
-      {/* Floating, not a full-width bar -- "Ask" repeats what the nav
-          already shows (docs/DESIGN_PRINCIPLES.md, "Minimal chrome"), and a
-          whole header row existed only to hold this one button. */}
-      {turns.length > 0 && (
-        <IconButton
-          label="Clear conversation"
-          size="icon-sm"
-          onClick={clear}
-          className="absolute top-3 right-4 z-10"
-        >
-          <EraserIcon aria-hidden="true" />
-        </IconButton>
-      )}
-
-      <div className="flex min-h-0 flex-1 flex-col">
-        {/* Entrance animation only plays for the Home-handoff arrival --
-            an ordinary visit to /ask (pending === null) renders instantly,
-            same as before. */}
-        <motion.div
-          className="flex min-h-0 flex-1 flex-col"
-          {...(pending
-            ? { variants: fadeInUp, initial: "hidden" as const, animate: "visible" as const }
-            : {})}
-        >
-          <AskTranscript turns={turns} isStreaming={isStreaming} />
-        </motion.div>
-
-        {backendDown && (
-          <div
-            role="status"
-            className="flex items-center justify-between gap-3 px-6 pt-2 font-mono text-[11.5px] text-destructive"
+    <div className="flex h-full">
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* Entrance animation only plays for the Home-handoff arrival --
+              an ordinary visit to /ask (pending === null) renders instantly,
+              same as before. */}
+          <motion.div
+            className="flex min-h-0 flex-1 flex-col"
+            {...(pending
+              ? { variants: fadeInUp, initial: "hidden" as const, animate: "visible" as const }
+              : {})}
           >
-            <span>Ask is unavailable while OmniFile reconnects.</span>
-          </div>
-        )}
+            <AskTranscript turns={turns} isStreaming={isStreaming} />
+          </motion.div>
 
-        {/* Centered, floating, with room to breathe below it -- was a
-            full-width bar flush against the window edge. Deliberately
-            narrower than the transcript's own max-w-5xl above -- a
-            compact input floating within a wider content column, not
-            matched to it. */}
-        <div className="flex justify-center px-6 pt-2 pb-8">
-          <div ref={composerWrapperRef} className="w-full max-w-3xl">
-            <AskComposer
-              value={draft}
-              onValueChange={setDraft}
-              onSubmit={handleSubmit}
-              onCancel={cancel}
-              onRecallLast={handleRecallLast}
-              isStreaming={isStreaming}
-              disabled={backendDown}
-            />
+          {backendDown && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-3 px-6 pt-2 font-mono text-[11.5px] text-destructive"
+            >
+              <span>Ask is unavailable while OmniFile reconnects.</span>
+            </div>
+          )}
+
+          {/* Centered, floating, with room to breathe below it -- was a
+              full-width bar flush against the window edge. Deliberately
+              narrower than the transcript's own max-w-5xl above -- a
+              compact input floating within a wider content column, not
+              matched to it. */}
+          <div className="flex justify-center px-6 pt-2 pb-8">
+            <div ref={composerWrapperRef} className="w-full max-w-3xl">
+              <AskComposer
+                value={draft}
+                onValueChange={setDraft}
+                onSubmit={handleSubmit}
+                onCancel={cancel}
+                onRecallLast={handleRecallLast}
+                isStreaming={isStreaming}
+                disabled={backendDown}
+              />
+            </div>
           </div>
         </div>
+
+        {pending && transitionTarget && (
+          <AskComposerTransitionOverlay
+            origin={pending.originRect}
+            target={transitionTarget}
+            question={pending.question}
+            onDone={clearTransition}
+          />
+        )}
       </div>
 
-      {pending && transitionTarget && (
-        <AskComposerTransitionOverlay
-          origin={pending.originRect}
-          target={transitionTarget}
-          question={pending.question}
-          onDone={clearTransition}
-        />
-      )}
+      <ChatTray />
     </div>
   );
 }

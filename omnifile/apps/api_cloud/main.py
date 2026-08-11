@@ -20,6 +20,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from omnifile.apps.api_cloud.auth import build_oauth_client
 from omnifile.apps.api_cloud.auth import router as auth_router
 from omnifile.apps.api_cloud.routes.ask import router as ask_router
+from omnifile.apps.api_cloud.routes.chats import router as chats_router
 from omnifile.apps.api_cloud.routes.drive import router as drive_router
 from omnifile.apps.api_cloud.routes.index import router as index_router
 from omnifile.apps.api_cloud.routes.organize import router as organize_router
@@ -92,6 +93,7 @@ def create_app(config: "CloudConfig | None" = None) -> FastAPI:
     app.include_router(index_router)
     app.include_router(search_router)
     app.include_router(ask_router)
+    app.include_router(chats_router)
     app.include_router(settings_router)
     app.include_router(organize_router)
     app.include_router(web_router)

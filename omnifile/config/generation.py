@@ -34,6 +34,15 @@ class GenerationConfig:
     # Kept below the model's true window to leave room for the prompt + answer.
     max_context_tokens: int = 6000
 
+    # How many prior messages (both sides of an exchange count separately) from
+    # the same chat AnswerService folds into the prompt as conversation memory.
+    # 10 = 5 question/answer exchanges -- comfortably covers "what did we say
+    # a few turns ago" with margin. Deliberately message-count-based, not
+    # token-budgeted against ContextBuilder's own budget: a fully unified
+    # context+history token budget is real added complexity for a problem
+    # this fixed, small window doesn't hit in practice.
+    history_window: int = 10
+
     @classmethod
     def for_ollama(
         cls,

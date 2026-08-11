@@ -113,6 +113,7 @@ def _rebuild_answer_service(services: TenantServices) -> None:
         services.generation_config,
         search_service=services.search_service,
         metadata_db=services.metadata_db,
+        chat_store=services.chat_store,
     )
 
 

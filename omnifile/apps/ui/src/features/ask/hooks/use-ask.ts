@@ -3,24 +3,32 @@ import { useRef } from "react";
 import { apiClient } from "@/lib/api";
 
 import { useAskSessionStore } from "@/features/ask/state/ask-store";
+import { useChatsStore } from "@/features/ask/state/chats-store";
+import { deriveChatTitle } from "@/features/ask/lib/derive-title";
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
 /**
- * Owns submit/stream/cancel. Single-flight by design -- the frozen visual
- * spec disables the composer to new submissions while one turn streams,
- * because the backend defines no concurrency semantics across simultaneous
- * calls sharing no session (see the approved UX/IA proposal's Interaction
- * model). `isStreaming` is exactly what gates that in AskPage.
+ * Owns submit/stream/cancel, scoped to whichever chat is currently active
+ * (chats-store.activeChatId). Single-flight per chat, not globally -- the
+ * frozen visual spec's reasoning (the backend defines no concurrency
+ * semantics across simultaneous calls sharing no session) still applies to
+ * one chat, but switching to a different chat and asking something there
+ * while the first is still streaming is a real, useful thing multi-chat
+ * exists to allow.
  */
 export function useAsk() {
-  const turns = useAskSessionStore((s) => s.turns);
+  const activeChatId = useChatsStore((s) => s.activeChatId);
+  const setActiveChatId = useChatsStore((s) => s.setActiveChatId);
+  const addChatLocally = useChatsStore((s) => s.addChatLocally);
+  const touchChatLocally = useChatsStore((s) => s.touchChatLocally);
+
+  const turns = useAskSessionStore((s) => (activeChatId ? s.turnsByChat[activeChatId] : undefined)) ?? [];
   const addTurn = useAskSessionStore((s) => s.addTurn);
   const appendDelta = useAskSessionStore((s) => s.appendDelta);
   const finalizeTurn = useAskSessionStore((s) => s.finalizeTurn);
-  const clear = useAskSessionStore((s) => s.clear);
 
   const controllerRef = useRef<AbortController | null>(null);
   const isStreaming = turns.some((t) => t.status === "streaming");
@@ -29,8 +37,21 @@ export function useAsk() {
     const trimmed = question.trim();
     if (!trimmed || isStreaming) return;
 
+    // No active chat yet -- this question starts a brand-new one. Minted
+    // client-side (crypto.randomUUID(), same convention turn ids already
+    // use) so there's no round-trip before the user can type; the backend
+    // creates the matching chat_sessions row the first time /ask persists
+    // an exchange under this id.
+    let chatId = activeChatId;
+    if (!chatId) {
+      chatId = crypto.randomUUID();
+      const now = new Date().toISOString();
+      addChatLocally({ id: chatId, title: deriveChatTitle(trimmed), createdAt: now, updatedAt: now });
+      setActiveChatId(chatId);
+    }
+
     const id = crypto.randomUUID();
-    addTurn({
+    addTurn(chatId, {
       id,
       question: trimmed,
       status: "streaming",
@@ -44,23 +65,26 @@ export function useAsk() {
     controllerRef.current = controller;
 
     try {
-      const streamed = await apiClient.ask(trimmed, { signal: controller.signal });
+      const streamed = await apiClient.ask(trimmed, { signal: controller.signal, chatId });
       for await (const delta of streamed.deltas) {
-        appendDelta(id, delta.text);
+        appendDelta(chatId, id, delta.text);
       }
       const answer = await streamed.answer;
-      finalizeTurn(id, {
+      finalizeTurn(chatId, id, {
         status: "done",
         text: answer.text,
         citations: answer.citations,
         finishReason: answer.finishReason,
         warnings: answer.warnings,
       });
+      // Re-sorts the tray to the top without waiting for the next GET /chats
+      // refetch -- title/createdAt are left untouched (see touchChatLocally).
+      touchChatLocally(chatId, new Date().toISOString());
     } catch (err) {
       if (isAbortError(err)) {
-        finalizeTurn(id, { status: "cancelled" });
+        finalizeTurn(chatId, id, { status: "cancelled" });
       } else {
-        finalizeTurn(id, {
+        finalizeTurn(chatId, id, {
           status: "error",
           errorMessage: err instanceof Error ? err.message : "Couldn't generate a response.",
         });
@@ -74,5 +98,5 @@ export function useAsk() {
     controllerRef.current?.abort();
   }
 
-  return { turns, isStreaming, submit, cancel, clear };
+  return { turns, isStreaming, submit, cancel };
 }
