@@ -26,10 +26,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from omnifile.apps.api.dependencies import get_worker_config
+from omnifile.apps.api_shared.concurrency import ORGANIZE_LIMITER
 from omnifile.apps.api_shared.wire import OrganizeResponse
 
 if TYPE_CHECKING:
@@ -124,6 +125,7 @@ def _moves_out(moves) -> list[MoveOut]:
 @router.post("/organize", response_model=DesktopOrganizeResponse)
 def analyze_organization(
     payload: OrganizeRequest,
+    request: Request,
     worker_config: "WorkerConfig" = Depends(get_worker_config),
 ) -> DesktopOrganizeResponse:
     folder = Path(payload.path)
@@ -135,8 +137,18 @@ def analyze_organization(
     # Built fresh per analysis, not a startup singleton: each plan() compiles a
     # new LangGraph thread and pauses it at the approval interrupt. The agent
     # is then held in _plans only until it is applied or evicted.
-    agent = build_organization_agent(worker_config)
-    plan = agent.plan(folder)
+    #
+    # generation_config passed explicitly: the factory otherwise constructs its
+    # own GenerationConfig(), which defaults to Groq and so ignored the user's
+    # provider selection entirely -- local mode still sent every filename and
+    # summary to a hosted API.
+    agent = build_organization_agent(
+        worker_config, generation_config=request.app.state.generation_config
+    )
+    # plan() runs the LLM step synchronously and returns when it is done, so
+    # a plain slot is enough here -- unlike Ask, nothing outlives the handler.
+    with ORGANIZE_LIMITER.slot():
+        plan = agent.plan(folder)
     plan_id = _remember(agent, plan)
 
     logger.info("Organization analysis for %s: %d cluster(s).", folder, len(plan.scheme))

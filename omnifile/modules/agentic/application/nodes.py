@@ -196,7 +196,7 @@ def _llm_scheme(deps, state, profiles, feedback) -> list[SchemeFolder] | None:
 
 def _listing_entry(index: int, p: FileProfile) -> dict:
     """One file's entry for the LLM prompt: always the basics, plus whatever
-    stored metadata (title/summary/language/author/page count) is available.
+    stored metadata (title/summary/language) is available.
     Fields with nothing to say are simply omitted, so an unindexed file still
     gets a usable (if thinner) entry instead of a wall of nulls.
 
@@ -212,7 +212,7 @@ def _listing_entry(index: int, p: FileProfile) -> dict:
        attacker's vocabulary rather than just checking what they said.
 
     Key order roughly follows the signal-strength ranking the prompt asks the
-    model to weight by (summary, title, filename, author, ... extension last).
+    model to weight by (summary, title, filename, ... extension last).
     """
     entry: dict = {"id": index}
     if p.summary:
@@ -220,10 +220,13 @@ def _listing_entry(index: int, p: FileProfile) -> dict:
     if p.title:
         entry["title"] = p.title
     entry["filename"] = p.name
-    extra = {k: v for k, v in {"author": p.author, "language": p.language,
-                                "page_count": p.page_count}.items() if v}
-    if extra:
-        entry["metadata"] = extra
+    # author and page_count are dropped from what leaves the machine. Neither
+    # groups files by topic -- the prompt weights summary/title/filename far
+    # above them -- and author is a person's name, so sending it to a hosted
+    # provider is a privacy cost with no matching benefit. language is kept:
+    # it genuinely separates otherwise-similar documents.
+    if p.language:
+        entry["metadata"] = {"language": p.language}
     entry["ext"] = p.extension
     entry["kind"] = p.source_kind
     return entry
@@ -234,9 +237,9 @@ _SYSTEM_PROMPT = (
     "not by file type. You receive a JSON list of files; each entry has a "
     "numeric id and a filename, and — when available from a prior indexing "
     "step — a summary, "
-    "title, and other metadata (author, language, page count). Weigh the signals "
+    "title, and language. Weigh the signals "
     "in this order, strongest first: (1) summary, (2) title, (3) filename, "
-    "(4) author, (5) extension — the summary should dominate your decision "
+    "(4) extension — the summary should dominate your decision "
     "whenever it is present, since it best captures what the file is actually "
     "about. Extension is a last-resort fallback, never a first choice.\n\n"
     "For each file, briefly reason to yourself about its semantic topic, its "

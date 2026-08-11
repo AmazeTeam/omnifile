@@ -534,7 +534,22 @@ export function SettingsPage() {
                 <p className="text-sm text-muted-foreground">Loading current configuration…</p>
               ) : (
                 <div className="flex flex-col gap-3">
-                  <Field label="Provider" htmlFor="provider-select" status={fieldStatus.provider}>
+                  <Field
+                    label="Provider"
+                    htmlFor="provider-select"
+                    status={fieldStatus.provider}
+                    // Stated at the point of choice, not buried in a docs page:
+                    // this is the one setting that decides whether document
+                    // content leaves the machine. Both claims are enforced --
+                    // config/ai_provider.py resolves Ask, image analysis and
+                    // Organization together and refuses a hosted endpoint in
+                    // local mode.
+                    helper={
+                      draft.provider === "ollama"
+                        ? "AI processing stays on this machine. Answering, image analysis and Organization all run against your local Ollama server."
+                        : "Relevant document text and images may be sent to the configured AI provider — question answering (retrieved passages), image indexing (the images themselves) and Organization (filenames and summaries)."
+                    }
+                  >
                     <Select
                       value={draft.provider}
                       onValueChange={switchProvider}

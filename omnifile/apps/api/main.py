@@ -23,6 +23,7 @@ from omnifile.apps.api.routes.organize import router as organize_router
 from omnifile.apps.api.routes.preview import router as preview_router
 from omnifile.apps.api.routes.search import router as search_router
 from omnifile.apps.api.routes.settings import router as settings_router
+from omnifile.config.ai_provider import ExternalEgressInLocalMode, is_local_endpoint
 from omnifile.config.embedding import EmbeddingConfig
 from omnifile.config.env import load_local_env
 from omnifile.config.generation import GenerationConfig
@@ -139,6 +140,40 @@ def _configs_from_persisted(persisted):
     return gen, img, emb
 
 
+def _verify_local_roles(
+    llm_provider, generation_config, vlm_provider, image_config, embedding_config
+) -> None:
+    """Refuse to start if a role selected as local would reach a hosted host.
+
+    Checked per role rather than through ``configs_for``'s single-provider
+    ``AIConfigs``: providers are chosen independently now, so llm=ollama with
+    vlm=groq is a legitimate configuration and collapsing them into one
+    provider would reject it. The invariant that survives from the security
+    work is narrower and still exactly right -- a role the user selected as
+    local must not egress.
+
+    Embeddings are included because they are an egress path too: the text of
+    every indexed chunk is sent to whatever ``ollama_base_url`` names, and that
+    value is user-settable.
+    """
+    offenders = {}
+    if llm_provider == "ollama" and not is_local_endpoint(generation_config.base_url):
+        offenders["ask"] = generation_config.base_url
+    if vlm_provider == "ollama" and not is_local_endpoint(image_config.base_url):
+        offenders["image_analysis"] = image_config.base_url
+    if embedding_config.provider == "ollama" and not is_local_endpoint(
+        embedding_config.ollama_base_url
+    ):
+        offenders["embedding"] = embedding_config.ollama_base_url
+
+    if offenders:
+        detail = ", ".join(f"{role}={url}" for role, url in sorted(offenders.items()))
+        raise ExternalEgressInLocalMode(
+            f"Local provider selected but these endpoints are not local: {detail}. "
+            "Refusing to start rather than send document content off this machine."
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     load_local_env()
@@ -187,6 +222,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # In-process pull-progress tracking for /ollama/models/pull -- see that
     # route's module docstring for why this is polled state, not a DB table.
     app.state.model_pull_status = {}
+
+    # Fail closed before serving a single request: a role selected as local
+    # whose persisted base_url points somewhere hosted would silently ship
+    # document text off the machine, and persisted base_url overrides make
+    # exactly that reachable (see _configs_from_persisted).
+    _verify_local_roles(app.state.provider, generation_config,
+                        app.state.vlm_provider, image_config, embedding_config)
 
     # Constructed with autostart=False (for the local provider -- Ollama has
     # no such load to defer, see build_embedder's docstring): this object is

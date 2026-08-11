@@ -84,6 +84,7 @@ class TextIndexingEngine(ITextIndexingEngine):
         config: "WorkerConfig",
         extracted_images: "IImageJobQueue | None" = None,
         gate: "AdmissionGate | None" = None,
+        vlm_budget=None,
     ) -> None:
         self._producer = producer
         self._orchestrator = orchestrator
@@ -103,6 +104,11 @@ class TextIndexingEngine(ITextIndexingEngine):
         self._discovery_done = threading.Event()
         self._discovery_stop = threading.Event()
         self._enqueued = 0  # jobs discovery seeded in the current/last run
+        # Shared with the extraction workers (factory passes one instance).
+        # Reset in start() so the ceiling is per run: without the reset a
+        # long-lived process would exhaust it once and analyse no images
+        # ever again.
+        self._vlm_budget = vlm_budget
 
     def start(self, path: "Path", recursive: bool = True) -> None:
         """Launch worker threads + a discovery thread for ``path``. Non-blocking."""
@@ -112,6 +118,8 @@ class TextIndexingEngine(ITextIndexingEngine):
         self._discovery_done.clear()
         self._discovery_stop.clear()
         self._enqueued = 0
+        if self._vlm_budget is not None:
+            self._vlm_budget.reset()
 
         # Resume support: a job can only be 'extracting'/'embedding'/'storing'
         # while a worker thread from a *currently running* engine holds it --
@@ -243,6 +251,10 @@ class TextIndexingEngine(ITextIndexingEngine):
         return {
             "counts": counts,
             "enqueued": self._enqueued,
+            # Surfaced so a truncated run is visible rather than looking
+            # like a document that simply had no images.
+            "vlmCallsUsed": self._vlm_budget.used if self._vlm_budget else 0,
+            "vlmCallsLimit": self._vlm_budget.limit if self._vlm_budget else 0,
             "discovery_done": self._discovery_done.is_set(),
             "active": self._jobs.has_active_jobs(),
             "paused": self._gate.is_paused,

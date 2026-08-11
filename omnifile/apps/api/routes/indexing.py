@@ -71,6 +71,12 @@ class IndexStatusOut(BaseModel):
     # Real per-file detail, not just the aggregate count already in `counts`
     # -- Library's file-level failure view reads this directly.
     failedFiles: list[FailedFileOut]
+    # Vision-model calls used/allowed in this run. Surfaced so a run that
+    # hit the ceiling is distinguishable from documents that simply had no
+    # images -- otherwise 'some images are missing captions' looks like a
+    # bug rather than a budget.
+    vlmCallsUsed: int = 0
+    vlmCallsLimit: int = 0
     # Files in the PERMANENT store. `counts` cannot answer "is there anything
     # to search?" -- it reads the transient jobs buffer, which housekeeping
     # prunes once a job's retention window elapses, so a fully-indexed corpus
@@ -466,6 +472,8 @@ def _status_out(
     return IndexStatusOut(
         counts=counts,
         enqueued=status["enqueued"],
+        vlmCallsUsed=status.get("vlmCallsUsed", 0),
+        vlmCallsLimit=status.get("vlmCallsLimit", 0),
         discoveryDone=status["discovery_done"],
         active=status["active"],
         failedFiles=failed,

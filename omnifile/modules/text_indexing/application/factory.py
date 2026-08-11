@@ -163,6 +163,13 @@ def build_text_indexing_engine(
         extracted_images=extracted_images, gate=gate,
     )
 
+    # One budget shared by every extraction worker and the engine that resets
+    # it, so the ceiling is per *run* rather than per worker or per document.
+    from omnifile.config.api import MAX_VLM_CALLS_PER_RUN
+    from omnifile.modules.text_indexing.domain.run_budget import RunBudget
+
+    vlm_budget = RunBudget(MAX_VLM_CALLS_PER_RUN)
+
     stages = [
         (
             ExtractionWorker(
@@ -170,6 +177,7 @@ def build_text_indexing_engine(
                 extractor, chunker, config, image_config.scratch_dir,
                 vector_buffer=vector_buffer, chunk_store=chunk_store,
                 vector_store=vector_store, metadata_db=metadata_db,
+                vlm_budget=vlm_budget,
             ),
             config.extract_workers,
         ),
@@ -208,7 +216,8 @@ def build_text_indexing_engine(
     ]
     orchestrator = WorkerOrchestrator(stages, config, gate=gate)
     return TextIndexingEngine(
-        producer, orchestrator, jobs, config, extracted_images, gate=gate
+        producer, orchestrator, jobs, config, extracted_images, gate=gate,
+        vlm_budget=vlm_budget,
     )
 
 

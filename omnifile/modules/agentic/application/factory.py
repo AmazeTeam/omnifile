@@ -23,6 +23,7 @@ def build_organization_agent(
     agent_config: "Optional[AgentConfig]" = None,
     *,
     llm_client: "Optional[LLMClient]" = None,
+    generation_config=None,
     metadata_db: "Optional[MetadataDB]" = None,
     file_ops: "Optional[IFileOps]" = None,
     search_service: "Optional[ISearchService]" = None,
@@ -51,8 +52,12 @@ def build_organization_agent(
             OpenAICompatibleClient,
         )
 
-        # No key -> no client; propose_scheme then uses its group-by-kind fallback.
-        gen = GenerationConfig()
+        # generation_config is what routes the organization agent to the
+        # user's selected provider. Falling back to GenerationConfig() here is
+        # only for callers with no provider context (tests, the worker CLI);
+        # apps/api passes app.state's config, because constructing a fresh
+        # default meant local mode still sent filenames to Groq.
+        gen = generation_config or GenerationConfig()
         llm_client = OpenAICompatibleClient(gen) if gen.api_keys else None
     if checkpointer is None:
         from langgraph.checkpoint.memory import MemorySaver

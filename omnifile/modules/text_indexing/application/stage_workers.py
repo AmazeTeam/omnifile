@@ -43,6 +43,7 @@ from omnifile.modules.shared.schemas import (
 from omnifile.modules.extractor.contracts.extractor import Extractor  # noqa: F401  (typing)
 
 if TYPE_CHECKING:
+    from omnifile.modules.text_indexing.domain.run_budget import RunBudget
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import (
         IArtifactBuffer,
@@ -131,6 +132,7 @@ class ExtractionWorker:
         chunk_store: "ChunkStore | None" = None,
         vector_store: "IVectorStore | None" = None,
         metadata_db: "MetadataDB | None" = None,
+        vlm_budget: "RunBudget | None" = None,
     ) -> None:
         self._jobs = jobs
         self._chunks_buffer = chunks_buffer
@@ -140,6 +142,9 @@ class ExtractionWorker:
         self._chunker = chunker
         self._config = config
         self._image_scratch_dir = Path(image_scratch_dir)
+        # Optional so existing callers (tests wiring this worker directly)
+        # keep working unbounded; the factory always supplies one.
+        self._vlm_budget = vlm_budget
         # The four dependencies below exist for exactly one purpose: skipping
         # re-processing of pages whose content hasn't changed on a re-index
         # (see run_once). All optional so a caller that never re-indexes under
@@ -235,9 +240,6 @@ class ExtractionWorker:
             # before this change -- but "reprocess" still needs a clear first
             # on a real re-index, or a shorter new version leaves the old
             # version's excess chunks stale (same upsert-gap reasoning as
-            # _clear_page). Cleared once, whole-job, the first time such a
-            # page is encountered -- there is only ever one.
-            whole_job_cleared = False
             for doc in non_empty_docs:
                 page_number = doc.metadata.get("page") or doc.metadata.get("slide")
                 if page_number is not None:
@@ -256,17 +258,14 @@ class ExtractionWorker:
 
                 if page_number is not None:
                     changed_pages.add(page_number)
-                    # Only clear if this page was actually indexed before --
-                    # both page_skip_enabled (the dependencies _clear_page
-                    # needs are actually wired) and a stored hash existing for
-                    # it (a genuinely brand-new page has nothing to clear;
-                    # calling it anyway would just be a wasted, always-empty
-                    # DELETE against every new page of every new document).
-                    if page_skip_enabled and page_number in stored_hashes:
-                        self._clear_page(job_id, page_number)
-                elif page_skip_enabled and not whole_job_cleared:
-                    self._clear_whole_job(job_id)
-                    whole_job_cleared = True
+                # The old version of this page (or, for a page-less format, of
+                # this whole job) is NOT deleted here any more. Extraction is
+                # several stages away from the commit -- embedding, the image
+                # fan-in barrier, then storage -- and deleting now meant a
+                # failure anywhere in between left the document with neither
+                # its old version nor its new one. StorageWorker replaces it at
+                # the moment the new rows are written instead; see
+                # StorageWorker._replace_previous_version.
 
                 for chunk in page_chunks:
                     chunk_rows.append({
@@ -382,6 +381,22 @@ class ExtractionWorker:
             return 0
 
         skip_pages = skip_pages or set()
+
+        # Bound the expensive part of the run. Every image below becomes its own
+        # vision-model call, and nothing previously limited how many a single
+        # run could schedule. Claimed up front for the whole document so the
+        # count is taken once rather than raced per image across worker threads.
+        wanted = sum(1 for i in extracted if i.page_number not in skip_pages)
+        allowed = self._vlm_budget.take(wanted) if self._vlm_budget else wanted
+        if allowed < wanted:
+            logger.warning(
+                "Image budget reached: analysing %d of %d image(s) in %s. "
+                "The document's text is still fully indexed.",
+                allowed, wanted, path.name,
+            )
+        if allowed <= 0:
+            return 0
+
         job_dir = self._image_scratch_dir / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
 
@@ -426,6 +441,8 @@ class ExtractionWorker:
                 }
             )
             count += 1
+            if count >= allowed:
+                break
         return count
 
     def _clear_whole_job(self, job_id: str) -> None:
@@ -688,6 +705,16 @@ class StorageWorker:
         if not rows:
             return
 
+        # Replace the previous version HERE, at the commit, rather than back in
+        # extraction. Extraction used to delete a changed page's permanent
+        # chunks/vectors as soon as it re-read the page, leaving a window --
+        # embedding, the image fan-in barrier, then storage -- in which a
+        # failure or a killed process meant the old version was already gone
+        # and the new one never arrived. A previously searchable document
+        # became silently unsearchable. Now nothing is destroyed until its
+        # replacement is in hand and about to be written.
+        self._replace_previous_version(job_id, rows)
+
         records = [
             ChunkRecord(
                 vector_id=chunk_vector_id(
@@ -706,6 +733,42 @@ class StorageWorker:
             for row in rows
         ]
         self._chunk_store.save_many(records)
+
+    def _replace_previous_version(self, job_id: str, rows: list) -> None:
+        """Delete exactly the prior data this commit supersedes.
+
+        Scoped to what is being rewritten, which is what keeps the page-skip
+        optimization intact: an unchanged page is absent from ``rows`` (it was
+        never re-extracted), so its stored chunks must survive untouched. Pages
+        that vanished from the document entirely are still cleared during
+        extraction -- that content no longer exists in the source, so removing
+        it early cannot lose anything a later failure would have preserved.
+
+        Image-derived chunks ride along automatically: they share the parent's
+        job_id and carry the page they were extracted from, so replacing a page
+        replaces its images' text too.
+        """
+        pages = {row.get("page_number") for row in rows}
+        if None in pages:
+            # A format with no page concept (TXT/DOCX/MD/CSV): the whole job is
+            # rewritten wholesale, so the whole job is what gets replaced.
+            self._delete_permanent(self._chunk_store.get_vector_ids_by_job(job_id))
+            self._chunk_store.delete_by_job_id(job_id)
+            return
+
+        for page_number in pages:
+            vector_ids = self._chunk_store.get_vector_ids_by_job_and_page(
+                job_id, page_number
+            )
+            self._delete_permanent(vector_ids)
+            self._chunk_store.delete_by_job_id_and_page(job_id, page_number)
+
+    def _delete_permanent(self, vector_ids: list) -> None:
+        if not vector_ids:
+            return
+        import numpy as np
+
+        self._vector_store.remove(np.asarray(vector_ids, dtype=np.int64))
 
     def _persist_vectors(self, job_id: str) -> None:
         import numpy as np
