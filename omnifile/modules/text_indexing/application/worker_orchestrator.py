@@ -130,6 +130,18 @@ class WorkerOrchestrator:
                 # wait interruptibly so stop() takes effect immediately.
                 self._stop_event.wait(poll)
 
+    def find_stage(self, worker_type: type) -> "_StageWorker | None":
+        """Return the stage worker instance of ``worker_type``, if one was
+        wired in -- e.g. the single shared ``ImageWorker`` every thread of
+        that stage polls. Lets a caller reach an already-running worker to
+        swap a collaborator live (see ``TextIndexingEngine.update_vision_client``/
+        ``update_embedder``) without tearing down and rebuilding the whole
+        engine (buffers, gate, other stages' threads)."""
+        for worker, _count in self._stages:
+            if isinstance(worker, worker_type):
+                return worker
+        return None
+
     def stop(self, join_timeout: float = 30.0) -> None:
         """Signal all worker threads to stop and join them."""
         if not self._threads:

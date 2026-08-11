@@ -18,12 +18,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from omnifile.apps.api.routes.ask import router as ask_router
 from omnifile.apps.api.routes.chats import router as chats_router
 from omnifile.apps.api.routes.indexing import router as indexing_router
+from omnifile.apps.api.routes.ollama import router as ollama_router
 from omnifile.apps.api.routes.organize import router as organize_router
 from omnifile.apps.api.routes.preview import router as preview_router
 from omnifile.apps.api.routes.search import router as search_router
 from omnifile.apps.api.routes.settings import router as settings_router
+from omnifile.config.embedding import EmbeddingConfig
 from omnifile.config.env import load_local_env
 from omnifile.config.generation import GenerationConfig
+from omnifile.config.image_analysis import ImageAnalysisConfig
 from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
 
@@ -70,8 +73,12 @@ def _resolve_vector_dimension(
     now loads its weights on a background thread and blocks inside .embed()
     until ready (see local_embedding.py), so probing a *second*, independent
     instance here would mean loading the whole model twice into RAM for no
-    reason. Only used when the caller has no shared instance to hand in
-    (e.g. a standalone script)."""
+    reason. Passing the actual configured embedder also makes the probe
+    provider-agnostic -- without it, a fresh, nothing-indexed-yet install
+    configured for Ollama would get the *local* model's dimension instead of
+    Ollama's, since the fallback below always constructs a
+    LocalEmbeddingService. Only reached when the caller has no shared
+    instance to hand in (e.g. a standalone script)."""
     import psycopg
 
     try:
@@ -94,6 +101,44 @@ def _resolve_vector_dimension(
     return len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
 
 
+def _configs_from_persisted(persisted):
+    """Build the three provider-configs from a PersistedSettings row, or the
+    real (Groq-default) dataclass defaults when nothing was ever saved (a
+    fresh install). Each provider's own for_ollama() preset supplies the
+    right base_url/api_key shape before persisted field overrides are
+    layered on, exactly like update_settings already does for a live
+    provider switch -- kept as one function so a fresh install and a restart
+    after a real save go through the identical construction path."""
+    if persisted is None:
+        return GenerationConfig(), ImageAnalysisConfig(), EmbeddingConfig()
+
+    gen = GenerationConfig.for_ollama() if persisted.llm_provider == "ollama" else GenerationConfig()
+    gen = replace(
+        gen,
+        model=persisted.llm_model or gen.model,
+        base_url=persisted.llm_base_url or gen.base_url,
+        temperature=persisted.llm_temperature if persisted.llm_temperature is not None else gen.temperature,
+        max_tokens=persisted.llm_max_tokens or gen.max_tokens,
+        max_context_tokens=persisted.llm_context_tokens or gen.max_context_tokens,
+    )
+
+    img = ImageAnalysisConfig.for_ollama() if persisted.vlm_provider == "ollama" else ImageAnalysisConfig()
+    img = replace(
+        img,
+        model=persisted.vlm_model or img.model,
+        base_url=persisted.vlm_base_url or img.base_url,
+    )
+
+    emb = (
+        EmbeddingConfig.for_ollama(ollama_base_url=persisted.ollama_base_url)
+        if persisted.embedding_provider == "ollama"
+        else EmbeddingConfig()
+    )
+    emb = replace(emb, model=persisted.embedding_model or emb.model)
+
+    return gen, img, emb
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     load_local_env()
@@ -102,61 +147,75 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ExtractedImagesQueue,
         JobsBuffer,
     )
-    from omnifile.modules.embedding.infrastructure.local_embedding import (
-        LocalEmbeddingService,
-    )
     from omnifile.modules.conversation.infrastructure.postgres_chat_store import (
         PostgresChatStore,
     )
+    from omnifile.modules.embedding.application.factory import build_embedder
     from omnifile.modules.generation.application.factory import build_answer_service
     from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
     from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
         PostgresChunkStore,
     )
     from omnifile.modules.retrieval.application.factory import build_search_service
+    from omnifile.modules.settings_storage.infrastructure.postgres_settings import (
+        PostgresSettingsStore,
+    )
     from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
     from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
 
     worker_config = WorkerConfig()
     retrieval_config = RetrievalConfig()
-    generation_config = GenerationConfig()
+
+    # Settings persist here now -- a fresh install (load() returns None) falls
+    # back to the same hardcoded (Groq-default) dataclasses as before; a
+    # restart after a real Settings change now actually remembers it, which
+    # it did not before this store existed (see PersistedSettings docstring).
+    app.state.settings_store = PostgresSettingsStore(worker_config.metadata_database_url)
+    persisted = app.state.settings_store.load()
+    generation_config, image_config, embedding_config = _configs_from_persisted(persisted)
+
     app.state.worker_config = worker_config
     app.state.retrieval_config = retrieval_config
     app.state.generation_config = generation_config
-    # "groq"/"ollama" tracked explicitly rather than inferred from base_url --
-    # Settings needs to know which one is selected even if a custom base_url
-    # happens to be set. GenerationConfig() defaults to Groq.
-    app.state.provider = "groq"
+    app.state.image_config = image_config
+    app.state.embedding_config = embedding_config
+    # "groq"/"ollama" tracked explicitly per role rather than inferred from
+    # base_url -- Settings needs to know which is selected even if a custom
+    # base_url happens to be set.
+    app.state.provider = persisted.llm_provider if persisted else "groq"
+    app.state.vlm_provider = persisted.vlm_provider if persisted else "groq"
+    # In-process pull-progress tracking for /ollama/models/pull -- see that
+    # route's module docstring for why this is polled state, not a DB table.
+    app.state.model_pull_status = {}
 
-    # Constructed with autostart=False: this object is needed *now*, as a
-    # reference every factory below wires in, but its background load should
-    # not start until every other synchronous, import-heavy step below
-    # (build_answer_service's first `import openai`, several DB connections)
-    # is done. CPython's GIL means a background thread doesn't get real
-    # parallelism during import-heavy work -- starting the load before that
-    # other heavy synchronous work just makes both slower fighting over the
-    # GIL (measured ~18s in testing) instead of the load truly running
-    # alongside a near-instant "Application startup complete". .start() is
-    # called once, right before yield, below.
-    app.state.embedder = LocalEmbeddingService(
-        worker_config.embedding_model_name, autostart=False
-    )
-    # Also shared -- passing it into both factories below avoids each one
-    # independently probing the embedder for its output dimension (which
-    # would otherwise mean two separate PgVectorStore instances *and* the
-    # first probe blocking on the embedder's background load). If the
-    # vectors table doesn't exist yet (fresh install), _resolve_vector_dimension
-    # falls back to embedder.embed(), which transparently starts the load
-    # right here instead -- correct either way, just not optimized for that
-    # one-time case.
+    # Constructed with autostart=False (for the local provider -- Ollama has
+    # no such load to defer, see build_embedder's docstring): this object is
+    # needed *now*, as a reference every factory below wires in, but its
+    # background load should not start until every other synchronous,
+    # import-heavy step below (build_answer_service's first `import openai`,
+    # several DB connections) is done. CPython's GIL means a background
+    # thread doesn't get real parallelism during import-heavy work --
+    # starting the load before that other heavy synchronous work just makes
+    # both slower fighting over the GIL (measured ~18s in testing) instead
+    # of the load truly running alongside a near-instant "Application
+    # startup complete". .start() is called once, right before yield, below.
+    app.state.embedder = build_embedder(embedding_config, autostart=False)
+    # Built here, once, and shared -- passing it into both factories below
+    # avoids each one independently probing the embedder for its output
+    # dimension (which would otherwise mean two separate PgVectorStore
+    # instances *and* the first probe blocking on the embedder's background
+    # load). If the vectors table doesn't exist yet (fresh install),
+    # _resolve_vector_dimension falls back to embedder.embed(), which
+    # transparently starts the load right here instead -- correct either
+    # way, just not optimized for that one-time case.
     app.state.vector_store = PgVectorStore(
         dimension=_resolve_vector_dimension(
             worker_config.metadata_database_url,
-            worker_config.embedding_model_name,
+            embedding_config.model,
             embedder=app.state.embedder,
         ),
         database_url=worker_config.metadata_database_url,
-        embedding_model=worker_config.embedding_model_name,
+        embedding_model=embedding_config.model,
     )
     app.state.search_service = build_search_service(
         worker_config,
@@ -191,10 +250,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         hardened=app.state.prompt_hardening,
         chat_store=app.state.chat_store,
     )
+    # embedder AND image_config reused, not rebuilt: without passing them
+    # explicitly, the engine's own factory would construct its own hardcoded
+    # LocalEmbeddingService/ImageAnalysisConfig() internally (its defaults
+    # when neither is injected) -- silently ignoring the Ollama/local choice
+    # made above for every real indexing job. This engine instance is reused
+    # for the lifetime of the process (see docstring below the app object).
+    # A later /settings VLM (or, once its empty-index guard passes,
+    # embedding) change does NOT need a backend restart to reach this
+    # engine: apps/api/routes/settings.py calls
+    # TextIndexingEngine.update_vision_client/update_embedder on it directly
+    # -- see docs/CHANGELOG.md, "VLM/embedding settings now reach the
+    # running indexing engine".
     app.state.indexing_engine = build_text_indexing_engine(
         worker_config,
         metadata_db=app.state.metadata_db,
         embedder=app.state.embedder,
+        image_config=app.state.image_config,
         vector_store=app.state.vector_store,
     )
 
@@ -262,6 +334,7 @@ app.include_router(indexing_router)
 app.include_router(settings_router)
 app.include_router(organize_router)
 app.include_router(preview_router)
+app.include_router(ollama_router)
 
 # Retrieval-evaluation endpoints are TEST-MODE ONLY: registered solely when
 # OMNIFILE_ENABLE_BENCHMARK=1, so a normal backend never exposes them. This is

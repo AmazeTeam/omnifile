@@ -58,8 +58,40 @@ Settings needs no extra configuration. Pull a model first:
 
 ```bash
 docker compose exec ollama ollama pull llama3.1
-docker compose exec ollama ollama pull qwen2.5vl    # vision, for image analysis
+docker compose exec ollama ollama pull qwen2.5vl        # vision, for image analysis
+docker compose exec ollama ollama pull nomic-embed-text # embeddings
 ```
+
+Embeddings need their own explicit switch, separate from LLM/VLM: Settings'
+Embedding card (provider: Ollama, model e.g. `nomic-embed-text`) refuses the
+change with a 409 unless the index is currently empty — it invalidates every
+existing vector (a fixed pgvector column width), so this is a deliberate
+guard, not a bug. Remove all indexed folders first if you need to switch on
+an existing index.
+
+#### Proving it's actually offline
+
+Automated tests (`tests/integration/test_offline_ollama.py`) block every
+non-local socket connect at the OS layer and run a real embed round-trip
+against a real local Ollama server — the strongest proof a test process can
+give, but a socket patch inside that process still can't rule out the OS
+network stack itself being reachable. The one thing that actually proves
+"fully offline" the way a user would experience it is a real disconnect:
+
+1. With networking still on, pull every model you intend to use (LLM, VLM,
+   embedding) via the commands above.
+2. In Settings, switch **Provider** to Ollama for LLM and VLM, and switch
+   **Embedding**'s provider to Ollama too (only possible against an empty
+   index — see above).
+3. Physically disconnect the host's network (Wi-Fi off / cable unplugged /
+   airplane mode) — not just closing the app.
+4. Restart the backend (VLM's provider change only takes effect on the next
+   start; LLM/embedding are already live).
+5. Add a folder, let it index, then run a real Search and a real Ask.
+6. Confirm both succeed, and check the backend log for the *absence* of any
+   attempt to reach `api.groq.com` or `huggingface.co` — a failed DNS lookup
+   or connection-refused entry for either would mean something still tried
+   to leave the machine.
 
 ### NVIDIA GPU (Ollama only)
 

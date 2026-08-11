@@ -218,14 +218,14 @@ export function useLibrary() {
       const selected = await platform.selectFolder();
       if (!selected) return; // user cancelled the picker
 
-      if (activeSource) {
-        const id = crypto.randomUUID();
-        const displayName = displayNameOf(selected.path);
-        upsertSource({ id, path: selected.path, displayName, health: "queued" });
-        enqueue(selected.path);
-      } else {
-        void beginIndexing(selected.path);
-      }
+      // Deliberately not started here -- see the "pending" comment on
+      // SourceHealth. Picking a folder only adds it to the list; indexing
+      // begins on an explicit "Start indexing" click (LibrarySourceRow's
+      // onSync, same handler `sync()` already uses below), so there's a real
+      // window to change Settings or IndexingControlPanel's config first.
+      const id = crypto.randomUUID();
+      const displayName = displayNameOf(selected.path);
+      upsertSource({ id, path: selected.path, displayName, health: "pending" });
     } catch (err) {
       if (err instanceof NotSupportedError) {
         toast.error("Can't select a folder here", { description: err.message });

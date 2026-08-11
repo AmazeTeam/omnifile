@@ -28,12 +28,19 @@ import { StatusBadge } from "@/components/shared/status-badge";
 import { AccountStatus } from "@/features/settings/components/AccountStatus";
 import { CloudModeToggle } from "@/features/settings/components/CloudModeToggle";
 import { DriveConnectionCard } from "@/features/settings/components/DriveConnectionCard";
+import { MachineRecommendations } from "@/features/settings/components/MachineRecommendations";
+import { OllamaModelPicker } from "@/features/settings/components/OllamaModelPicker";
+import { listOllamaModels } from "@/lib/api/real-ollama";
 import { ZoomControl } from "@/features/settings/components/ZoomControl";
 import { useCloudAccount } from "@/features/settings/hooks/use-cloud-account";
 import {
+  getEmbeddingSettings,
   getSettings,
   testConnection,
+  updateEmbeddingSettings,
   updateSettings,
+  type EmbeddingProvider,
+  type EmbeddingSettings,
   type Provider,
   type Settings,
 } from "@/lib/api/real-settings";
@@ -47,6 +54,12 @@ const OLLAMA_DEFAULT_MODEL = "llama3.1";
 const OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434/v1";
 const GROQ_MODEL_PRESETS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
 
+// Matches ImageAnalysisConfig.for_ollama()/EmbeddingConfig.for_ollama()'s own
+// defaults exactly -- see omnifile/config/image_analysis.py, embedding.py.
+const OLLAMA_DEFAULT_VLM_MODEL = "qwen2.5vl";
+const OLLAMA_DEFAULT_EMBEDDING_MODEL = "nomic-embed-text";
+const GROQ_VLM_MODEL_PRESETS = ["qwen/qwen3.6-27b"];
+
 type FieldKey =
   | "provider"
   | "baseUrl"
@@ -55,7 +68,10 @@ type FieldKey =
   | "maxTokens"
   | "contextTokens"
   | "defaultTopK"
-  | "promptHardening";
+  | "promptHardening"
+  | "vlmProvider"
+  | "vlmBaseUrl"
+  | "vlmModel";
 
 type FieldSaveStatus = "saving" | "success" | "error";
 
@@ -68,6 +84,9 @@ const FIELD_LABELS: Record<FieldKey, string> = {
   contextTokens: "Context budget",
   defaultTopK: "Default results",
   promptHardening: "Prompt injection defences",
+  vlmProvider: "Provider",
+  vlmBaseUrl: "Base URL",
+  vlmModel: "Model",
 };
 
 /** Bounds for the numeric fields, in one place so the input's own `min`/`max`,
@@ -212,6 +231,17 @@ export function SettingsPage() {
     enabled: !backendDown && settingsAvailable,
   });
 
+  // Shared across the LLM/VLM/Embedding Model fields' Ollama datalist below
+  // -- same queryKey OllamaModelPicker uses, so this doesn't add a second
+  // fetch, just a second reader of the same cached result. Desktop-only:
+  // cloud has no local machine to run Ollama on (see real-ollama.ts).
+  const ollamaModelsQuery = useQuery({
+    queryKey: ["ollama-models"],
+    queryFn: listOllamaModels,
+    enabled: !backendDown && !cloudModeEnabled,
+  });
+  const ollamaInstalledModelNames = ollamaModelsQuery.data?.models.map((m) => m.name) ?? [];
+
   // Adjusted during render (React's documented pattern for state derived
   // from a changing external value), not in an effect -- draft only needs
   // to reset when the query's `data` reference actually changes (initial
@@ -223,17 +253,77 @@ export function SettingsPage() {
     if (data) setDraft(data);
   }
 
+  // Embedding is desktop-only (see real-settings.ts docstring): cloud has no
+  // /settings/embedding route at all, so this query never fires in cloud mode.
+  const embeddingQuery = useQuery({
+    queryKey: ["embedding-settings"],
+    queryFn: getEmbeddingSettings,
+    enabled: !backendDown && !cloudModeEnabled,
+  });
+  const [embeddingDraft, setEmbeddingDraft] = useState<EmbeddingSettings | null>(null);
+  const [lastSeenEmbedding, setLastSeenEmbedding] = useState<
+    EmbeddingSettings | null | undefined
+  >(undefined);
+  if (embeddingQuery.data !== lastSeenEmbedding) {
+    setLastSeenEmbedding(embeddingQuery.data);
+    if (embeddingQuery.data) setEmbeddingDraft(embeddingQuery.data);
+  }
+  const [embeddingSaving, setEmbeddingSaving] = useState(false);
+  const [embeddingError, setEmbeddingError] = useState<string | null>(null);
+  const embeddingDirty =
+    !!embeddingDraft &&
+    !!embeddingQuery.data &&
+    (embeddingDraft.provider !== embeddingQuery.data.provider ||
+      embeddingDraft.model !== embeddingQuery.data.model);
+  const embeddingLocked = (embeddingQuery.data?.indexedFileCount ?? 0) > 0;
+
+  async function saveEmbedding() {
+    if (!embeddingDraft) return;
+    setEmbeddingSaving(true);
+    setEmbeddingError(null);
+    try {
+      const saved = await updateEmbeddingSettings({
+        provider: embeddingDraft.provider,
+        model: embeddingDraft.model,
+      });
+      setEmbeddingDraft(saved);
+      await embeddingQuery.refetch();
+      toast.success("Embedding model updated.");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Couldn't save.";
+      setEmbeddingError(message);
+      toast.error("Couldn't save embedding settings", { description: message });
+    } finally {
+      setEmbeddingSaving(false);
+    }
+  }
+
+  function switchEmbeddingProvider(provider: EmbeddingProvider) {
+    if (!embeddingDraft) return;
+    setEmbeddingDraft({
+      ...embeddingDraft,
+      provider,
+      model:
+        provider === "ollama" ? OLLAMA_DEFAULT_EMBEDDING_MODEL : "sentence-transformers/all-MiniLM-L6-v2",
+    });
+  }
+
   const [fieldStatus, setFieldStatus] = useState<Partial<Record<FieldKey, FieldSaveStatus>>>({});
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<NumericFieldKey, string>>>({});
   const [liveMessage, setLiveMessage] = useState("");
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [testing, setTesting] = useState(false);
+  const [vlmTestResult, setVlmTestResult] = useState<{ success: boolean; message: string } | null>(
+    null
+  );
+  const [vlmTesting, setVlmTesting] = useState(false);
 
   // Switching provider resets model/baseUrl server-side, so editing those
   // fields (or re-submitting a provider change) mid-flight could race the
   // in-flight request -- the AI section's provider-dependent controls stay
   // disabled until this settles.
   const switchingProvider = fieldStatus.provider === "saving";
+  const switchingVlmProvider = fieldStatus.vlmProvider === "saving";
 
   /** Blur handler for the numeric fields: validate first, and only save when
    * the value is actually acceptable. Previously any typed value went straight
@@ -286,11 +376,24 @@ export function SettingsPage() {
     );
   }
 
+  function switchVlmProvider(provider: Provider) {
+    void save(
+      "vlmProvider",
+      provider === "ollama"
+        ? { vlmProvider: provider, vlmModel: OLLAMA_DEFAULT_VLM_MODEL, vlmBaseUrl: OLLAMA_DEFAULT_BASE_URL }
+        : {
+            vlmProvider: provider,
+            vlmModel: GROQ_VLM_MODEL_PRESETS[0],
+            vlmBaseUrl: "https://api.groq.com/openai/v1",
+          }
+    );
+  }
+
   async function runTestConnection() {
     setTesting(true);
     setTestResult(null);
     try {
-      const result = await testConnection();
+      const result = await testConnection("llm");
       setTestResult(result);
     } catch (err) {
       setTestResult({
@@ -299,6 +402,22 @@ export function SettingsPage() {
       });
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function runVlmTestConnection() {
+    setVlmTesting(true);
+    setVlmTestResult(null);
+    try {
+      const result = await testConnection("vlm");
+      setVlmTestResult(result);
+    } catch (err) {
+      setVlmTestResult({
+        success: false,
+        message: err instanceof Error ? err.message : "Test failed.",
+      });
+    } finally {
+      setVlmTesting(false);
     }
   }
 
@@ -493,7 +612,13 @@ export function SettingsPage() {
                       key={draft.model}
                       defaultValue={draft.model}
                       onBlur={(e) => void save("model", { model: e.target.value })}
-                      list={draft.provider === "groq" ? "groq-model-presets" : undefined}
+                      list={
+                        draft.provider === "groq"
+                          ? "groq-model-presets"
+                          : draft.provider === "ollama"
+                            ? "ollama-installed-models"
+                            : undefined
+                      }
                       disabled={switchingProvider}
                       className="h-8 text-sm"
                     />
@@ -505,6 +630,28 @@ export function SettingsPage() {
                       </datalist>
                     )}
                   </Field>
+
+                  {/* Shared by all three Model fields' Ollama datalist below --
+                      one <datalist> id, referenced from LLM/VLM/Embedding's
+                      `list=` attribute, so a user typing/selecting a model
+                      autocompletes against what's actually installed rather
+                      than a hardcoded preset (Ollama has no fixed model
+                      catalog the way Groq does). */}
+                  <datalist id="ollama-installed-models">
+                    {ollamaInstalledModelNames.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
+
+                  {draft.provider === "ollama" && (
+                    <div className="flex flex-col gap-2 pl-[152px]">
+                      <OllamaModelPicker modelRole="llm" model={draft.model} />
+                      <MachineRecommendations
+                        modelRole="llm"
+                        onPick={(model) => void save("model", { model })}
+                      />
+                    </div>
+                  )}
 
                   <Field
                     label="Temperature"
@@ -554,6 +701,216 @@ export function SettingsPage() {
                         {testResult.message}
                       </span>
                     )}
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {!backendDown && settingsAvailable && (
+          <Card className="w-full max-w-lg">
+            <CardHeader>
+              <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                Image Analysis (VLM)
+              </h2>
+            </CardHeader>
+            <CardContent>
+              {isLoading || !draft ? (
+                <p className="text-sm text-muted-foreground">Loading current configuration…</p>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <Field
+                    label="Provider"
+                    htmlFor="vlm-provider-select"
+                    status={fieldStatus.vlmProvider}
+                  >
+                    <Select
+                      value={draft.vlmProvider}
+                      onValueChange={switchVlmProvider}
+                      disabled={switchingVlmProvider}
+                    >
+                      <SelectTrigger id="vlm-provider-select" className="w-40">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="groq">Groq (cloud)</SelectItem>
+                        <SelectItem value="ollama">Ollama (local)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+
+                  {draft.vlmProvider === "groq" && (
+                    <Field label="API key">
+                      <StatusBadge tone={draft.vlmApiKeyPresent ? "success" : "danger"}>
+                        {draft.vlmApiKeyPresent ? "GROQ_API_KEY loaded" : "GROQ_API_KEY missing"}
+                      </StatusBadge>
+                    </Field>
+                  )}
+
+                  {draft.vlmProvider === "ollama" && (
+                    <Field
+                      label="Base URL"
+                      htmlFor="vlm-base-url-input"
+                      status={fieldStatus.vlmBaseUrl}
+                    >
+                      <Input
+                        id="vlm-base-url-input"
+                        key={draft.vlmBaseUrl}
+                        defaultValue={draft.vlmBaseUrl}
+                        onBlur={(e) => void save("vlmBaseUrl", { vlmBaseUrl: e.target.value })}
+                        disabled={switchingVlmProvider}
+                        className="h-8 text-sm"
+                      />
+                    </Field>
+                  )}
+
+                  <Field label="Model" htmlFor="vlm-model-input" status={fieldStatus.vlmModel}>
+                    <Input
+                      id="vlm-model-input"
+                      key={draft.vlmModel}
+                      defaultValue={draft.vlmModel}
+                      onBlur={(e) => void save("vlmModel", { vlmModel: e.target.value })}
+                      list={
+                        draft.vlmProvider === "groq"
+                          ? "groq-vlm-model-presets"
+                          : draft.vlmProvider === "ollama"
+                            ? "ollama-installed-models"
+                            : undefined
+                      }
+                      disabled={switchingVlmProvider}
+                      className="h-8 text-sm"
+                    />
+                    {draft.vlmProvider === "groq" && (
+                      <datalist id="groq-vlm-model-presets">
+                        {GROQ_VLM_MODEL_PRESETS.map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                    )}
+                  </Field>
+
+                  {draft.vlmProvider === "ollama" && (
+                    <div className="flex flex-col gap-2 pl-[152px]">
+                      <OllamaModelPicker modelRole="vlm" model={draft.vlmModel} />
+                      <MachineRecommendations
+                        modelRole="vlm"
+                        onPick={(model) => void save("vlmModel", { vlmModel: model })}
+                      />
+                    </div>
+                  )}
+
+                  <p className="pl-[152px] text-[11px] leading-snug text-muted-foreground">
+                    Applies immediately, including to a document indexing run already in
+                    progress -- the next image it analyzes uses this model.
+                  </p>
+
+                  <div className="mt-1 flex items-center gap-3">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void runVlmTestConnection()}
+                      disabled={vlmTesting || switchingVlmProvider}
+                    >
+                      {vlmTesting ? "Testing…" : "Test connection"}
+                    </Button>
+                    {vlmTestResult && (
+                      <span
+                        role="status"
+                        aria-live="polite"
+                        className={cn(
+                          "flex items-center gap-1.5 text-xs",
+                          vlmTestResult.success ? "text-success" : "text-destructive"
+                        )}
+                      >
+                        {vlmTestResult.success ? (
+                          <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                        )}
+                        {vlmTestResult.message}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {!backendDown && !cloudModeEnabled && (
+          <Card className="w-full max-w-lg">
+            <CardHeader>
+              <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                Embedding
+              </h2>
+            </CardHeader>
+            <CardContent>
+              {embeddingQuery.isLoading || !embeddingDraft ? (
+                <p className="text-sm text-muted-foreground">Loading current configuration…</p>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {embeddingLocked && (
+                    <ErrorState
+                      className="text-left"
+                      title="Index isn't empty"
+                      description={`${embeddingDraft.indexedFileCount} file(s) are currently indexed. Changing the embedding model invalidates every existing vector -- remove all indexed folders first, then change this.`}
+                    />
+                  )}
+
+                  <Field label="Provider" htmlFor="embedding-provider-select">
+                    <Select
+                      value={embeddingDraft.provider}
+                      onValueChange={switchEmbeddingProvider}
+                      disabled={embeddingLocked || embeddingSaving}
+                    >
+                      <SelectTrigger id="embedding-provider-select" className="w-40">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="local">Local (sentence-transformers)</SelectItem>
+                        <SelectItem value="ollama">Ollama (local)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+
+                  <Field
+                    label="Model"
+                    htmlFor="embedding-model-input"
+                    error={embeddingError ?? undefined}
+                  >
+                    <Input
+                      id="embedding-model-input"
+                      value={embeddingDraft.model}
+                      onChange={(e) =>
+                        setEmbeddingDraft({ ...embeddingDraft, model: e.target.value })
+                      }
+                      list={
+                        embeddingDraft.provider === "ollama" ? "ollama-installed-models" : undefined
+                      }
+                      disabled={embeddingLocked || embeddingSaving}
+                      className="h-8 text-sm"
+                    />
+                  </Field>
+
+                  {embeddingDraft.provider === "ollama" && (
+                    <div className="flex flex-col gap-2 pl-[152px]">
+                      <OllamaModelPicker modelRole="embedding" model={embeddingDraft.model} />
+                      <MachineRecommendations
+                        modelRole="embedding"
+                        onPick={(model) => setEmbeddingDraft({ ...embeddingDraft, model })}
+                      />
+                    </div>
+                  )}
+
+                  <div className="mt-1">
+                    <Button
+                      size="sm"
+                      onClick={() => void saveEmbedding()}
+                      disabled={embeddingLocked || embeddingSaving || !embeddingDirty}
+                    >
+                      {embeddingSaving ? "Saving…" : "Save"}
+                    </Button>
                   </div>
                 </div>
               )}
