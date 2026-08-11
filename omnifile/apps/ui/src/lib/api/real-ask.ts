@@ -26,11 +26,31 @@ function parseFrame(frame: string): SseFrame | null {
   return { event, data: JSON.parse(data) };
 }
 
-export async function realAsk(question: string, opts: AskOptions = {}): Promise<StreamedAnswer> {
+/**
+ * Backfills array fields the wire contract guarantees but an older/mismatched
+ * backend process might omit (e.g. `warnings`, added alongside prompt-
+ * injection hardening) -- a `done` frame missing one used to crash the whole
+ * page with "Cannot read properties of undefined (reading 'length')" the
+ * moment AskEntry rendered it, instead of just showing an answer with no
+ * warnings.
+ */
+function normalizeAnswer(data: unknown): Answer {
+  const raw = (data ?? {}) as Partial<Answer>;
+  return {
+    text: raw.text ?? "",
+    citations: raw.citations ?? [],
+    finishReason: raw.finishReason ?? "stop",
+    promptTokens: raw.promptTokens,
+    completionTokens: raw.completionTokens,
+    warnings: raw.warnings ?? [],
+  };
+}
+
+export async function realAsk(question: string, opts: AskOptions): Promise<StreamedAnswer> {
   const response = await fetch(new URL("/ask", getApiBaseUrl()), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, topK: opts.topK ?? 5 }),
+    body: JSON.stringify({ question, topK: opts.topK ?? 5, chatId: opts.chatId }),
     signal: opts.signal,
     // See getFetchCredentials: cloud needs the session cookie, desktop must
     // not request credentials (apps/api sets no allow_credentials, so an
@@ -68,7 +88,7 @@ export async function realAsk(question: string, opts: AskOptions = {}): Promise<
           if (parsed?.event === "delta") {
             yield parsed.data as AnswerDelta;
           } else if (parsed?.event === "done") {
-            resolveAnswer(parsed.data as Answer);
+            resolveAnswer(normalizeAnswer(parsed.data));
             return;
           } else if (parsed?.event === "error") {
             rejectAnswer(new Error((parsed.data as { message: string }).message));

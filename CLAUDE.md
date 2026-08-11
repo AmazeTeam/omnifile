@@ -243,6 +243,7 @@ python -c "import omnifile.apps.api.main as m; import sys; print('api_cloud load
 | System design and decisions | `docs/1.SYSTEM.md`, `docs/2.DECISIONS.md`, `docs/3.COMPONENTS.md` |
 | How indexing works | `docs/indexing_mechanism.md`, then `docs/indexing/` |
 | How search works | `docs/retrieval.md` (`retrieval_design.md` is a historical draft) |
+| Multi-turn memory / multi-chat (Ask) | `docs/conversations.md` |
 | Frontend | `docs/UI_ARCHITECTURE.md`, `omnifile/apps/ui/CLAUDE.md` |
 | Evaluation | `benchmarks/README.md` |
 | Docker | `docs/DOCKER.md` |

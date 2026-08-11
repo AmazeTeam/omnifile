@@ -15,40 +15,58 @@ export interface AskTurn {
   /** Source documents flagged for instruction-like text -- see Answer.warnings. */
   warnings: string[];
   errorMessage?: string;
-  /** Set once, at submit time (see useAsk) -- when the question was asked,
-   * not persisted server-side (this session's turns aren't either). */
+  /** Set once, at submit time (see useAsk) -- when the question was asked. */
   createdAt: string;
 }
 
 interface AskSessionState {
-  turns: AskTurn[];
-  addTurn: (turn: AskTurn) => void;
-  appendDelta: (id: string, text: string) => void;
-  finalizeTurn: (id: string, patch: Partial<AskTurn>) => void;
-  clear: () => void;
+  /** Keyed by chat id -- one chat's turns never leak into another's. A chat
+   * not yet fetched from the backend (or never touched this session) simply
+   * has no entry; readers treat that the same as an empty array. */
+  turnsByChat: Record<string, AskTurn[]>;
+  addTurn: (chatId: string, turn: AskTurn) => void;
+  appendDelta: (chatId: string, id: string, text: string) => void;
+  finalizeTurn: (chatId: string, id: string, patch: Partial<AskTurn>) => void;
+  /** Replaces a chat's whole turn list -- used to hydrate from
+   * GET /chats/{id}/messages when switching to a chat not yet cached here. */
+  setTurns: (chatId: string, turns: AskTurn[]) => void;
 }
 
 /**
  * Zustand, not useState, for the same reason search-store.ts is: navigating
  * away unmounts AskPage, and the transcript must survive that -- "context
- * never disappears" (docs/DESIGN_PRINCIPLES.md). Every turn is independent
- * (no true multi-turn memory -- deferred, see the frozen UX/IA proposal's
- * Conversation model section); this store only makes the *display* durable.
+ * never disappears" (docs/DESIGN_PRINCIPLES.md). This store only makes the
+ * *display* durable within a session; the database (via chat_store) is the
+ * durable record across restarts -- see use-chats.ts's hydration on switch.
  */
 export const useAskSessionStore = create<AskSessionState>((set) => ({
-  turns: [],
+  turnsByChat: {},
 
-  addTurn: (turn) => set((s) => ({ turns: [...s.turns, turn] })),
-
-  appendDelta: (id, text) =>
+  addTurn: (chatId, turn) =>
     set((s) => ({
-      turns: s.turns.map((t) => (t.id === id ? { ...t, text: t.text + text } : t)),
+      turnsByChat: { ...s.turnsByChat, [chatId]: [...(s.turnsByChat[chatId] ?? []), turn] },
     })),
 
-  finalizeTurn: (id, patch) =>
+  appendDelta: (chatId, id, text) =>
     set((s) => ({
-      turns: s.turns.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+      turnsByChat: {
+        ...s.turnsByChat,
+        [chatId]: (s.turnsByChat[chatId] ?? []).map((t) =>
+          t.id === id ? { ...t, text: t.text + text } : t
+        ),
+      },
     })),
 
-  clear: () => set({ turns: [] }),
+  finalizeTurn: (chatId, id, patch) =>
+    set((s) => ({
+      turnsByChat: {
+        ...s.turnsByChat,
+        [chatId]: (s.turnsByChat[chatId] ?? []).map((t) =>
+          t.id === id ? { ...t, ...patch } : t
+        ),
+      },
+    })),
+
+  setTurns: (chatId, turns) =>
+    set((s) => ({ turnsByChat: { ...s.turnsByChat, [chatId]: turns } })),
 }));

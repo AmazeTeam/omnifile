@@ -287,6 +287,35 @@ class Answer:
     warnings: list[str] = field(default_factory=list)
 
 
+# ── Conversation (chat sessions) ─────────────────────────────────────────
+# A chat is a named, persisted sequence of question/answer exchanges. Kept
+# separate from Message/Role above: those are the LLM wire format for one
+# request, these are the durable record a ChatStore reads/writes -- the
+# generation layer converts between the two (see AnswerService) rather than
+# collapsing them into one shape.
+
+
+@dataclass
+class ChatMessageRecord:
+    """One persisted turn (either side) in a chat's history."""
+
+    role: Role
+    text: str
+    citations: list[Citation] = field(default_factory=list)
+    created_at: datetime | None = None
+
+
+@dataclass
+class ChatSessionSummary:
+    """One row in the chat list -- no message bodies, just enough to render
+    the tray without fetching every chat's full history."""
+
+    id: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
 # ── Image analysis (VLM) ─────────────────────────────────────────────────
 # One vision-language model call per image replaces the former multi-model
 # pipeline (caption / OCR / detection / scene / classifier). The VLM returns a

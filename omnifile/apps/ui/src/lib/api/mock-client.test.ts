@@ -26,7 +26,9 @@ describe("createMockClient", () => {
 
   it("streams ask() deltas and resolves a final answer with citations", async () => {
     const client = createMockClient();
-    const { deltas, answer } = await client.ask("When do vendor contracts need review?");
+    const { deltas, answer } = await client.ask("When do vendor contracts need review?", {
+      chatId: "chat-1",
+    });
 
     let streamed = "";
     for await (const delta of deltas) {

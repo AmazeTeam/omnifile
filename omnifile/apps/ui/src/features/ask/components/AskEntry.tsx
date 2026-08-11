@@ -1,5 +1,5 @@
 import { TriangleAlertIcon, UserRoundIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion } from "motion/react";
 
@@ -42,6 +42,9 @@ export function AskEntry({ turn }: AskEntryProps) {
   // accurate while invisible.
   const timestamp = formatRelativeTime(turn.createdAt) ?? "";
   const [previewed, setPreviewed] = useState<Citation | null>(null);
+  const [resourcesOpen, setResourcesOpen] = useState(false);
+  const [highlightedMarker, setHighlightedMarker] = useState<string | null>(null);
+  const entryRef = useRef<HTMLDivElement>(null);
 
   function searchInstead() {
     // The one explicit, user-triggered exception to Ask/Search keeping fully
@@ -51,8 +54,42 @@ export function AskEntry({ turn }: AskEntryProps) {
     navigate("/search");
   }
 
+  // Clicking a [n] marker in the answer text opens Resources and briefly
+  // highlights the matching card. This handler only sets state -- it never
+  // touches entryRef itself, so it stays a plain closure that's safe to hand
+  // to renderAnswerText() during render (refs may only be read in effects/
+  // event handlers, not from a function that itself gets passed around
+  // during render -- see the effect below for the actual ref access). The
+  // disclosure has to be *controlled* (open/onOpenChange below) for this to
+  // be able to force it open; the trigger's own click still toggles it
+  // normally either way.
+  function handleCitationClick(marker: string) {
+    setResourcesOpen(true);
+    setHighlightedMarker(marker);
+  }
+
+  // Scroll-into-view + the highlight's auto-clear both live here, keyed off
+  // highlightedMarker, rather than inline in the click handler -- this is
+  // the one place that's unambiguously an effect, not render.
+  useEffect(() => {
+    if (!highlightedMarker) return;
+    // rAF: runs after the disclosure's open animation has had a frame to
+    // start -- scrollIntoView on a still-collapsed (height: 0) element has
+    // nothing to scroll to yet.
+    const frame = requestAnimationFrame(() => {
+      entryRef.current
+        ?.querySelector(`[data-citation-marker="${highlightedMarker}"]`)
+        ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    const timer = window.setTimeout(() => setHighlightedMarker(null), 1200);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [highlightedMarker]);
+
   return (
-    <div className="flex flex-col gap-4">
+    <div ref={entryRef} className="flex flex-col gap-4">
       <Message avatar={<UserAvatar />} timestamp={timestamp} align="right">
         {/* w-fit: shrinks to the question's own text instead of always
             claiming the full 80% cap -- a two-word question no longer
@@ -96,13 +133,7 @@ export function AskEntry({ turn }: AskEntryProps) {
                 </div>
               )}
 
-              {renderAnswerText(turn.text)}
-              {turn.status === "streaming" && (
-                <span
-                  aria-hidden="true"
-                  className="ml-0.5 inline-block h-[13px] w-[6px] animate-pulse rounded-[1px] bg-accent align-[-2px]"
-                />
-              )}
+              {renderAnswerText(turn.text, handleCitationClick)}
 
               {turn.status === "cancelled" && (
                 <div className="mt-2.5 flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
@@ -124,11 +155,25 @@ export function AskEntry({ turn }: AskEntryProps) {
               )}
 
               {turn.status === "done" && turn.citations.length > 0 && (
-                <Disclosure className="mt-4">
+                <Disclosure className="mt-4" open={resourcesOpen} onOpenChange={setResourcesOpen}>
                   <DisclosureTrigger className="text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
-                    Evidence-based sources ({turn.citations.length})
+                    Resources ({turn.citations.length})
                   </DisclosureTrigger>
-                  <DisclosureContent>
+                  {/* DisclosureContent needs overflow-hidden for the Radix
+                      collapse/expand height animation, but that also clips
+                      anything that renders past its own box once open -- the
+                      citation cards' hover-lift shadow, sitting flush against
+                      that edge, was getting cut off (worst on the right-hand
+                      card in the 2-col grid, whose shadow bleeds furthest
+                      into the clipped margin). px-1 gives the shadow room
+                      inside the clip boundary; -mx-1 cancels the resulting
+                      horizontal shift so the grid still lines up flush with
+                      the trigger label above. (Not pb-1/pt-1: Radix measures
+                      this element's own height for the open/close animation,
+                      and vertical padding added here isn't reliably folded
+                      into that measurement -- content can end up taller than
+                      the height Radix animates to and get clipped again.) */}
+                  <DisclosureContent className="-mx-1 px-1">
                     {/* Relative to this answer's own top match, not a literal
                         reading of `score` -- with the default hybrid search
                         strategy, score is an RRF fusion score
@@ -160,10 +205,14 @@ export function AskEntry({ turn }: AskEntryProps) {
                                 <Card interactive={!!c.path} asChild>
                                   <button
                                     type="button"
+                                    data-citation-marker={c.marker}
                                     onClick={() => c.path && setPreviewed(c)}
                                     title={c.path ?? undefined}
                                     disabled={!c.path}
-                                    className="flex w-full items-start gap-2.5 p-3 text-left disabled:cursor-default disabled:opacity-60"
+                                    className={cn(
+                                      "flex w-full items-start gap-2.5 p-3 text-left transition-colors duration-slow ease-standard disabled:cursor-default disabled:opacity-60",
+                                      highlightedMarker === c.marker && "bg-primary/10 ring-2 ring-primary"
+                                    )}
                                   >
                                     {fileType && (
                                       <span

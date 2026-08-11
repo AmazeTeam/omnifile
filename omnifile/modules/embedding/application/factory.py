@@ -13,7 +13,14 @@ if TYPE_CHECKING:
     from omnifile.modules.embedding.contracts.embedding_service import EmbeddingService
 
 
-def build_embedder(config: "Optional[EmbeddingConfig]" = None) -> "EmbeddingService":
+def build_embedder(
+    config: "Optional[EmbeddingConfig]" = None, *, autostart: bool = True
+) -> "EmbeddingService":
+    """``autostart`` is forwarded to ``LocalEmbeddingService`` only -- it
+    controls when its background model-weight load starts (see that class's
+    docstring); ``OllamaEmbeddingService`` has no such load to defer (its
+    constructor just opens an httpx client), so the flag has no effect for
+    that provider."""
     from omnifile.config.embedding import EmbeddingConfig
 
     config = config or EmbeddingConfig()
@@ -29,4 +36,4 @@ def build_embedder(config: "Optional[EmbeddingConfig]" = None) -> "EmbeddingServ
         LocalEmbeddingService,
     )
 
-    return LocalEmbeddingService(config.model)
+    return LocalEmbeddingService(config.model, autostart=autostart)

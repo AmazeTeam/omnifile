@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 
 from omnifile.modules.chunker.contracts.chunker import IChunker
-from omnifile.modules.chunker.infrastructure import chunker as chunker_module
 from omnifile.modules.chunker.infrastructure.chunker import RecursiveChunker
 from omnifile.modules.shared.schemas import ChunkData
 
@@ -22,7 +21,13 @@ def test_chunker_base_class_cannot_be_instantiated() -> None:
 
 
 def test_recursive_chunker_returns_chunk_data_objects(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(chunker_module, "RecursiveCharacterTextSplitter", FakeSplitter)
+    # Patched at its source (langchain_text_splitters.RecursiveCharacterTextSplitter),
+    # not as a chunker module attribute: the import now lives inside chunk() (deferred to
+    # first real call, see chunker.py) rather than at module level, so there is no such
+    # attribute to patch there anymore.
+    import langchain_text_splitters
+
+    monkeypatch.setattr(langchain_text_splitters, "RecursiveCharacterTextSplitter", FakeSplitter)
 
     chunker = RecursiveChunker(chunk_size=5, chunk_overlap=1)
     result = chunker.chunk("alpha beta", "job-1")

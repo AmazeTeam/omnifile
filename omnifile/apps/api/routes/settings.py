@@ -286,6 +286,7 @@ def _rebuild_answer_service(request: Request) -> None:
         search_service=request.app.state.search_service,
         metadata_db=request.app.state.metadata_db,
         hardened=request.app.state.prompt_hardening,
+        chat_store=request.app.state.chat_store,
     )
 
 

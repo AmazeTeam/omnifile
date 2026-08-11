@@ -1,9 +1,13 @@
-import re
+from __future__ import annotations
 
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+import re
+from typing import TYPE_CHECKING
 
 from omnifile.modules.chunker.contracts.chunker import IChunker
 from omnifile.modules.shared.schemas import ChunkData
+
+if TYPE_CHECKING:
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 # Matches a markdown ATX heading line ("# Title", "## Title", ...). Used to
 # attribute each chunk to the nearest heading that precedes it, so retrieval
@@ -31,6 +35,14 @@ class RecursiveChunker(IChunker):
         self.chunk_overlap = chunk_overlap
 
     def chunk(self, text: str, job_id: str) -> list[ChunkData]:
+        # Imported here, not at module level: `langchain_text_splitters` took
+        # ~10s to import in testing, and a module-level import would pay that
+        # synchronously at app startup the moment build_text_indexing_engine
+        # constructs a RecursiveChunker, unrelated to any embedding-model
+        # load. Deferred to first real chunk() call instead -- module imports
+        # are cached, so this only costs once.
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+
         splitter = RecursiveCharacterTextSplitter(
             chunk_size=self.chunk_size,
             chunk_overlap=self.chunk_overlap,

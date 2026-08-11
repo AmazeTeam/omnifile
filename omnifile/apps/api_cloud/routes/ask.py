@@ -36,7 +36,9 @@ async def ask(
         # before it returns; by the time this log line fires, that stage is
         # already done using the same tenant search_service /search uses.
         logger.info("Ask: retrieval+prompt assembly starting (q=%r).", payload.question)
-        streamed = services.answer_service.stream(payload.question, top_k=payload.topK)
+        streamed = services.answer_service.stream(
+            payload.question, top_k=payload.topK, chat_id=payload.chatId
+        )
         logger.info("Ask: LLM stream request starting.")
         delta_count = 0
         try:

@@ -57,6 +57,13 @@ class OllamaEmbeddingService(EmbeddingService):
             for chunk, vector in zip(chunks, vectors)
         ]
 
+    def start(self) -> None:
+        """No-op: unlike LocalEmbeddingService, there's no background model
+        weight load to kick off here (the constructor just opens an httpx
+        client against an already-running Ollama server). Exists only so
+        callers that unconditionally call ``.start()`` on whichever embedder
+        they were given (see apps/api/main.py) work regardless of provider."""
+
     def probe_dimension(self) -> int:
         """One embedding call's vector length, for sizing the pgvector column
         when nothing is indexed yet -- mirrors LocalEmbeddingService's probe

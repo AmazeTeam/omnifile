@@ -82,5 +82,23 @@ export function createMockClient(overrides: MockClientOverrides = {}): OmniFileA
 
       return { deltas: run(), answer };
     },
+
+    // No chat fixtures -- these three are always overridden by the real
+    // implementations in index.ts (chats need real persistence to be
+    // meaningful at all), same treatment ask/getBackendHealth already get.
+    // Stubbed here only so this object satisfies OmniFileApiClient's type.
+    async listChats() {
+      await wait();
+      return [];
+    },
+
+    async getChatMessages() {
+      await wait();
+      return [];
+    },
+
+    async deleteChat() {
+      await wait();
+    },
   };
 }

@@ -423,7 +423,7 @@ export function SettingsPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="border-b border-border/60 px-6 py-3">
+      <div className="bg-background border-b border-border/60 px-6 py-3">
         <h1 className="text-sm font-medium text-foreground">Settings</h1>
       </div>
 

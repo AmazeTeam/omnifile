@@ -2,6 +2,8 @@ import type {
   Answer,
   AnswerDelta,
   BackendHealth,
+  ChatMessage,
+  ChatSummary,
   LibrarySource,
   SearchResult,
   SearchStrategy,
@@ -19,6 +21,11 @@ export interface AskOptions {
   topK?: number;
   /** Aborts the in-flight request -- Ask's Stop/Esc cancellation. */
   signal?: AbortSignal;
+  /** Client-generated (crypto.randomUUID()) -- the same id for every message
+   * in one chat, so the backend can fold prior turns into the prompt and
+   * persist this exchange under it. Always required: use-ask.ts mints one
+   * before the first message of a new chat. */
+  chatId: string;
 }
 
 /** Mirrors AnswerService.stream()'s shape in generation/application/answer_service.py. */
@@ -43,5 +50,8 @@ export interface OmniFileApiClient {
   listSources(): Promise<LibrarySource[]>;
   indexFolder(path: string): Promise<LibrarySource>;
   search(query: string, opts?: SearchOptions): Promise<SearchResult[]>;
-  ask(question: string, opts?: AskOptions): Promise<StreamedAnswer>;
+  ask(question: string, opts: AskOptions): Promise<StreamedAnswer>;
+  listChats(): Promise<ChatSummary[]>;
+  getChatMessages(chatId: string): Promise<ChatMessage[]>;
+  deleteChat(chatId: string): Promise<void>;
 }

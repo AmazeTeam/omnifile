@@ -14,6 +14,7 @@ from fastapi import Request
 if TYPE_CHECKING:
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import IImageJobQueue, IJobQueue
+    from omnifile.modules.conversation.contracts.chat_store import ChatStore
     from omnifile.modules.generation.application.answer_service import AnswerService
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
@@ -56,3 +57,7 @@ def get_vector_store(request: Request) -> "IVectorStore":
 
 def get_worker_config(request: Request) -> "WorkerConfig":
     return request.app.state.worker_config
+
+
+def get_chat_store(request: Request) -> "ChatStore":
+    return request.app.state.chat_store

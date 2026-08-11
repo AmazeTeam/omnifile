@@ -1,6 +1,5 @@
 from unittest.mock import patch
 
-from omnifile.modules.embedding.infrastructure import local_embedding
 from omnifile.modules.embedding.infrastructure.local_embedding import LocalEmbeddingService
 
 
@@ -14,8 +13,12 @@ class _FakeVector:
 
 
 def test_local_embedding_generation():
-    # REVIEW FIX (#11): mock SentenceTransformer so the test is hermetic (no downloads / network)
-    with patch.object(local_embedding, "SentenceTransformer") as MockST:
+    # REVIEW FIX (#11): mock SentenceTransformer so the test is hermetic (no downloads / network).
+    # Patched at its source (sentence_transformers.SentenceTransformer), not as a
+    # local_embedding module attribute: the import now lives inside _load() (deferred to the
+    # background thread, see local_embedding.py) rather than at module level, so there is no
+    # such attribute to patch there anymore.
+    with patch("sentence_transformers.SentenceTransformer") as MockST:
         MockST.return_value.encode.return_value = [_FakeVector([0.1, 0.2, 0.3])]
 
         service = LocalEmbeddingService("dummy-model")

@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from omnifile.apps.api.routes.ask import router as ask_router
+from omnifile.apps.api.routes.chats import router as chats_router
 from omnifile.apps.api.routes.indexing import router as indexing_router
 from omnifile.apps.api.routes.ollama import router as ollama_router
 from omnifile.apps.api.routes.organize import router as organize_router
@@ -60,18 +61,24 @@ _DEV_ORIGINS = [
 ]
 
 
-def _resolve_vector_dimension(database_url: str, embedder) -> int:
+def _resolve_vector_dimension(
+    database_url: str, embedding_model_name: str, embedder=None
+) -> int:
     """The vectors table's real column width if it already exists (cheap,
-    no model load); only falls back to probing the embedder (what
-    retrieval's own factory does) for a database nothing has indexed into
-    yet. Avoids loading the embedding model a second time in the common
-    case -- app.state.search_service already loaded it once.
+    no model load); only falls back to probing the embedder for a database
+    nothing has indexed into yet -- a fresh install with no vectors table.
 
-    Takes the already-built embedder (not a model name) so the probe fallback
-    works identically for either provider (local sentence-transformers or
-    Ollama) -- it was hardcoded to LocalEmbeddingService before, which would
-    have loaded the wrong model's dimension for an Ollama-configured install
-    with nothing indexed yet."""
+    ``embedder`` lets the caller pass the one shared, already-(background-)
+    loading instance instead of this constructing its own: LocalEmbeddingService
+    now loads its weights on a background thread and blocks inside .embed()
+    until ready (see local_embedding.py), so probing a *second*, independent
+    instance here would mean loading the whole model twice into RAM for no
+    reason. Passing the actual configured embedder also makes the probe
+    provider-agnostic -- without it, a fresh, nothing-indexed-yet install
+    configured for Ollama would get the *local* model's dimension instead of
+    Ollama's, since the fallback below always constructs a
+    LocalEmbeddingService. Only reached when the caller has no shared
+    instance to hand in (e.g. a standalone script)."""
     import psycopg
 
     try:
@@ -85,6 +92,12 @@ def _resolve_vector_dimension(database_url: str, embedder) -> int:
     except Exception:  # noqa: BLE001 - table doesn't exist yet; fall through to probing
         pass
 
+    if embedder is None:
+        from omnifile.modules.embedding.infrastructure.local_embedding import (
+            LocalEmbeddingService,
+        )
+
+        embedder = LocalEmbeddingService(embedding_model_name)
     return len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector)
 
 
@@ -134,6 +147,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ExtractedImagesQueue,
         JobsBuffer,
     )
+    from omnifile.modules.conversation.infrastructure.postgres_chat_store import (
+        PostgresChatStore,
+    )
     from omnifile.modules.embedding.application.factory import build_embedder
     from omnifile.modules.generation.application.factory import build_answer_service
     from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
@@ -172,26 +188,48 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # route's module docstring for why this is polled state, not a DB table.
     app.state.model_pull_status = {}
 
-    # Build the embedder once and share it: the search service needs it anyway,
-    # and the (test-mode) benchmark reuses this exact instance instead of loading
-    # the model a second time into memory.
-    app.state.embedder = build_embedder(embedding_config)
+    # Constructed with autostart=False (for the local provider -- Ollama has
+    # no such load to defer, see build_embedder's docstring): this object is
+    # needed *now*, as a reference every factory below wires in, but its
+    # background load should not start until every other synchronous,
+    # import-heavy step below (build_answer_service's first `import openai`,
+    # several DB connections) is done. CPython's GIL means a background
+    # thread doesn't get real parallelism during import-heavy work --
+    # starting the load before that other heavy synchronous work just makes
+    # both slower fighting over the GIL (measured ~18s in testing) instead
+    # of the load truly running alongside a near-instant "Application
+    # startup complete". .start() is called once, right before yield, below.
+    app.state.embedder = build_embedder(embedding_config, autostart=False)
+    # Built here, once, and shared -- passing it into both factories below
+    # avoids each one independently probing the embedder for its output
+    # dimension (which would otherwise mean two separate PgVectorStore
+    # instances *and* the first probe blocking on the embedder's background
+    # load). If the vectors table doesn't exist yet (fresh install),
+    # _resolve_vector_dimension falls back to embedder.embed(), which
+    # transparently starts the load right here instead -- correct either
+    # way, just not optimized for that one-time case.
+    app.state.vector_store = PgVectorStore(
+        dimension=_resolve_vector_dimension(
+            worker_config.metadata_database_url,
+            embedding_config.model,
+            embedder=app.state.embedder,
+        ),
+        database_url=worker_config.metadata_database_url,
+        embedding_model=embedding_config.model,
+    )
     app.state.search_service = build_search_service(
-        worker_config, retrieval_config, embedder=app.state.embedder
+        worker_config,
+        retrieval_config,
+        embedder=app.state.embedder,
+        vector_store=app.state.vector_store,
     )
     app.state.metadata_db = PostgresMetadataDB(worker_config.metadata_database_url)
+    app.state.chat_store = PostgresChatStore(worker_config.metadata_database_url)
     app.state.chunk_store = PostgresChunkStore(worker_config.metadata_database_url)
     app.state.jobs_queue = JobsBuffer(worker_config.metadata_database_url)
     # Read-only here: Library reports which documents completed with an image
     # that permanently failed analysis. The pipeline owns writing to it.
     app.state.image_queue = ExtractedImagesQueue(worker_config.metadata_database_url)
-    app.state.vector_store = PgVectorStore(
-        dimension=_resolve_vector_dimension(
-            worker_config.metadata_database_url, app.state.embedder
-        ),
-        database_url=worker_config.metadata_database_url,
-        embedding_model=embedding_config.model,
-    )
     # Prompt-injection defences are ON, always, unless a test-mode build is
     # explicitly demoing the vulnerable path. The flag only decides whether the
     # Settings toggle is *offered*; hardening itself starts enabled either way,
@@ -210,6 +248,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         search_service=app.state.search_service,
         metadata_db=app.state.metadata_db,
         hardened=app.state.prompt_hardening,
+        chat_store=app.state.chat_store,
     )
     # embedder AND image_config reused, not rebuilt: without passing them
     # explicitly, the engine's own factory would construct its own hardcoded
@@ -228,6 +267,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         metadata_db=app.state.metadata_db,
         embedder=app.state.embedder,
         image_config=app.state.image_config,
+        vector_store=app.state.vector_store,
     )
 
     # Corpus evaluation (test mode only -- the router is registered below just
@@ -260,6 +300,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     logger.info("apps/api ready: search, answer, and indexing engine wired.")
 
+    # Everything synchronous and import-heavy is done -- now start the actual
+    # background model load, with nothing left to contend with it for the
+    # GIL. A no-op if the vector-dimension fallback above already started it.
+    app.state.embedder.start()
+
     yield
 
 
@@ -284,6 +329,7 @@ def health() -> dict[str, bool]:
 
 app.include_router(search_router)
 app.include_router(ask_router)
+app.include_router(chats_router)
 app.include_router(indexing_router)
 app.include_router(settings_router)
 app.include_router(organize_router)

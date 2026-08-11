@@ -62,6 +62,40 @@ class SearchResultOut(BaseModel):
 class AskRequest(BaseModel):
     question: str
     topK: int = 5
+    # Client-generated (crypto.randomUUID()) -- the frontend mints one for a
+    # brand-new chat and reuses it for every later message in that chat, no
+    # server round-trip needed before the first question. AnswerService uses
+    # it to fold prior turns from the same chat into the prompt and to
+    # persist this exchange once it completes.
+    chatId: str
+
+
+class CitationOut(BaseModel):
+    marker: str
+    vectorId: int
+    jobId: str
+    path: Optional[str] = None
+    pageNumber: Optional[int] = None
+    sectionTitle: Optional[str] = None
+    score: float = 0.0
+
+
+class ChatSummaryOut(BaseModel):
+    """One row in the chat tray -- GET /chats."""
+
+    id: str
+    title: str
+    createdAt: str
+    updatedAt: str
+
+
+class ChatMessageOut(BaseModel):
+    """One persisted turn -- GET /chats/{id}/messages."""
+
+    role: str
+    text: str
+    citations: list[CitationOut] = []
+    createdAt: str
 
 
 Provider = Literal["groq", "ollama"]

@@ -26,6 +26,16 @@ function clampNavWidth(width: number): number {
   return Math.min(NAV_WIDTH_MAX, Math.max(NAV_WIDTH_MIN, width));
 }
 
+/** Ask's chat tray, mirrored from the nav rail's own width scale/collapse
+ * model (ChatTray.tsx) -- same reasoning, opposite edge of the window. */
+export const CHAT_TRAY_WIDTH_MIN = 200;
+export const CHAT_TRAY_WIDTH_MAX = 360;
+export const CHAT_TRAY_WIDTH_DEFAULT = 260;
+
+function clampChatTrayWidth(width: number): number {
+  return Math.min(CHAT_TRAY_WIDTH_MAX, Math.max(CHAT_TRAY_WIDTH_MIN, width));
+}
+
 function stepZoom(current: number, direction: 1 | -1): number {
   // Nearest defined step, so a persisted value from an older ladder still
   // moves sensibly instead of getting stuck.
@@ -45,6 +55,11 @@ interface UIState {
   /** Expanded-state width in px, drag-resized from the rail's right edge. */
   navWidth: number;
   setNavWidth: (width: number) => void;
+
+  chatTrayCollapsed: boolean;
+  toggleChatTray: () => void;
+  chatTrayWidth: number;
+  setChatTrayWidth: (width: number) => void;
 
   commandPaletteOpen: boolean;
   setCommandPaletteOpen: (open: boolean) => void;
@@ -73,6 +88,11 @@ export const useUIStore = create<UIState>()(
       navWidth: NAV_WIDTH_DEFAULT,
       setNavWidth: (width) => set({ navWidth: clampNavWidth(width) }),
 
+      chatTrayCollapsed: false,
+      toggleChatTray: () => set((s) => ({ chatTrayCollapsed: !s.chatTrayCollapsed })),
+      chatTrayWidth: CHAT_TRAY_WIDTH_DEFAULT,
+      setChatTrayWidth: (width) => set({ chatTrayWidth: clampChatTrayWidth(width) }),
+
       commandPaletteOpen: false,
       setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 
@@ -95,6 +115,8 @@ export const useUIStore = create<UIState>()(
       partialize: (state) => ({
         navCollapsed: state.navCollapsed,
         navWidth: state.navWidth,
+        chatTrayCollapsed: state.chatTrayCollapsed,
+        chatTrayWidth: state.chatTrayWidth,
         zoom: state.zoom,
         typography: state.typography,
       }),
