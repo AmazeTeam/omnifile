@@ -1,6 +1,14 @@
 import { useState } from "react";
-import { ChevronDownIcon, ImageOffIcon, Loader2Icon, RefreshCwIcon, XIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ImageOffIcon,
+  Loader2Icon,
+  PlayIcon,
+  RefreshCwIcon,
+  XIcon,
+} from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/shared/icon-button";
 import { StatusBadge } from "@/components/shared/status-badge";
 import type { LibrarySource } from "@/lib/api";
@@ -85,6 +93,11 @@ export function LibrarySourceRow({
                 Queued
               </StatusBadge>
             )}
+            {source.health === "pending" && (
+              <StatusBadge tone="neutral" className="shrink-0">
+                Not started
+              </StatusBadge>
+            )}
             {source.health === "failed" && (
               <StatusBadge tone="danger" className="shrink-0">
                 Failed
@@ -153,14 +166,28 @@ export function LibrarySourceRow({
           )}
 
           <div className="flex items-center gap-1">
-            <IconButton
-              label="Sync now"
-              size="icon-sm"
-              onClick={onSync}
-              disabled={busy || source.health === "indexing" || source.health === "queued"}
-            >
-              <RefreshCwIcon aria-hidden="true" />
-            </IconButton>
+            {/* Pending's first-ever start reuses the same onSync handler
+                (useLibrary's sync()) that re-indexing an already-indexed
+                source uses -- both resolve to "start now, or queue if the
+                engine is busy," which is exactly what a first start needs
+                too. A text button here, not the icon-only Sync button below
+                (hidden for this state): this is the primary action on this
+                row, not a secondary one. */}
+            {source.health === "pending" ? (
+              <Button size="sm" onClick={onSync} disabled={busy} className="gap-1.5">
+                <PlayIcon className="size-3.5" aria-hidden="true" />
+                Start indexing
+              </Button>
+            ) : (
+              <IconButton
+                label="Sync now"
+                size="icon-sm"
+                onClick={onSync}
+                disabled={busy || source.health === "indexing" || source.health === "queued"}
+              >
+                <RefreshCwIcon aria-hidden="true" />
+              </IconButton>
+            )}
             <IconButton
               label={busy ? "Removing folder" : "Remove folder"}
               size="icon-sm"

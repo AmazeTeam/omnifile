@@ -117,6 +117,18 @@ class ImageWorker:
         self._chunk_store = chunk_store
         self._vector_store = vector_store
 
+    def set_vision_client(self, vision_client: "IVisionClient") -> None:
+        """Swap the VLM client this worker's already-running threads use.
+
+        A plain attribute reassignment, not a lock -- a thread mid-``run_once()``
+        already holds whatever ``self._vision`` was at the moment it read it, so
+        this is effectively atomic under the GIL, same reasoning as
+        ``apps/api/routes/settings.py``'s ``_rebuild_answer_service``. Lets a
+        Settings VLM change reach the already-running indexing engine instead
+        of only taking effect on the next backend start.
+        """
+        self._vision = vision_client
+
     def run_once(self) -> bool:
         """Process one image if available: standalone jobs first, then extracted
         images. Returns True if one was claimed and handled (success or recorded

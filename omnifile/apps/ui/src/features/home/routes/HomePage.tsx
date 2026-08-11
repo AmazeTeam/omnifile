@@ -401,6 +401,7 @@ function DesktopStatus({ backendDown }: { backendDown: boolean }) {
 
   const indexingCount = sources.filter((s) => s.health === "indexing").length;
   const failedSourceCount = sources.filter((s) => s.health === "failed").length;
+  const pendingCount = sources.filter((s) => s.health === "pending").length;
   const documentsTotal = sources.reduce((sum, s) => sum + (s.documentCount ?? 0), 0);
   const lastSyncedIso = sources
     .map((s) => s.lastIndexedAt)
@@ -408,13 +409,26 @@ function DesktopStatus({ backendDown }: { backendDown: boolean }) {
     .sort()
     .at(-1);
 
+  // pendingCount checked last: a folder just picked, not yet started (see
+  // SourceHealth's "pending" comment), isn't "up to date" -- it hasn't been
+  // indexed at all yet, and saying otherwise here would contradict Library's
+  // own "Not started" badge for the same source.
   const libraryStatus =
     indexingCount > 0
       ? `${indexingCount} indexing`
       : failedSourceCount > 0
         ? `${failedSourceCount} failed`
-        : "All libraries are up to date";
-  const libraryTone = indexingCount > 0 ? "neutral" : failedSourceCount > 0 ? "danger" : "success";
+        : pendingCount > 0
+          ? `${pendingCount} not started`
+          : "All libraries are up to date";
+  const libraryTone =
+    indexingCount > 0
+      ? "neutral"
+      : failedSourceCount > 0
+        ? "danger"
+        : pendingCount > 0
+          ? "neutral"
+          : "success";
 
   return (
     <div className="flex flex-col gap-8">

@@ -18,16 +18,20 @@ reset to hardcoded defaults on every startup.
 Scope:
     - LLM (GenerationConfig) and VLM (ImageAnalysisConfig): both provider/
       model/base_url are live-changeable. LLM's change rebuilds the running
-      AnswerService immediately; VLM's does NOT rebuild the already-running
-      indexing engine (see apps/api/main.py's own comment on why) -- it
-      takes effect on the backend's next start, which _settings_out reports
-      via nothing special: the UI states this in copy, not a flag, since
-      it's true of every VLM change unconditionally.
-    - Embedding (EmbeddingConfig): deliberately NOT part of this same
-      live-apply path. Changing it invalidates every existing vector (a
-      fixed pgvector column width), so /settings/embedding refuses the
-      change outright (409) unless the index is currently empty, rather than
-      silently producing dimension-mismatched search results.
+      AnswerService immediately; VLM's calls
+      TextIndexingEngine.update_vision_client so the already-running indexing
+      engine picks it up too (was previously frozen at the engine's
+      construction time until the backend's next start -- see
+      docs/CHANGELOG.md, "VLM/embedding settings now reach the running
+      indexing engine").
+    - Embedding (EmbeddingConfig): deliberately NOT part of the same
+      unconditional live-apply path LLM/VLM get. Changing it invalidates
+      every existing vector (a fixed pgvector column width), so
+      /settings/embedding refuses the change outright (409) unless the index
+      is currently empty. Once that guard passes, the change DOES reach the
+      running indexing engine's EmbeddingWorker too (update_embedder) --
+      safe specifically because the guard guarantees no in-flight job or
+      existing vector row could mismatch the new model.
 """
 from __future__ import annotations
 
@@ -56,6 +60,9 @@ def get_settings(request: Request) -> SettingsOut:
 def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
     from omnifile.config.generation import GenerationConfig
     from omnifile.config.image_analysis import ImageAnalysisConfig
+    from omnifile.modules.image_analysis.infrastructure.openai_vlm import (
+        OpenAICompatibleVisionClient,
+    )
 
     gen = request.app.state.generation_config
     provider: Provider = payload.provider or request.app.state.provider
@@ -121,6 +128,11 @@ def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
     request.app.state.image_config = new_img
     request.app.state.vlm_provider = vlm_provider
     _rebuild_answer_service(request)
+    # Reaches the already-running indexing engine, not just the next backend
+    # start -- see TextIndexingEngine.update_vision_client's docstring.
+    request.app.state.indexing_engine.update_vision_client(
+        OpenAICompatibleVisionClient(new_img)
+    )
     _persist_current_settings(request)
 
     logger.info(
@@ -232,6 +244,13 @@ def update_embedding_settings(
         request.app.state.retrieval_config,
         embedder=request.app.state.embedder,
     )
+    # Reaches the already-running indexing engine's EmbeddingWorker, not just
+    # the next backend start -- see TextIndexingEngine.update_embedder's
+    # docstring. Safe here specifically because the guard above already
+    # requires an empty index: no in-flight job holds a chunk embedded under
+    # the old model, and the vector store has no rows whose dimension could
+    # now mismatch.
+    request.app.state.indexing_engine.update_embedder(request.app.state.embedder)
     _persist_current_settings(request)
 
     logger.info(

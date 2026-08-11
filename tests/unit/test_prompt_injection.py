@@ -565,6 +565,12 @@ def _settings_request(demo_enabled: bool):
         search_service=None,
         metadata_db=None,
         answer_service=None,
+        # Stand-in for the real TextIndexingEngine -- update_settings calls
+        # update_vision_client on it unconditionally; this gate test isn't
+        # about that seam, so a no-op is enough (matches the port's own
+        # no-op default for engines that don't support live collaborator
+        # swaps -- see ITextIndexingEngine.update_vision_client).
+        indexing_engine=SimpleNamespace(update_vision_client=lambda *_a, **_kw: None),
         # No-op: this fixture is about the prompt-hardening gate, not
         # persistence -- see PostgresSettingsStore for the real thing.
         settings_store=SimpleNamespace(save=lambda *_a, **_kw: None),

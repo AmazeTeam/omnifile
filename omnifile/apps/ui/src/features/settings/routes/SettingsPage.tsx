@@ -30,6 +30,7 @@ import { CloudModeToggle } from "@/features/settings/components/CloudModeToggle"
 import { DriveConnectionCard } from "@/features/settings/components/DriveConnectionCard";
 import { MachineRecommendations } from "@/features/settings/components/MachineRecommendations";
 import { OllamaModelPicker } from "@/features/settings/components/OllamaModelPicker";
+import { listOllamaModels } from "@/lib/api/real-ollama";
 import { ZoomControl } from "@/features/settings/components/ZoomControl";
 import { useCloudAccount } from "@/features/settings/hooks/use-cloud-account";
 import {
@@ -229,6 +230,17 @@ export function SettingsPage() {
     queryFn: getSettings,
     enabled: !backendDown && settingsAvailable,
   });
+
+  // Shared across the LLM/VLM/Embedding Model fields' Ollama datalist below
+  // -- same queryKey OllamaModelPicker uses, so this doesn't add a second
+  // fetch, just a second reader of the same cached result. Desktop-only:
+  // cloud has no local machine to run Ollama on (see real-ollama.ts).
+  const ollamaModelsQuery = useQuery({
+    queryKey: ["ollama-models"],
+    queryFn: listOllamaModels,
+    enabled: !backendDown && !cloudModeEnabled,
+  });
+  const ollamaInstalledModelNames = ollamaModelsQuery.data?.models.map((m) => m.name) ?? [];
 
   // Adjusted during render (React's documented pattern for state derived
   // from a changing external value), not in an effect -- draft only needs
@@ -600,7 +612,13 @@ export function SettingsPage() {
                       key={draft.model}
                       defaultValue={draft.model}
                       onBlur={(e) => void save("model", { model: e.target.value })}
-                      list={draft.provider === "groq" ? "groq-model-presets" : undefined}
+                      list={
+                        draft.provider === "groq"
+                          ? "groq-model-presets"
+                          : draft.provider === "ollama"
+                            ? "ollama-installed-models"
+                            : undefined
+                      }
                       disabled={switchingProvider}
                       className="h-8 text-sm"
                     />
@@ -612,6 +630,18 @@ export function SettingsPage() {
                       </datalist>
                     )}
                   </Field>
+
+                  {/* Shared by all three Model fields' Ollama datalist below --
+                      one <datalist> id, referenced from LLM/VLM/Embedding's
+                      `list=` attribute, so a user typing/selecting a model
+                      autocompletes against what's actually installed rather
+                      than a hardcoded preset (Ollama has no fixed model
+                      catalog the way Groq does). */}
+                  <datalist id="ollama-installed-models">
+                    {ollamaInstalledModelNames.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
 
                   {draft.provider === "ollama" && (
                     <div className="flex flex-col gap-2 pl-[152px]">
@@ -741,7 +771,13 @@ export function SettingsPage() {
                       key={draft.vlmModel}
                       defaultValue={draft.vlmModel}
                       onBlur={(e) => void save("vlmModel", { vlmModel: e.target.value })}
-                      list={draft.vlmProvider === "groq" ? "groq-vlm-model-presets" : undefined}
+                      list={
+                        draft.vlmProvider === "groq"
+                          ? "groq-vlm-model-presets"
+                          : draft.vlmProvider === "ollama"
+                            ? "ollama-installed-models"
+                            : undefined
+                      }
                       disabled={switchingVlmProvider}
                       className="h-8 text-sm"
                     />
@@ -765,8 +801,8 @@ export function SettingsPage() {
                   )}
 
                   <p className="pl-[152px] text-[11px] leading-snug text-muted-foreground">
-                    Image analysis picks this up the next time the backend starts -- it doesn't
-                    rebuild a document indexing run already in progress.
+                    Applies immediately, including to a document indexing run already in
+                    progress -- the next image it analyzes uses this model.
                   </p>
 
                   <div className="mt-1 flex items-center gap-3">
@@ -848,6 +884,9 @@ export function SettingsPage() {
                       value={embeddingDraft.model}
                       onChange={(e) =>
                         setEmbeddingDraft({ ...embeddingDraft, model: e.target.value })
+                      }
+                      list={
+                        embeddingDraft.provider === "ollama" ? "ollama-installed-models" : undefined
                       }
                       disabled={embeddingLocked || embeddingSaving}
                       className="h-8 text-sm"

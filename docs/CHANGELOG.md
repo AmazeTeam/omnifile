@@ -7,6 +7,79 @@ commit for the full diff and reasoning.
 
 ---
 
+## VLM/embedding settings now reach the running indexing engine
+
+**Symptom:** changing the VLM model in Settings appeared to save (`GET
+/settings` reflected it, and it persisted across restarts), but the next
+image indexed — in an already-running or freshly-started job, same process —
+was still analyzed by the *previous* model. Confirmed live: setting the VLM
+model to a deliberately nonexistent name, then indexing a real test image,
+still produced a correct caption instead of the expected "model not found"
+error, proving the new setting was never actually used.
+
+**Root cause:** `apps/api/main.py`'s `lifespan()` builds `app.state.
+indexing_engine` exactly once at process startup, passing the `image_config`/
+`embedder` current at that moment into `build_text_indexing_engine()`. That
+factory constructs one shared `ImageWorker`/`EmbeddingWorker` per stage and
+wires each with a *fixed* `vision_client`/`embedder` reference at
+construction time. `POST /settings` was updating `app.state.image_config`
+(and, on `/settings/embedding`, `app.state.embedder`) but had no way to
+reach into the already-built `ImageWorker`/`EmbeddingWorker` sitting inside
+`app.state.indexing_engine` — the two were maintained as separate,
+disconnected copies of "the current VLM config" after the engine's
+construction. (This was previously documented as deliberate, not a bug — it
+wasn't correct: nothing about swapping the reference is unsafe, it just
+hadn't been wired up.)
+
+**Fix:** gave the indexing engine a live-swap seam, mirroring the existing
+`_rebuild_answer_service` pattern (a plain attribute reassignment is
+effectively atomic under the GIL — a thread mid-`run_once()` already holds
+whatever reference it read, so no lock or pause is needed):
+- `ImageWorker.set_vision_client()` / `EmbeddingWorker.set_embedder()` — swap
+  the one collaborator each worker holds.
+- `WorkerOrchestrator.find_stage(worker_type)` — locates the single shared
+  worker instance of a given stage (all of that stage's threads poll the
+  same instance) without tearing down and rebuilding the whole orchestrator.
+- `TextIndexingEngine.update_vision_client()` / `.update_embedder()` —
+  delegate through the orchestrator; added to the `ITextIndexingEngine` port
+  as non-abstract no-op defaults (same pattern as `pause`/`resume`), so an
+  engine implementation that cannot live-swap stays a valid port
+  implementation.
+- `apps/api/routes/settings.py`'s `update_settings` calls
+  `update_vision_client` after a VLM change; `update_embedding_settings`
+  calls `update_embedder` after rebuilding the embedder — safe there
+  specifically because that route's existing empty-index guard (409
+  otherwise) already guarantees no in-flight job or existing vector could
+  mismatch the new model's dimension.
+- Fixed two comments (`main.py`, `settings.py`) that documented the old
+  "takes effect on next start" behavior as intentional, and the frontend
+  copy under the VLM Model field that said the same thing
+  (`SettingsPage.tsx`).
+- **Also:** the LLM/VLM/Embedding Model fields now suggest every model
+  Ollama actually has installed (a shared `<datalist id="ollama-installed-
+  models">`, populated from the same `listOllamaModels()` query
+  `OllamaModelPicker` already fetches — one cached result, several readers)
+  instead of only validating whatever was typed against that list after the
+  fact. Groq's fields keep their own separate hardcoded-preset datalist
+  (Ollama has no fixed model catalog the way Groq does, so a real installed-
+  models list is the closer equivalent).
+
+**Verification:** unit tests for the touched modules pass; live-repeated the
+original reproduction (deliberately-wrong VLM model name, then index a real
+image) — now fails immediately with a real "model not found" error from
+Ollama instead of silently succeeding against the stale model, then repeated
+again with the correct model to confirm the same live-swap path succeeds
+too. `apps/api_cloud` was not touched: its settings route doesn't expose VLM
+changes at all yet, so this bug isn't reachable there today; the port-level
+fix is available to it automatically if that ever changes. Frontend: `tsc`,
+`lint`, `pnpm test`, and a live browser check against the real backend
+confirmed the Ollama datalist renders all 5 real installed models and is
+wired to the LLM/VLM Model fields (Embedding's field couldn't be exercised
+live without wiping a non-empty index, but the same ternary was verified
+resolves `undefined`/no-list correctly for the non-Ollama provider).
+
+---
+
 ## Ollama as a fully offline, user-selectable local runtime (LLM + VLM + embedding)
 
 Asked for: OmniFile working entirely offline through Ollama, with separate
@@ -43,11 +116,10 @@ touching the indexing pipeline.
   at startup instead of always building fresh dataclass defaults.
 - **VLM now exposed in `/settings` for the first time** (previously scoped
   to LLM + `RetrievalConfig.default_top_k` only). A VLM change updates
-  `app.state.image_config` and persists — but does **not** rebuild the
-  already-running `TextIndexingEngine` (confirmed by reading `main.py`: it's
-  built once at process start and reused for the process's lifetime). It
-  takes effect on the backend's *next* start; the Settings UI says so
-  explicitly rather than implying it's instant like the LLM card.
+  `app.state.image_config` and persists. *(At the time of this entry it did
+  not reach the already-running `TextIndexingEngine` until the backend's
+  next start — see "VLM/embedding settings now reach the running indexing
+  engine" above, which fixed that.)*
 - **Embedding gets a separate, stricter contract** (`/settings/embedding`,
   not folded into the shared `SettingsIn`/`SettingsOut`): changing the
   embedding model invalidates every existing vector (pgvector's column width

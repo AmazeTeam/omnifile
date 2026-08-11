@@ -138,7 +138,13 @@ export interface IndexRunStatus {
 // file.
 // ---------------------------------------------------------------------------
 
-export type SourceHealth = "up-to-date" | "indexing" | "failed" | "queued";
+// "pending": picked via the folder dialog but not yet started -- deliberately
+// not auto-started so the user has a chance to change Settings (LLM/VLM/
+// embedding provider) or IndexingControlPanel's worker/batch config first.
+// Distinct from "queued": queued means the engine is busy right now and this
+// run will start itself the moment it frees up; pending never starts on its
+// own, only on an explicit "Start indexing" click (see useLibrary.addFolder).
+export type SourceHealth = "up-to-date" | "indexing" | "failed" | "queued" | "pending";
 
 export interface LibraryFailedFile {
   path: string;

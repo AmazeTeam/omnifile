@@ -205,6 +205,38 @@ class TextIndexingEngine(ITextIndexingEngine):
         """Start claiming work again. Idempotent."""
         self._gate.resume()
 
+    def update_vision_client(self, vision_client) -> None:
+        """Swap the VLM client the running ImageWorker uses, live.
+
+        Lets a Settings VLM change take effect on this already-running engine
+        immediately, instead of only on the backend's next start -- see
+        ImageWorker.set_vision_client's docstring for why a plain
+        reassignment is safe without pausing. No-op if this engine was built
+        without an image-analysis stage (defensive; the factory always wires
+        one for the real desktop/cloud paths).
+        """
+        from omnifile.modules.image_analysis.application.image_worker import ImageWorker
+
+        worker = self._orchestrator.find_stage(ImageWorker)
+        if worker is not None:
+            worker.set_vision_client(vision_client)
+
+    def update_embedder(self, embedder) -> None:
+        """Swap the embedder the running EmbeddingWorker uses, live.
+
+        Same reasoning as ``update_vision_client``. Callers are responsible
+        for the embedding-dimension guard (see /settings/embedding's
+        empty-index check) -- this method only swaps the reference, it does
+        not validate compatibility with the existing vector store.
+        """
+        from omnifile.modules.text_indexing.application.stage_workers import (
+            EmbeddingWorker,
+        )
+
+        worker = self._orchestrator.find_stage(EmbeddingWorker)
+        if worker is not None:
+            worker.set_embedder(embedder)
+
     def status(self) -> dict:
         """Return a {job_status: count} snapshot plus whether discovery is finished."""
         counts = self._jobs.status_counts()

@@ -216,11 +216,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # LocalEmbeddingService/ImageAnalysisConfig() internally (its defaults
     # when neither is injected) -- silently ignoring the Ollama/local choice
     # made above for every real indexing job. This engine instance is reused
-    # for the lifetime of the process (see docstring below the app object):
-    # a later /settings VLM change updates app.state.image_config for the
-    # NEXT backend start, not this already-running engine -- stated
-    # deliberately, not a bug, since rebuilding a live TextIndexingEngine
-    # mid-run is out of scope here (see docs/CHANGELOG.md).
+    # for the lifetime of the process (see docstring below the app object).
+    # A later /settings VLM (or, once its empty-index guard passes,
+    # embedding) change does NOT need a backend restart to reach this
+    # engine: apps/api/routes/settings.py calls
+    # TextIndexingEngine.update_vision_client/update_embedder on it directly
+    # -- see docs/CHANGELOG.md, "VLM/embedding settings now reach the
+    # running indexing engine".
     app.state.indexing_engine = build_text_indexing_engine(
         worker_config,
         metadata_db=app.state.metadata_db,

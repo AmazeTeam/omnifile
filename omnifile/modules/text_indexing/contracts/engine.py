@@ -56,6 +56,21 @@ class ITextIndexingEngine(ABC):
         """Resume admitting work. Idempotent; see ``pause``."""
         return None
 
+    def update_vision_client(self, vision_client) -> None:
+        """Swap the VLM client an already-running engine uses, live.
+
+        Lets a Settings VLM change reach an in-progress or already-started
+        indexing run instead of only the next backend start. Concrete no-op
+        default so an engine that cannot live-swap collaborators is still a
+        valid implementation of this port; the real one overrides it.
+        """
+        return None
+
+    def update_embedder(self, embedder) -> None:
+        """Swap the embedder an already-running engine uses, live. See
+        ``update_vision_client``; same no-op-default reasoning."""
+        return None
+
     @abstractmethod
     def status(self) -> dict:
         """Return a {job_status: count} snapshot of the run for monitoring.

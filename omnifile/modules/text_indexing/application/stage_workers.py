@@ -501,6 +501,14 @@ class EmbeddingWorker:
         self._embedder = embedder
         self._config = config
 
+    def set_embedder(self, embedder: "EmbeddingService") -> None:
+        """Swap the embedder this worker's already-running threads use.
+
+        Same GIL-atomic reasoning as ``ImageWorker.set_vision_client`` --
+        see that method's docstring.
+        """
+        self._embedder = embedder
+
     def run_once(self) -> bool:
         """Process exactly one queued embedding job, if available."""
         job = self._jobs.claim_next(

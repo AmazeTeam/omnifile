@@ -29,8 +29,14 @@ export function useHasIndexedContent(): { hasContent: boolean; isLoading: boolea
     const done = cloud.status?.counts?.done ?? 0;
     return { hasContent: done > 0, isLoading: cloud.isLoadingStatus };
   }
+  // "pending" sources are excluded: a folder that's only been picked, not
+  // started (see SourceHealth's "pending" comment), has nothing to search or
+  // ask over yet -- counting it here would suppress the empty state for a
+  // folder that may sit unindexed for a while if the user is still changing
+  // Settings first.
+  const startedSources = sources.filter((s) => s.health !== "pending");
   return {
-    hasContent: indexed.count > 0 || sources.length > 0,
-    isLoading: indexed.isLoading && sources.length === 0,
+    hasContent: indexed.count > 0 || startedSources.length > 0,
+    isLoading: indexed.isLoading && startedSources.length === 0,
   };
 }
