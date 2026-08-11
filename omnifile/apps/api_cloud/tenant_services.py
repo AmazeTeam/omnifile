@@ -96,11 +96,15 @@ class TenantServiceRegistry:
         from omnifile.modules.conversation.infrastructure.postgres_chat_store import (
             PostgresChatStore,
         )
+        from omnifile.modules.embedding.infrastructure.local_embedding import (
+            LocalEmbeddingService,
+        )
         from omnifile.modules.generation.application.factory import build_answer_service
         from omnifile.modules.metadata_storage.infrastructure.postgres import (
             PostgresMetadataDB,
         )
         from omnifile.modules.retrieval.application.factory import build_search_service
+        from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
         from omnifile.modules.text_indexing.application.factory import (
             build_text_indexing_engine,
         )
@@ -127,8 +131,32 @@ class TenantServiceRegistry:
         # metadata_db above.
         chat_store = PostgresChatStore(tenant_db_url)
 
-        search_service = build_search_service(worker_config, retrieval_config)
-        indexing_engine = build_text_indexing_engine(worker_config, metadata_db=metadata_db)
+        # Built once and shared with both factories below, same reason
+        # apps/api/main.py's lifespan shares its own: LocalEmbeddingService
+        # loads its weights on a background thread and blocks inside
+        # .embed() until ready (see local_embedding.py) -- passing one
+        # shared instance into both means this tenant's first search/index
+        # call pays that wait once, not twice from two independently-loaded
+        # models. Unlike apps/api/main.py's lifespan, there's no fast path
+        # here to resolve the vector dimension without the model (no schema
+        # check against an existing vectors table for this tenant), so this
+        # always needs the model loaded right away -- this whole _build()
+        # already only runs lazily, on a tenant's first request, not at
+        # process startup, so there is no "app launch" moment to protect it
+        # from here the way there is on desktop.
+        embedder = LocalEmbeddingService(worker_config.embedding_model_name)
+        vector_store = PgVectorStore(
+            dimension=len(embedder.embed([{"chunk_id": 0, "text": "probe"}], "probe")[0].vector),
+            database_url=tenant_db_url,
+            embedding_model=worker_config.embedding_model_name,
+        )
+
+        search_service = build_search_service(
+            worker_config, retrieval_config, embedder=embedder, vector_store=vector_store
+        )
+        indexing_engine = build_text_indexing_engine(
+            worker_config, metadata_db=metadata_db, embedder=embedder, vector_store=vector_store
+        )
         # Reuses the search_service just built rather than letting
         # build_answer_service construct its own -- one embedding model load,
         # not two, matching apps/api/main.py's existing lifespan pattern.
