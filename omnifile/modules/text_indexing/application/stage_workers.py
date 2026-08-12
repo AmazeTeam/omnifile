@@ -623,6 +623,19 @@ class StorageWorker:
         self._vector_store = vector_store
         self._config = config
 
+    def set_vector_store(self, vector_store: "IVectorStore") -> None:
+        """Swap the vector store this worker's already-running threads use.
+
+        Same GIL-atomic reasoning as ``EmbeddingWorker.set_embedder`` /
+        ``ImageWorker.set_vision_client``. Exists because an embedding-model
+        change (see /settings/embedding) also swaps the embedder -- without
+        this, StorageWorker would keep writing new-dimension vectors into
+        the *old* PgVectorStore instance, which still has the old dimension
+        cached (even though the underlying table's column was already
+        widened), and every write would fail with a dimension mismatch.
+        """
+        self._vector_store = vector_store
+
     def run_once(self) -> bool:
         """Process exactly one queued storage job, if available."""
         job = self._jobs.claim_next(

@@ -227,7 +227,10 @@ class TextIndexingEngine(ITextIndexingEngine):
         Same reasoning as ``update_vision_client``. Callers are responsible
         for the embedding-dimension guard (see /settings/embedding's
         empty-index check) -- this method only swaps the reference, it does
-        not validate compatibility with the existing vector store.
+        not validate compatibility with the existing vector store. See
+        ``update_vector_store`` below -- an embedding-model change needs
+        both calls, not just this one, or StorageWorker keeps writing
+        through a PgVectorStore instance with the old dimension cached.
         """
         from omnifile.modules.text_indexing.application.stage_workers import (
             EmbeddingWorker,
@@ -236,6 +239,26 @@ class TextIndexingEngine(ITextIndexingEngine):
         worker = self._orchestrator.find_stage(EmbeddingWorker)
         if worker is not None:
             worker.set_embedder(embedder)
+
+    def update_vector_store(self, vector_store) -> None:
+        """Swap the vector store the running StorageWorker uses, live.
+
+        Same reasoning as ``update_embedder``. Must be called alongside it
+        whenever the embedding model changes: StorageWorker's own
+        PgVectorStore instance has the *old* dimension cached in memory
+        even after the underlying table's column has been widened by a
+        freshly-constructed PgVectorStore elsewhere (see
+        /settings/embedding) -- without this, every subsequent vector write
+        fails with a dimension mismatch instead of silently corrupting
+        anything, but it still fails.
+        """
+        from omnifile.modules.text_indexing.application.stage_workers import (
+            StorageWorker,
+        )
+
+        worker = self._orchestrator.find_stage(StorageWorker)
+        if worker is not None:
+            worker.set_vector_store(vector_store)
 
     def status(self) -> dict:
         """Return a {job_status: count} snapshot plus whether discovery is finished."""
