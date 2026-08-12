@@ -1,3 +1,5 @@
+use tauri::Manager;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
@@ -17,6 +19,19 @@ pub fn run() {
             .level(log::LevelFilter::Info)
             .build(),
         )?;
+      }
+      // tauri.conf.json's `"maximized": true` only sizes the window to the
+      // work-area dimensions at creation -- with decorations:false it does
+      // NOT reliably trigger a real OS-level maximize on Windows, which is
+      // what makes DWM compensate for the invisible resize border so the
+      // window's visible edge actually sits flush against the screen edge.
+      // Without that compensation the window merely *looks* full-screen
+      // while sitting a few px short of the top/right edge, which is why
+      // hovering the true screen corner misses the custom close button in
+      // TitleBar.tsx. Calling maximize() explicitly here goes through the
+      // real native maximize path instead.
+      if let Some(window) = app.get_webview_window("main") {
+        window.maximize()?;
       }
       Ok(())
     })
