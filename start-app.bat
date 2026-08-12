@@ -6,7 +6,7 @@ REM Postgres is assumed to already be running as a native service.
 set "REPO_ROOT=%~dp0"
 
 echo Starting backend on http://127.0.0.1:8000 ...
-start "OmniFile Backend" cmd /k "cd /d "%REPO_ROOT%" && "D:\miniconda3\envs\omnifile\python.exe" -m uvicorn omnifile.apps.api.main:app --port 8000"
+start "OmniFile Backend" cmd /k "cd /d "%REPO_ROOT%" && python -m uvicorn omnifile.apps.api.main:app --port 8000"
 
 echo Starting desktop app ...
 start "OmniFile Desktop" cmd /k "cd /d "%REPO_ROOT%omnifile\apps\ui" && pnpm tauri dev"
