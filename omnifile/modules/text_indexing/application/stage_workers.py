@@ -43,6 +43,7 @@ from omnifile.modules.shared.schemas import (
 from omnifile.modules.extractor.contracts.extractor import Extractor  # noqa: F401  (typing)
 
 if TYPE_CHECKING:
+    from omnifile.config.omni import OmniPricingConfig
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import (
         IArtifactBuffer,
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
     from omnifile.modules.extractor.domain.extraction_orchestrator import (
         ExtractionOrchestrator,
     )
+    from omnifile.modules.licensing.contracts.license_store import LicenseStore
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.storage.contracts.vector_store import IVectorStore
@@ -100,6 +102,45 @@ def _parse_dt(value):
         return datetime.fromisoformat(value)
     except (TypeError, ValueError):
         return None
+
+
+def _ensure_omni_reserved(
+    license_store: "LicenseStore | None",
+    pricing: "OmniPricingConfig | None",
+    chunks_buffer: "IArtifactBuffer",
+    job_id: str,
+) -> bool:
+    """Charge this job's Omni cost against the balance, iff a LicenseStore is
+    wired in. Returns True when it's fine to proceed (no license_store --
+    metering disabled, same as every other optional collaborator in this
+    module; cost is 0 -- nothing to charge; or the reservation succeeded),
+    False when the balance can't cover it.
+
+    Idempotent (LicenseStore.ensure_reserved), so calling this at the top of
+    BOTH EmbeddingWorker.run_once and StorageWorker.run_once is cheap and
+    correct: whichever one runs first does the real reservation, the other
+    finds the existing omni_usage row and no-ops. This is what makes a
+    storage-stage retry (which resumes at QUEUED_STORE, skipping
+    EmbeddingWorker entirely -- see error_policies._STAGE_REQUEUE) safe even
+    after a prior storage failure refunded the charge.
+
+    Cost is computed from what's actually in chunks_buffer right now -- on a
+    re-index that only touched some pages, that's already just the new/
+    changed work (see ExtractionWorker.run_once's page-skip machinery), so
+    unchanged content is never re-charged (task §8).
+    """
+    if license_store is None:
+        return True
+
+    from omnifile.modules.licensing.domain.omni_cost import calculate_omni_cost
+
+    rows = chunks_buffer.get_by_job_id(job_id)
+    text_chunks = sum(1 for r in rows if r.get("image_index", -1) == -1)
+    image_count = len({r["image_index"] for r in rows if r.get("image_index", -1) >= 0})
+    cost = calculate_omni_cost(text_chunks, image_count, pricing)
+    if cost == 0:
+        return True
+    return license_store.ensure_reserved(job_id, text_chunks, image_count, cost)
 
 
 class ExtractionWorker:
@@ -494,12 +535,20 @@ class EmbeddingWorker:
         vector_buffer: "IArtifactBuffer",
         embedder: "EmbeddingService",
         config: "WorkerConfig",
+        license_store: "LicenseStore | None" = None,
+        pricing: "OmniPricingConfig | None" = None,
     ) -> None:
         self._jobs = jobs
         self._chunks_buffer = chunks_buffer
         self._vector_buffer = vector_buffer
         self._embedder = embedder
         self._config = config
+        # Optional, like every other collaborator here: omitted means Omni
+        # metering is disabled entirely (e.g. direct unit-test construction),
+        # matching ExtractionWorker's own optional-collaborator convention.
+        # See docs/task - omni accounting.md.
+        self._license_store = license_store
+        self._pricing = pricing
 
     def set_embedder(self, embedder: "EmbeddingService") -> None:
         """Swap the embedder this worker's already-running threads use.
@@ -520,6 +569,21 @@ class EmbeddingWorker:
         job_id = job["job_id"]
 
         try:
+            # Chunk/image counts (and thus Omni cost) are fully known now --
+            # this is the first point every job type (barrier-released
+            # documents AND standalone images) converges with its final
+            # chunks_buffer contents. Gate here, before any embedding work is
+            # spent, so a rejected file never partially indexes (task §5).
+            if not _ensure_omni_reserved(
+                self._license_store, self._pricing, self._chunks_buffer, job_id
+            ):
+                self._fail(
+                    job_id,
+                    codes.ERR_INSUFFICIENT_OMNI_ALLOWANCE,
+                    "Insufficient Omni allowance.",
+                )
+                return True
+
             rows = self._chunks_buffer.get_by_job_id(job_id)
             if not rows:
                 # A job with nothing to embed is still valid: an all-decorative
@@ -579,6 +643,14 @@ class EmbeddingWorker:
             return True
 
     def _fail(self, job_id: str, error_code: str, error_msg: str) -> None:
+        # Refund before marking failed: an embedding-stage failure re-enters
+        # at QUEUED_EMBED on retry (error_policies._STAGE_REQUEUE), which
+        # re-charges from scratch via _ensure_omni_reserved -- so a stale
+        # charge must never survive a failed attempt (task §6/§8). No-op if
+        # this job was never charged (e.g. it failed at the allowance check
+        # itself, or license_store is None).
+        if self._license_store is not None:
+            self._license_store.refund(job_id)
         self._jobs.update_status(
             job_id,
             JobStatus.FAILED.value,
@@ -613,6 +685,8 @@ class StorageWorker:
         chunk_store: "ChunkStore",
         vector_store: "IVectorStore",
         config: "WorkerConfig",
+        license_store: "LicenseStore | None" = None,
+        pricing: "OmniPricingConfig | None" = None,
     ) -> None:
         self._jobs = jobs
         self._metadata_buffer = metadata_buffer
@@ -622,6 +696,10 @@ class StorageWorker:
         self._chunk_store = chunk_store
         self._vector_store = vector_store
         self._config = config
+        # Optional, same convention as EmbeddingWorker above -- see
+        # docs/task - omni accounting.md.
+        self._license_store = license_store
+        self._pricing = pricing
 
     def set_vector_store(self, vector_store: "IVectorStore") -> None:
         """Swap the vector store this worker's already-running threads use.
@@ -647,6 +725,23 @@ class StorageWorker:
         job_id = job["job_id"]
 
         try:
+            # Idempotent re-assertion of the same gate EmbeddingWorker
+            # already passed: a no-op when the omni_usage row from that
+            # earlier reservation still exists, but load-bearing when a
+            # PRIOR storage-stage failure refunded it -- a storage retry
+            # resumes here directly (error_policies._STAGE_REQUEUE), never
+            # back through EmbeddingWorker, so this is the only chance to
+            # re-charge before persisting (task §5/§6).
+            if not _ensure_omni_reserved(
+                self._license_store, self._pricing, self._chunks_buffer, job_id
+            ):
+                self._fail(
+                    job_id,
+                    codes.ERR_INSUFFICIENT_OMNI_ALLOWANCE,
+                    "Insufficient Omni allowance.",
+                )
+                return True
+
             # Order matters: the metadata row is the FK parent of the chunk rows,
             # and the chunks table is what makes the pgvector embeddings resolvable back
             # to citable text, so both land before the vectors do.
@@ -778,6 +873,12 @@ class StorageWorker:
         self._metadata_db.upsert_page_hashes(job_id, hashes)
 
     def _fail(self, job_id: str, error_code: str, error_msg: str) -> None:
+        # A job that never reaches DONE must never keep a permanent charge --
+        # refund so a subsequent storage-stage retry re-reserves via the
+        # ensure_reserved call at the top of run_once (task §6). No-op if
+        # this job was never charged.
+        if self._license_store is not None:
+            self._license_store.refund(job_id)
         self._jobs.update_status(
             job_id,
             JobStatus.FAILED.value,

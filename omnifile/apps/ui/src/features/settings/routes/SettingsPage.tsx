@@ -31,6 +31,7 @@ import { DriveConnectionCard } from "@/features/settings/components/DriveConnect
 import { MachineRecommendations } from "@/features/settings/components/MachineRecommendations";
 import { OllamaModelPicker } from "@/features/settings/components/OllamaModelPicker";
 import { listOllamaModels } from "@/lib/api/real-ollama";
+import { OmniBalanceCard } from "@/features/settings/components/OmniBalanceCard";
 import { ZoomControl } from "@/features/settings/components/ZoomControl";
 import { useCloudAccount } from "@/features/settings/hooks/use-cloud-account";
 import {
@@ -192,6 +193,9 @@ function Field({
  * Settings for both modes, one page:
  *   - General (theme): mode-agnostic, works offline, no backend needed.
  *   - Cloud / Connections: cloud mode only (sign-in, Drive folder).
+ *   - Omni balance: both modes (cloud: only once signed in) -- GET/POST
+ *     /license/* on whichever backend is active, byte-identical wire shape
+ *     via api_shared/wire.py's LicenseStatusOut, same reasoning as AI below.
  *   - AI + Advanced (provider/model/temperature/tokens/default results):
  *     both modes now -- apps/api_cloud gained its own /settings route
  *     (tenant-scoped instead of desktop's one process-wide config), sharing
@@ -520,6 +524,19 @@ export function SettingsPage() {
             title="Backend unavailable"
             description="AI and retrieval settings need the backend -- appearance and Cloud/Connections above still work offline."
           />
+        )}
+
+        {!backendDown && settingsAvailable && (
+          <Card className="w-full max-w-lg">
+            <CardHeader>
+              <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                Omni balance
+              </h2>
+            </CardHeader>
+            <CardContent>
+              <OmniBalanceCard />
+            </CardContent>
+          </Card>
         )}
 
         {!backendDown && settingsAvailable && (

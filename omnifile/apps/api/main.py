@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from omnifile.apps.api.routes.ask import router as ask_router
 from omnifile.apps.api.routes.chats import router as chats_router
 from omnifile.apps.api.routes.indexing import router as indexing_router
+from omnifile.apps.api.routes.licensing import router as licensing_router
 from omnifile.apps.api.routes.ollama import router as ollama_router
 from omnifile.apps.api.routes.organize import router as organize_router
 from omnifile.apps.api.routes.preview import router as preview_router
@@ -27,6 +28,7 @@ from omnifile.config.embedding import EmbeddingConfig
 from omnifile.config.env import load_local_env
 from omnifile.config.generation import GenerationConfig
 from omnifile.config.image_analysis import ImageAnalysisConfig
+from omnifile.config.omni import OmniPricingConfig
 from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
 
@@ -161,10 +163,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         PostgresSettingsStore,
     )
     from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
+    from omnifile.modules.licensing.infrastructure.postgres_license_store import (
+        PostgresLicenseStore,
+    )
     from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
 
     worker_config = WorkerConfig()
     retrieval_config = RetrievalConfig()
+    omni_pricing = OmniPricingConfig()
 
     # Settings persist here now -- a fresh install (load() returns None) falls
     # back to the same hardcoded (Groq-default) dataclasses as before; a
@@ -179,6 +185,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.generation_config = generation_config
     app.state.image_config = image_config
     app.state.embedding_config = embedding_config
+    app.state.omni_pricing = omni_pricing
+    app.state.license_store = PostgresLicenseStore(worker_config.metadata_database_url)
     # "groq"/"ollama" tracked explicitly per role rather than inferred from
     # base_url -- Settings needs to know which is selected even if a custom
     # base_url happens to be set.
@@ -268,6 +276,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         embedder=app.state.embedder,
         image_config=app.state.image_config,
         vector_store=app.state.vector_store,
+        license_store=app.state.license_store,
+        omni_pricing=omni_pricing,
     )
 
     # Corpus evaluation (test mode only -- the router is registered below just
@@ -331,6 +341,7 @@ app.include_router(search_router)
 app.include_router(ask_router)
 app.include_router(chats_router)
 app.include_router(indexing_router)
+app.include_router(licensing_router)
 app.include_router(settings_router)
 app.include_router(organize_router)
 app.include_router(preview_router)

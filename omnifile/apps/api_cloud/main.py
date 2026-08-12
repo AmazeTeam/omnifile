@@ -23,6 +23,7 @@ from omnifile.apps.api_cloud.routes.ask import router as ask_router
 from omnifile.apps.api_cloud.routes.chats import router as chats_router
 from omnifile.apps.api_cloud.routes.drive import router as drive_router
 from omnifile.apps.api_cloud.routes.index import router as index_router
+from omnifile.apps.api_cloud.routes.licensing import router as licensing_router
 from omnifile.apps.api_cloud.routes.organize import router as organize_router
 from omnifile.apps.api_cloud.routes.search import router as search_router
 from omnifile.apps.api_cloud.routes.settings import router as settings_router
@@ -91,6 +92,7 @@ def create_app(config: "CloudConfig | None" = None) -> FastAPI:
     app.include_router(auth_router)
     app.include_router(drive_router)
     app.include_router(index_router)
+    app.include_router(licensing_router)
     app.include_router(search_router)
     app.include_router(ask_router)
     app.include_router(chats_router)

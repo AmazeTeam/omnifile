@@ -67,6 +67,7 @@ _STAGE_REQUEUE = {
     ErrorStage.EMBEDDING: JobStatus.QUEUED_EMBED,
     ErrorStage.STORAGE: JobStatus.QUEUED_STORE,
     ErrorStage.DISCOVERY: JobStatus.QUEUED_EXTRACT,
+    ErrorStage.LICENSING: JobStatus.QUEUED_EMBED,
 }
 
 

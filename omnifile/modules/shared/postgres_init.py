@@ -156,6 +156,59 @@ CHAT_MESSAGES_TABLE = """
 """
 
 
+# ── Omni usage accounting / licensing ────────────────────────────────────
+# A license key is bought once and never expires (like coins, not a
+# subscription): redeeming one tops up a single running balance rather than
+# creating a per-key record with its own limit. "singleton" is the only row
+# this table will ever hold -- one balance per database, matching how a
+# desktop install or a cloud tenant is already the whole isolation unit
+# (chat_sessions carries no user_id for the same reason).
+OMNI_BALANCE_TABLE = """
+    CREATE TABLE IF NOT EXISTS omni_balance (
+        id TEXT PRIMARY KEY,
+        omni_limit BIGINT NOT NULL DEFAULT 0,
+        omnis_consumed BIGINT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL
+    );
+"""
+
+OMNI_BALANCE_SEED = """
+    INSERT INTO omni_balance (id, omni_limit, omnis_consumed, updated_at)
+    VALUES ('singleton', 0, 0, now())
+    ON CONFLICT (id) DO NOTHING;
+"""
+
+# One row per redeemed key, keyed by the key's own license_id -- the only
+# thing preventing the same key being redeemed twice for double credit
+# (PostgresLicenseStore.redeem INSERTs here and the balance top-up in the
+# same connection, so a conflict here means the top-up never happens either).
+LICENSE_REDEMPTIONS_TABLE = """
+    CREATE TABLE IF NOT EXISTS license_redemptions (
+        license_id TEXT PRIMARY KEY,
+        omni_amount BIGINT NOT NULL,
+        redeemed_at TIMESTAMPTZ NOT NULL
+    );
+"""
+
+# The permanent, auditable record of what each indexing job was charged --
+# the source of truth behind omni_balance.omnis_consumed and the per-file/
+# per-folder usage stats. Deliberately NOT FK'd to jobs (transient; pruned by
+# housekeeping once a job reaches 'done', which would cascade-delete this
+# audit trail) or to metadata (a reservation is made in EmbeddingWorker,
+# before StorageWorker ever writes the permanent metadata row for a
+# first-time index) -- same reasoning vectors_table() gives for not FK'ing to
+# chunks.
+OMNI_USAGE_TABLE = """
+    CREATE TABLE IF NOT EXISTS omni_usage (
+        job_id TEXT PRIMARY KEY,
+        chunk_count INTEGER NOT NULL,
+        image_count INTEGER NOT NULL,
+        omnis_charged INTEGER NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL
+    );
+"""
+
+
 def vectors_table(dimension: int) -> str:
     """DDL for the permanent embedding store.
 
