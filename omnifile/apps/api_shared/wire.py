@@ -53,6 +53,9 @@ class SearchResultOut(BaseModel):
     chunkIndex: int
     text: str
     score: float
+    # Calibrated 0..1 relevance, or None when no reranker judged it. `score`
+    # itself is not displayable -- see modules/retrieval/domain/relevance.py.
+    relevance: float | None = None
     rank: int
     sources: list[str]
     pageNumber: Optional[int] = None

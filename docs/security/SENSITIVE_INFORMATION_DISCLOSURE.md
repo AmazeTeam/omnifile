@@ -1,7 +1,7 @@
 # Sensitive Information Disclosure — AI Data Egress
 
 Desktop. Status: implemented, tested, verified against the real client objects.
-Not committed.
+In PR #17 (open, mergeable).
 
 ## 1. The real problem
 

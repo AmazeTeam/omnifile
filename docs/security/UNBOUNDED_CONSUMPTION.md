@@ -1,6 +1,6 @@
 # Unbounded Consumption
 
-Desktop. Status: implemented, tested, verified over real HTTP. Not committed.
+Desktop. Status: implemented, tested, verified over real HTTP. In PR #17 (open, mergeable).
 
 ## 1. The real problem
 

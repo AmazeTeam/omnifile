@@ -73,16 +73,58 @@ class HybridSearchService(ISearchService):
             # been cut by that slice before their source_kind was ever known.
             resolved = self._filter_by_source_type(self._resolve(fused), query.source_type)
             if self._reranker is not None:
-                return self._reranker.rerank(
-                    query.text, resolved[: self._config.rerank_candidates], top_k
+                return self._gate(
+                    self._reranker.rerank(
+                        query.text, resolved[: self._config.rerank_candidates], top_k
+                    ),
+                    query.apply_relevance_gate,
                 )
             return resolved[:top_k]
 
         if self._reranker is not None:
             resolved = self._resolve(fused[: self._config.rerank_candidates])
-            return self._reranker.rerank(query.text, resolved, top_k)
+            return self._gate(
+                self._reranker.rerank(query.text, resolved, top_k),
+                query.apply_relevance_gate,
+            )
 
         return self._resolve(fused[:top_k])
+
+    def _gate(self, reranked: list[SearchResult], enabled: bool) -> list[SearchResult]:
+        """Drop passages the reranker judged irrelevant.
+
+        ``top_k`` is a maximum, not a quota. Before this, retrieval always
+        returned its ``top_k`` best candidates even when only one of them
+        answered the question -- so a question about an employee code was sent
+        to the LLM alongside four unrelated PDF pages, which wastes tokens and
+        hands a prompt-injection payload a free seat in the context window for
+        every unrelated document in the corpus.
+
+        Only reranked results reach here, which is the point: the cross-encoder
+        scores each (query, passage) pair on its own, so its output has an
+        absolute meaning that RRF and cosine scores do not. Thresholding a
+        fusion score would just be picking a rank cutoff with extra steps.
+
+        Rank is renumbered contiguously -- callers and the UI display it, and
+        "[1] [3] [4]" after filtering reads like a bug.
+        """
+        if not enabled or not reranked:
+            return reranked
+
+        # Two rules, because one is not enough. The floor removes passages that
+        # are unrelated to anything; the margin removes the long tail when one
+        # passage clearly wins. Neither alone works: a floor tuned for questions
+        # discards correct keyword results, and a margin alone keeps five
+        # equally-irrelevant passages whenever nothing good exists.
+        best = max(r.score for r in reranked)
+        cutoff = max(self._config.min_relevance, best - self._config.relevance_margin)
+        kept = [r for r in reranked if r.score >= cutoff]
+        if len(kept) != len(reranked):
+            logger.info(
+                "Relevance gate kept %d of %d passage(s) (cutoff=%.2f, best=%.2f).",
+                len(kept), len(reranked), cutoff, best,
+            )
+        return [replace(r, rank=i + 1) for i, r in enumerate(kept)]
 
     @staticmethod
     def _filter_by_source_type(

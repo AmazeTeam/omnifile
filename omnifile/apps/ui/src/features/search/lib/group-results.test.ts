@@ -10,6 +10,7 @@ function chunk(overrides: Partial<SearchResult>): SearchResult {
     chunkIndex: 0,
     text: "text",
     score: 0.5,
+    relevance: 0.62,
     rank: 1,
     sources: ["dense"],
     path: "C:\\file.pdf",

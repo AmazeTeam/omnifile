@@ -55,7 +55,11 @@ export function ResultRow({
   const fileType = fileTypeOf(path);
   const isImage = isImagePath(path);
   const thumbnailUrl = isImage ? platform.getAssetUrl({ path }) : null;
-  const matchCount = group.chunks.length;
+  // Retrieved passages from this file -- NOT occurrences of the query term.
+  // Labelling it "matches" claimed something untrue: a page retrieved on
+  // semantic similarity shows "1 match" while containing the typed word
+  // nowhere, which reads as a counting bug rather than as how search works.
+  const passageCount = group.chunks.length;
 
   return (
     // Deliberately not independently keyboard-operable: this is the
@@ -144,7 +148,7 @@ export function ResultRow({
           </>
         )}
         <span className="ml-auto shrink-0">
-          {matchCount} match{matchCount === 1 ? "" : "es"}
+          {passageCount} passage{passageCount === 1 ? "" : "s"}
         </span>
       </div>
     </Card>

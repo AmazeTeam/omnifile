@@ -88,6 +88,7 @@ async def ask(
                         "pageNumber": c.page_number,
                         "sectionTitle": c.section_title,
                         "score": c.score,
+                        "relevance": c.relevance,
                     }
                     for c in answer.citations
                 ],

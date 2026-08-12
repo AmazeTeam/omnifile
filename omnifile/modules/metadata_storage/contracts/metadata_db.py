@@ -47,6 +47,27 @@ class MetadataDB(ABC):
         """
         pass
 
+    def count_by_path_prefixes(self, prefixes: List[str]) -> dict:
+        """How many indexed files sit under each prefix: ``{prefix: count}``.
+
+        Library shows a per-folder document count, and the only correct source
+        for it is this table -- the permanent index. The transient jobs buffer
+        cannot answer it: it is global (not per folder) and housekeeping prunes
+        it, so a fully-indexed folder eventually reports zero.
+
+        Concrete, not abstract, and defined in terms of the method above: it is
+        derivable from a port every implementation already has, so making it
+        abstract would break each one to add nothing. Adapters that can count
+        without materialising the ids should override it -- Postgres does, in
+        one round trip, because the caller wants every folder's count at once
+        and a query per folder is the N+1 shape that has already exhausted the
+        connection pool once here (see CLAUDE.md on /index/status).
+        """
+        return {
+            prefix: len(self.list_job_ids_by_path_prefix(prefix))
+            for prefix in prefixes
+        }
+
     def count_files(self) -> int:
         """How many files are permanently indexed.
 

@@ -199,12 +199,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
 
     worker_config = WorkerConfig()
-    retrieval_config = RetrievalConfig()
+    # Reranking on by default for the desktop app, which is what makes the
+    # relevance gate possible: RRF alone has no notion of "irrelevant", only
+    # of "ranked lower", so Ask filled top_k with unrelated documents whenever
+    # the corpus had nothing better. Enabled here rather than in
+    # RetrievalConfig's own default so benchmarks keep controlling it
+    # explicitly and offline test runs don't start downloading a model.
+    # OMNIFILE_DISABLE_RERANKER=1 falls back to the old behaviour if the model
+    # cannot be fetched on a given machine.
+    retrieval_config = RetrievalConfig(
+        use_reranker=os.environ.get("OMNIFILE_DISABLE_RERANKER") != "1"
+    )
 
     # Settings persist here now -- a fresh install (load() returns None) falls
     # back to the same hardcoded (Groq-default) dataclasses as before; a
     # restart after a real Settings change now actually remembers it, which
     # it did not before this store existed (see PersistedSettings docstring).
+    # This supersedes the security commit's bare GenerationConfig(): a
+    # persisted provider choice must win over a fresh default, or every
+    # restart would silently revert the user's selection.
     app.state.settings_store = PostgresSettingsStore(worker_config.metadata_database_url)
     persisted = app.state.settings_store.load()
     generation_config, image_config, embedding_config = _configs_from_persisted(persisted)

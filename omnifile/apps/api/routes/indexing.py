@@ -8,6 +8,7 @@ permanent file index; this module doesn't invent anything beyond that.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,6 +24,7 @@ from omnifile.apps.api.dependencies import (
     get_vector_store,
     get_worker_config,
 )
+from omnifile.modules.discoverer.domain.hashing import normalize_path
 from omnifile.modules.shared.schemas import JobStatus
 
 if TYPE_CHECKING:
@@ -281,6 +283,65 @@ def _config_out(worker_config: "WorkerConfig") -> IndexingConfigOut:
 
 
 _TERMINAL_STATUSES = {JobStatus.DONE.value, JobStatus.FAILED.value}
+
+
+class DocumentCountsRequest(BaseModel):
+    paths: list[str]
+
+
+class DocumentCountsOut(BaseModel):
+    counts: dict[str, int]
+
+
+@router.post("/index/document-counts", response_model=DocumentCountsOut)
+def document_counts(
+    payload: DocumentCountsRequest,
+    metadata_db: "MetadataDB" = Depends(get_metadata_db),
+) -> DocumentCountsOut:
+    """How many indexed documents live under each requested folder.
+
+    Library needs a *per folder* number. The only correct source is the
+    permanent `metadata` table: `/index/status`'s `counts` is one global tally
+    of the transient jobs buffer, so using it gave every folder the same
+    running total (the cumulative 6 / 9 / 21 bug) and dropped to zero once
+    housekeeping pruned the buffer.
+
+    A POST because the request carries a list of absolute filesystem paths.
+    Those are user data -- putting them in a query string would write the
+    user's directory layout into logs and browser history.
+
+    Deliberately its own endpoint rather than a field on `/index/status`: that
+    one is polled every couple of seconds by two hooks against a 10-connection
+    pool, and this answer changes only when indexing finishes or a folder is
+    added or removed.
+    """
+    paths = [_normalized_prefix(p) for p in payload.paths]
+    counts = metadata_db.count_by_path_prefixes(paths)
+    # Keyed by what the caller sent, not by the normalized form, so the client
+    # can look the answer up with the string it already holds.
+    return DocumentCountsOut(
+        counts={
+            original: counts.get(normalized, 0)
+            for original, normalized in zip(payload.paths, paths)
+        }
+    )
+
+
+def _normalized_prefix(path: str) -> str:
+    """A folder path in the same shape discovery stored its files under.
+
+    Reuses discovery's own `normalize_path` rather than re-deriving the rules:
+    it is the function that produced the `path_normalized` column this prefix
+    is compared against, and two independent normalizers would drift the first
+    time either changed.
+
+    `resolve()` first, so "C:/Docs" and "C:\\Docs" agree on the separator. The
+    trailing separator is added last and matters on its own: without it, the
+    folder "…/Reports" would also count every file under a sibling
+    "…/Reports-2024".
+    """
+    resolved = normalize_path(Path(path).resolve())
+    return resolved if resolved.endswith(os.sep.lower()) else resolved + os.sep
 
 
 @router.delete("/index")

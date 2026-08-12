@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { completedFrom, totalFrom } from "@/features/library/lib/progress";
 import { useLibraryStore } from "@/features/library/state/library-store";
 import type { LibraryFailedFile, LibraryPartialFile, LibrarySource } from "@/lib/api";
 import {
+  getDocumentCounts,
   getIndexStatus,
   removeFolder as realRemoveFolder,
   startIndexing,
@@ -73,6 +74,43 @@ export function useLibrary() {
   const dequeue = useLibraryStore((s) => s.dequeue);
 
   const activeSource = sources.find((s) => s.health === "indexing");
+
+  /**
+   * Re-read every folder's own document count from the backend.
+   *
+   * One request for all of them, and the backend scopes each count to that
+   * folder's path against the permanent index. This replaces reading
+   * `status.counts.done`, which is a single global tally of the transient jobs
+   * buffer: it gave every folder the same cumulative running total, and went
+   * to zero once housekeeping pruned the buffer.
+   *
+   * Called after anything that can change a count -- a run finishing, a sync,
+   * a removal -- and on mount, which is what makes the numbers survive a
+   * restart rather than persisting whatever was last written to the store.
+   */
+  const refreshDocumentCounts = useCallback(async () => {
+    const current = useLibraryStore.getState().sources;
+    if (current.length === 0) return;
+    try {
+      const counts = await getDocumentCounts(current.map((s) => s.path));
+      for (const source of current) {
+        const count = counts[source.path];
+        if (count !== undefined && count !== source.documentCount) {
+          upsertSource({ ...source, documentCount: count });
+        }
+      }
+    } catch {
+      // A count is decoration next to the folder's real status; failing to
+      // refresh it must not surface an error or clear a number that is
+      // probably still right.
+    }
+  }, [upsertSource]);
+
+  // On mount, so a restart shows counts read from the index rather than
+  // whatever the persisted store happened to hold.
+  useEffect(() => {
+    void refreshDocumentCounts();
+  }, [refreshDocumentCounts]);
 
   // A single polite live region for async status changes (Search/Ask's
   // synchronous UI never needed this; Library's background polling does).
@@ -150,7 +188,13 @@ export function useLibrary() {
         if (!status.active && status.discoveryDone) {
           const failures = failuresUnder(activeSource.path, status.failedFiles);
           const partials = partialsUnder(activeSource.path, status.partialFiles);
-          const indexed = status.counts.done ?? 0;
+          // Scoped to THIS folder, from the permanent index. `status.counts`
+          // is a global tally of the transient jobs buffer -- using it here is
+          // what made every folder show the same cumulative total.
+          const scoped = await getDocumentCounts([activeSource.path]).catch(
+            (): Record<string, number> => ({})
+          );
+          const indexed = scoped[activeSource.path] ?? activeSource.documentCount ?? 0;
           upsertSource({
             ...activeSource,
             health: "up-to-date",
@@ -260,6 +304,10 @@ export function useLibrary() {
     try {
       const result = await realRemoveFolder(source.path, { cancel: true });
       removeSourceFromStore(source.id);
+      // The remaining folders' counts are independent of this one, but a
+      // removal deletes rows from the same table they are counted from --
+      // re-reading is how we prove that, rather than assuming it.
+      void refreshDocumentCounts();
       toast.success(
         result.cancelled
           ? `Cancelled indexing and removed ${source.displayName}`

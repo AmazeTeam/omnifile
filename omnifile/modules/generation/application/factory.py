@@ -59,4 +59,9 @@ def build_answer_service(
         hardened=hardened,
         chat_store=chat_store,
         history_window=generation_config.history_window,
+        # Tied to the injection demo's switch, not because they defend the same
+        # thing, but because that demo's claim is "this is the pre-hardening
+        # system" -- leaving the grounding gate on would silently repair or
+        # refuse the very answers it exists to display.
+        enforce_grounding=hardened,
     )

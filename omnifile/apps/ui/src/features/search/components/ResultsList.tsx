@@ -32,7 +32,6 @@ export function ResultsList({
   // Relative to this result set's own top match -- same reasoning as Ask's
   // evidence-source badges (see AskEntry.tsx): score is an RRF fusion score
   // under the default hybrid strategy, not a 0-1 confidence.
-  const maxScore = Math.max(...groups.map((g) => g.best.score), 0);
   if (loading) {
     return (
       <div className="grid grid-cols-1 gap-4 overflow-y-auto p-6 sm:grid-cols-2" aria-hidden="true">
@@ -73,7 +72,13 @@ export function ResultsList({
             onSelect={() => onSelect(index)}
             onOpen={() => onOpen(index)}
             onReveal={() => onReveal(index)}
-            matchPercent={maxScore > 0 ? Math.round((group.best.score / maxScore) * 100) : null}
+            // Calibrated relevance only. The previous form divided by the
+            // set's own maximum, which turned cross-encoder logits into
+            // "-309%" and hid the badge entirely whenever every score was
+            // negative.
+            matchPercent={
+              group.best.relevance != null ? Math.round(group.best.relevance * 100) : null
+            }
           />
         ))}
       </div>

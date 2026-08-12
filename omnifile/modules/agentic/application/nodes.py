@@ -36,6 +36,16 @@ Node = Callable[[OrganizationState], dict]
 
 _INVALID_FOLDER = re.compile(r'[<>:"/\\|?*]')
 
+# Control characters are stripped separately from the path-separator set above,
+# because they are dangerous for a different reason. A folder name is chosen by
+# the model and lands in two interpreting sinks: the filesystem, and the log
+# line execute_moves writes for every move. A newline there forges a second log
+# entry; ESC sequences recolour or retitle an operator's terminal; NUL is
+# rejected outright by PostgreSQL text columns (a hazard this codebase has hit
+# before). None are legitimate in a folder name, so they are removed once here
+# rather than escaped again at every sink.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
 
 def _norm(path) -> str:
     """Normalised absolute path key for matching scanned files to metadata."""
@@ -43,8 +53,14 @@ def _norm(path) -> str:
 
 
 def _sanitize_folder(name: str) -> str:
-    """Make an LLM-proposed folder name a safe single path segment."""
-    cleaned = _INVALID_FOLDER.sub("_", (name or "").strip()).strip(". ")
+    """Make an LLM-proposed folder name a safe single path segment.
+
+    Controls are removed before separators are replaced, so a name consisting
+    only of control characters collapses to the fallback rather than to a row
+    of underscores.
+    """
+    without_controls = _CONTROL_CHARS.sub("", name or "")
+    cleaned = _INVALID_FOLDER.sub("_", without_controls.strip()).strip(". ")
     return cleaned or "Uncategorized"
 
 

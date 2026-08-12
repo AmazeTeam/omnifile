@@ -76,6 +76,28 @@ export async function getIndexStatus(): Promise<IndexStatus> {
   return asJson<IndexStatus>(response);
 }
 
+/**
+ * Indexed document count per folder, keyed by the exact path string passed in.
+ *
+ * The backend scopes each count to that folder's own path against the
+ * permanent index. `IndexStatus.counts` cannot answer this -- it is one global
+ * tally of the transient jobs buffer, which is why every folder used to show
+ * the same cumulative running total.
+ *
+ * One request for all folders, not one per folder: these are rendered together
+ * on a screen that is already polling.
+ */
+export async function getDocumentCounts(paths: string[]): Promise<Record<string, number>> {
+  if (paths.length === 0) return {};
+  const response = await fetch(new URL("/index/document-counts", getApiBaseUrl()), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paths }),
+  });
+  const body = await asJson<{ counts: Record<string, number> }>(response);
+  return body.counts;
+}
+
 /** Stops the pipeline claiming NEW work; anything in flight still finishes.
  * Not a stop: no job state changes, so resuming is instant. */
 export async function pauseIndexing(): Promise<IndexStatus> {

@@ -160,6 +160,47 @@ touching the indexing pipeline.
   `provider=ollama` persisted). `docs/DOCKER.md` gained the manual
   disconnect-networking runbook — the one step that actually proves "fully
   offline" the way a user experiences it, which no in-process test can.
+## Library folder cards showed a cumulative document count
+
+**Symptom.** Each folder card showed a running total instead of its own count:
+folders holding 6, 3 and 12 documents rendered 6, 9, 21. Reproduced live — with
+18 files indexed across nine folders, every card read 18.
+
+**Root cause.** `use-library.ts` set `documentCount` from
+`GET /index/status`'s `counts.done`. That field is wrong twice over: it is a
+single *global* tally, so it can never answer a per-folder question, and it
+reads the *transient jobs buffer*, which housekeeping prunes — so a fully
+indexed folder eventually reports zero. The count was also only written when a
+run finished, so it never self-corrected on restart.
+
+**Fix.** Counted at the source of truth instead: the permanent `metadata`
+table, scoped by path prefix.
+
+- `MetadataDB.count_by_path_prefixes()` — a *concrete* port method defined in
+  terms of the existing `list_job_ids_by_path_prefix`, so no implementation
+  breaks; `PostgresMetadataDB` overrides it with one batched query.
+- `POST /index/document-counts` — its own endpoint, not a field on
+  `/index/status`, which is polled every couple of seconds against a
+  10-connection pool. POST because the body carries absolute filesystem paths,
+  which do not belong in a query string, logs or browser history.
+- Prefixes are normalized through discovery's own `normalize_path` (so a
+  case-different folder still matches on Windows/macOS) and given a trailing
+  separator (so `…/Reports` does not absorb `…/Reports-2024`).
+- The UI refreshes counts on mount and after a run, sync or removal — which is
+  what makes them survive a restart rather than replaying a stale store value.
+
+**A bug the unit tests missed.** Live verification returned 12 for a
+6-document folder: two paths that normalize to the same prefix produced
+duplicate `unnest` rows, the join matched each file once per duplicate, and
+`GROUP BY` collapsed them into one doubled count. Fixed with `SELECT DISTINCT`
+and pinned by a regression test.
+
+**Verification.** `tests/unit/test_library_document_counts.py` (9 tests:
+scoping, independence, removal, sibling-prefix isolation, failed files, empty
+folders, duplicate prefixes). End to end against the real backend and database:
+the endpoint returned 6 / 3 / 2 / 2 / 1 / 0 where `counts.done` was 18, and the
+Library screen — seeded with the buggy 18/18/18 — corrected to 6 / 3 / 1 on
+mount.
 
 ---
 

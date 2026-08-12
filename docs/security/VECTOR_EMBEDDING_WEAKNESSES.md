@@ -1,7 +1,7 @@
 # Vector & Embedding Weaknesses
 
 Desktop. Status: audited, one gap fixed, tested, verified end to end against
-real PostgreSQL. Not committed.
+real PostgreSQL. In PR #17 (open, mergeable).
 
 ## 1. The real problem
 
