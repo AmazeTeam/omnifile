@@ -41,6 +41,37 @@ if TYPE_CHECKING:
     from omnifile.modules.agentic.domain.entities import SchemeFolder
 
 
+class LicenseStatusOut(BaseModel):
+    """Omni balance snapshot -- identical shape for desktop and cloud since
+    both read it off the same LicenseStore port (modules/licensing), just
+    pointed at a different database. See docs/task - omni accounting.md §9."""
+
+    omniLimit: int
+    omnisConsumed: int
+    omnisRemaining: int
+
+
+class OmniFileUsageOut(BaseModel):
+    """One file's Omni cost -- a row in LicenseUsageOut.files."""
+
+    jobId: str
+    path: str
+    chunkCount: int
+    imageCount: int
+    omnisCharged: int
+
+
+class OmniUsageOut(BaseModel):
+    """Folder/file Omni breakdown for GET /license/usage. textOmnis +
+    imageOmnis == totalOmnis; files is sorted by omnisCharged descending so
+    "which files consumed the most" (task §7) is just the first N rows."""
+
+    totalOmnis: int
+    textOmnis: int
+    imageOmnis: int
+    files: list[OmniFileUsageOut]
+
+
 class SearchResultOut(BaseModel):
     """Mirrors modules/shared/schemas.py's SearchResult, camelCased for the
     frontend, with metadata (path/modifiedAt/indexedAt) joined in server-side

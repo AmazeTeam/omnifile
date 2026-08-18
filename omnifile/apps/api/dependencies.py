@@ -12,10 +12,12 @@ from typing import TYPE_CHECKING
 from fastapi import Request
 
 if TYPE_CHECKING:
+    from omnifile.config.omni import OmniPricingConfig
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import IImageJobQueue, IJobQueue
     from omnifile.modules.conversation.contracts.chat_store import ChatStore
     from omnifile.modules.generation.application.answer_service import AnswerService
+    from omnifile.modules.licensing.contracts.license_store import LicenseStore
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.retrieval.contracts.search_interface import ISearchService
@@ -61,3 +63,11 @@ def get_worker_config(request: Request) -> "WorkerConfig":
 
 def get_chat_store(request: Request) -> "ChatStore":
     return request.app.state.chat_store
+
+
+def get_license_store(request: Request) -> "LicenseStore":
+    return request.app.state.license_store
+
+
+def get_omni_pricing(request: Request) -> "OmniPricingConfig":
+    return request.app.state.omni_pricing

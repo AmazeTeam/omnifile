@@ -1,0 +1,174 @@
+/* Shared visual language for the briefing diagrams.
+
+   Colour is meaning, not decoration:
+     slate  = data at rest / storage
+     blue   = deterministic processing
+     purple = a language-model step
+     amber  = a human decision point
+     red    = something that writes to disk
+   The same key is used across both documents so a reader who learns it once
+   can read every diagram. */
+
+:root {
+  --bg: #ffffff;
+  --fg: #1a1d23;
+  --muted: #5b6270;
+  --line: #d7dbe2;
+  --panel: #f6f7f9;
+
+  --data: #64748b;
+  --proc: #2563eb;
+  --llm: #7c3aed;
+  --human: #d97706;
+  --write: #dc2626;
+  --ok: #059669;
+
+  --data-bg: #f1f5f9;
+  --proc-bg: #eff6ff;
+  --llm-bg: #f5f3ff;
+  --human-bg: #fffbeb;
+  --write-bg: #fef2f2;
+  --ok-bg: #ecfdf5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115;
+    --fg: #e6e8ec;
+    --muted: #9aa3b2;
+    --line: #2a2f3a;
+    --panel: #171a21;
+
+    --data: #94a3b8;
+    --proc: #60a5fa;
+    --llm: #a78bfa;
+    --human: #fbbf24;
+    --write: #f87171;
+    --ok: #34d399;
+
+    --data-bg: #1a1f27;
+    --proc-bg: #172033;
+    --llm-bg: #1f1a2e;
+    --human-bg: #2a2113;
+    --write-bg: #2a1717;
+    --ok-bg: #10241d;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.65 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.page {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 3rem 1.5rem 6rem;
+}
+
+header.doc {
+  border-bottom: 2px solid var(--fg);
+  padding-bottom: 1.25rem;
+  margin-bottom: 2.5rem;
+}
+
+header.doc .eyebrow {
+  font: 600 0.72rem/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+header.doc h1 {
+  font-size: clamp(1.9rem, 4vw, 2.6rem);
+  line-height: 1.15;
+  margin: 0.6rem 0 0.5rem;
+  letter-spacing: -0.02em;
+}
+
+header.doc p { margin: 0; color: var(--muted); }
+
+h2 {
+  font-size: 1.55rem;
+  letter-spacing: -0.015em;
+  margin: 3.5rem 0 1rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+}
+
+h3 { font-size: 1.12rem; margin: 2.25rem 0 0.6rem; }
+
+p, li { color: var(--fg); }
+strong { font-weight: 650; }
+
+code {
+  font: 0.86em ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.1em 0.36em;
+}
+
+pre {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 1rem 1.15rem;
+  overflow-x: auto;
+}
+pre code { background: none; border: 0; padding: 0; font-size: 0.84rem; }
+
+blockquote {
+  margin: 1.5rem 0;
+  padding: 0.9rem 1.25rem;
+  border-left: 3px solid var(--proc);
+  background: var(--proc-bg);
+  border-radius: 0 8px 8px 0;
+}
+blockquote p { margin: 0; }
+
+.callout {
+  margin: 1.5rem 0;
+  padding: 1rem 1.25rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.callout.warn { border-color: var(--human); background: var(--human-bg); }
+.callout.good { border-color: var(--ok); background: var(--ok-bg); }
+
+.tablewrap { overflow-x: auto; margin: 1.25rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.94rem; }
+th, td { text-align: left; padding: 0.6rem 0.8rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+
+figure { margin: 2rem 0; }
+figure svg { width: 100%; height: auto; display: block; }
+figcaption {
+  margin-top: 0.7rem;
+  font-size: 0.86rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* SVG primitives */
+.n-label { font: 600 13px -apple-system, "Segoe UI", Roboto, sans-serif; }
+.n-sub { font: 11px -apple-system, "Segoe UI", Roboto, sans-serif; }
+.n-tiny { font: 10px ui-monospace, Menlo, Consolas, monospace; }
+.n-title { font: 700 12px -apple-system, "Segoe UI", Roboto, sans-serif; letter-spacing: 0.06em; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; margin: 1rem 0 0; padding: 0; list-style: none; font-size: 0.82rem; color: var(--muted); }
+.legend li { display: flex; align-items: center; gap: 0.4rem; }
+.swatch { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+
+@media print {
+  body { background: #fff; color: #000; }
+  .page { max-width: none; padding: 0; }
+  h2 { break-after: avoid; }
+  figure { break-inside: avoid; }
+}

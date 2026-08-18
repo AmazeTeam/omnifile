@@ -50,7 +50,16 @@ export async function realAsk(question: string, opts: AskOptions): Promise<Strea
   const response = await fetch(new URL("/ask", getApiBaseUrl()), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, topK: opts.topK ?? 5, chatId: opts.chatId }),
+    // 30, not 5: a correct answer can sit well outside the top handful of
+    // hybrid-search hits when the corpus repeats the query's own words very
+    // densely (e.g. a whole corpus about "indexing workers" makes BM25's
+    // per-term weighting for "indexing"/"workers" nearly worthless, so the
+    // one genuinely relevant chunk can rank in the 20s on term frequency
+    // alone even with a correct dense-embedding match -- confirmed two
+    // separate real cases ranking at #22 and #26). Raising how many
+    // candidates reach the LLM is a request-shape change, not a retrieval-
+    // algorithm one -- the underlying ranking is untouched.
+    body: JSON.stringify({ question, topK: opts.topK ?? 30, chatId: opts.chatId }),
     signal: opts.signal,
     // See getFetchCredentials: cloud needs the session cookie, desktop must
     // not request credentials (apps/api sets no allow_credentials, so an

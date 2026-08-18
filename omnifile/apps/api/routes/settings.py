@@ -251,6 +251,7 @@ def update_embedding_settings(
     from omnifile.config.embedding import EmbeddingConfig
     from omnifile.modules.embedding.application.factory import build_embedder
     from omnifile.modules.retrieval.application.factory import build_search_service
+    from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
 
     metadata_db = request.app.state.metadata_db
     if metadata_db.count_files() > 0:
@@ -272,6 +273,26 @@ def update_embedding_settings(
 
     request.app.state.embedding_config = new_config
     request.app.state.embedder = build_embedder(new_config)
+
+    # A NEW PgVectorStore, not just a new embedder -- the old instance still
+    # has the OLD dimension cached in self._dimension even once its own
+    # table's column gets widened, so every collaborator that writes/reads
+    # vectors needs to be handed this new instance explicitly. Built once
+    # here and threaded through, rather than left to search_service's own
+    # default construction, so app.state.vector_store and the indexing
+    # engine's StorageWorker end up pointing at the exact same object the
+    # search path uses -- not three different PgVectorStore instances all
+    # claiming to own the same table.
+    dimension = len(
+        request.app.state.embedder.embed([{"chunk_id": "probe", "text": "probe"}], "probe")[0].vector
+    )
+    new_vector_store = PgVectorStore(
+        dimension=dimension,
+        database_url=request.app.state.worker_config.metadata_database_url,
+        embedding_model=new_config.model,
+    )
+    request.app.state.vector_store = new_vector_store
+
     # search_service rebuilt (embedding-model reload IS expected here, unlike
     # LLM/VLM changes -- this is the one settings change that's allowed to be
     # a little slower, since it only happens against an empty index).
@@ -279,14 +300,20 @@ def update_embedding_settings(
         request.app.state.worker_config,
         request.app.state.retrieval_config,
         embedder=request.app.state.embedder,
+        vector_store=new_vector_store,
     )
-    # Reaches the already-running indexing engine's EmbeddingWorker, not just
-    # the next backend start -- see TextIndexingEngine.update_embedder's
-    # docstring. Safe here specifically because the guard above already
-    # requires an empty index: no in-flight job holds a chunk embedded under
-    # the old model, and the vector store has no rows whose dimension could
-    # now mismatch.
+    # Reaches the already-running indexing engine's EmbeddingWorker AND
+    # StorageWorker, not just the next backend start -- see
+    # TextIndexingEngine.update_embedder/update_vector_store's docstrings.
+    # Both calls are required together: update_embedder alone leaves
+    # StorageWorker writing new-dimension vectors through the OLD
+    # PgVectorStore instance, which fails with a dimension mismatch on the
+    # very next file indexed. Safe here specifically because the guard
+    # above already requires an empty index: no in-flight job holds a chunk
+    # embedded under the old model, and the vector store has no rows whose
+    # dimension could now mismatch.
     request.app.state.indexing_engine.update_embedder(request.app.state.embedder)
+    request.app.state.indexing_engine.update_vector_store(new_vector_store)
     _persist_current_settings(request)
 
     logger.info(

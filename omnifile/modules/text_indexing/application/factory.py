@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from omnifile.config.image_analysis import ImageAnalysisConfig
+    from omnifile.config.omni import OmniPricingConfig
     from omnifile.config.scheduler import SchedulerConfig
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.chunker.contracts.chunker import IChunker
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
         ExtractionOrchestrator,
     )
     from omnifile.modules.image_analysis.contracts.vision_client import IVisionClient
+    from omnifile.modules.licensing.contracts.license_store import LicenseStore
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.storage.contracts.vector_store import IVectorStore
@@ -52,6 +54,8 @@ def build_text_indexing_engine(
     chunker: "Optional[IChunker]" = None,
     vision_client: "Optional[IVisionClient]" = None,
     image_config: "Optional[ImageAnalysisConfig]" = None,
+    license_store: "Optional[LicenseStore]" = None,
+    omni_pricing: "Optional[OmniPricingConfig]" = None,
 ) -> "TextIndexingEngine":
     """
     Build a fully wired TextIndexingEngine from ``config``.
@@ -151,6 +155,17 @@ def build_text_indexing_engine(
 
         vision_client = OpenAICompatibleVisionClient(image_config)
 
+    if omni_pricing is None:
+        from omnifile.config.omni import OmniPricingConfig
+
+        omni_pricing = OmniPricingConfig()
+    if license_store is None:
+        from omnifile.modules.licensing.infrastructure.postgres_license_store import (
+            PostgresLicenseStore,
+        )
+
+        license_store = PostgresLicenseStore(config.metadata_database_url)
+
     # ONE gate, shared by the producer, the orchestrator and the engine: pause()
     # on the engine has to close the same gate the workers and discovery ask,
     # or it flips a switch nothing reads.
@@ -197,7 +212,10 @@ def build_text_indexing_engine(
             config.image_analysis_workers,
         ),
         (
-            EmbeddingWorker(jobs, chunks_buffer, vector_buffer, embedder, config),
+            EmbeddingWorker(
+                jobs, chunks_buffer, vector_buffer, embedder, config,
+                license_store=license_store, pricing=omni_pricing,
+            ),
             config.embed_workers,
         ),
         (
@@ -210,6 +228,8 @@ def build_text_indexing_engine(
                 chunk_store,
                 vector_store,
                 config,
+                license_store=license_store,
+                pricing=omni_pricing,
             ),
             config.store_workers,
         ),

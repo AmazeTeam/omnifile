@@ -32,6 +32,7 @@ from omnifile.modules.metadata_storage.infrastructure.postgres_chunks import (
 from omnifile.modules.shared.schemas import ImageAnalysis, JobStatus
 from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
 from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
+from omnifile.modules.licensing.infrastructure.null_license_store import NullLicenseStore
 
 DATABASE_URL = os.environ.get("METADATA_DATABASE_URL")
 
@@ -118,6 +119,10 @@ def test_images_become_searchable_chunks(tmp_path, embedder):
         vector_store=vector_store,
         vision_client=FakeVision(),
         image_config=_image_config(tmp_path),
+        # Not testing Omni licensing here -- see
+        # tests/integration/test_text_pipeline.py's _build_pipeline for why
+        # this must be an explicit no-op adapter, not license_store=None.
+        license_store=NullLicenseStore(),
     )
 
     job_ids: list[str] = []

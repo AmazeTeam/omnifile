@@ -32,6 +32,7 @@ from omnifile.modules.text_indexing.application.factory import (
     build_text_indexing_engine,
 )
 from omnifile.modules.text_indexing.application.housekeeping import HousekeepingWorker
+from omnifile.modules.licensing.infrastructure.null_license_store import NullLicenseStore
 from omnifile.modules.text_indexing.application.stage_workers import chunk_vector_id
 from omnifile.modules.buffer.infrastructure.buffer import (
     ChunksBuffer,
@@ -171,6 +172,14 @@ def _build_pipeline(tmp_path: Path, embedder: LocalEmbeddingService, metadata_db
         # These sample files carry no embedded images, so the vision client is
         # never called; inject a stub so the test needs no VLM/openai/network.
         vision_client=_NoVisionClient(),
+        # This suite exercises discovery/extraction/embedding/storage, not
+        # Omni licensing. license_store=None would mean "use the real
+        # default" (build_text_indexing_engine constructs an actually-
+        # metered PostgresLicenseStore against this same test database,
+        # same as metadata_db/chunk_store/vector_store's None-means-default
+        # convention) -- explicitly inject the no-op adapter instead, same
+        # pattern as _NoVisionClient just above.
+        license_store=NullLicenseStore(),
     )
 
     # Independent buffer handles over the SAME PostgreSQL database, for
