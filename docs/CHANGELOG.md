@@ -7,6 +7,125 @@ commit for the full diff and reasoning.
 
 ---
 
+## Tooltips now open instantly, not after a delay
+
+**Ask:** the info tooltips (Settings' Field, the indexing panel's
+NumberField) took about a second to appear on hover -- wanted immediate.
+
+**Fix:** removed the `delayDuration={1000}` override from both `Tooltip`
+usages. Neither needed its own value in the first place -- the app-wide
+`TooltipProvider` (`app/providers.tsx`) already defaults to `0`ms; the
+1000ms (previously 2000ms) was a deliberate override added when these
+tooltips were first built, reasoning that a fully-instant hover for
+read-on-demand help text might feel more urgent than it should. That
+reasoning didn't hold up in practice.
+
+**Verification:** measured in the running app -- hovering Settings'
+Temperature label and the indexing panel's Images info icon each opened
+their tooltip with the correct text within a single hover action, no
+observable delay. `pnpm build`/`lint`/`test` clean (0 errors, 39/39
+passing).
+
+---
+
+## Indexing control panel refinement: Extract loses its hint, tooltips anchor to the icon, layout tightened
+
+Follow-up to the previous entry's narrowing/decluttering pass.
+
+- **Extract's hint removed entirely**, not converted to a tooltip like the
+  others -- "parses documents" was already implied by the field's own name,
+  so it's the one field with no info icon at all now.
+- **Images/Embed/Store's inline hints moved to the same tooltip pattern
+  Batch size already had.** `NumberField`'s `hint` prop is now all-or-
+  nothing: omit it (Extract) for a plain label, or pass it and get the
+  icon+tooltip treatment -- the old "inline caption paragraph" mode is gone
+  since nothing uses it anymore.
+- **The tooltip's own trigger is now the info icon alone, not the whole
+  label.** Radix positions a tooltip relative to whatever element is its
+  trigger; wrapping the entire label (text + icon) made the tooltip
+  visually center on wherever the label's text happened to be widest, not
+  on the icon a user actually hovered. Verified in the running app: the
+  tooltip's rendered center-x exactly matched the icon's own center-x
+  (803px both), not the wider label's. Cost: the icon needs its own
+  accessible name now that it's the real interactive element (`aria-label
+  ="More info"`, `aria-hidden` removed) -- it was purely decorative before,
+  when the label itself carried the accessible name.
+- **Label text now starts at the same x the digit inside the input does.**
+  `Label` got `pl-2.5`, matching `Input`'s own built-in `px-2.5` -- without
+  it, the label word sat flush at the field's left edge while the digit
+  inside the input sat ~10px in from the input's own left edge (its own
+  padding), two different starting x's stacked on top of each other despite
+  looking like they should align. Confirmed via computed styles: both
+  paddings are exactly `10px`.
+- **The "Pipeline tuning" heading and the fields are now one row, not
+  stacked** -- the fields column starts right after the heading via normal
+  flex flow (a real neighbour relationship, not a guessed pixel offset) and
+  is capped at `max-w-xl` so it reads as one deliberate, compact block
+  short of the panel's far right edge instead of a full-width strip with a
+  lone field's worth of content and a lot of dead space past it.
+
+**Verification:** measured in the running app (again via a `localStorage`
+-injected fake source for visual testing only, removed afterward) --
+fields start at x=532, right after "Pipeline tuning" ending at x=508 (a
+24px gap, matching `gap-x-6`); Extract has no icon, the other four do;
+label/input padding-left both compute to `10px`; hovering Embed's icon
+opened a tooltip reading "Usually the bottleneck" centered exactly on the
+icon. `pnpm build`/`lint`/`test` clean (0 errors, 39/39 passing).
+
+---
+
+## Library's indexing control panel: dropped redundant text, narrowed the number fields
+
+**Ask:** the tuning panel's persistent caption text ("Applies to the next
+indexing run. Affects speed only, never results." / the embedding-model
+line) didn't add anything the user considered worth keeping; the number
+boxes were far wider than the 1-3 digit values they hold; Batch size's
+hint could get the same info-tooltip treatment Settings just got.
+
+**Removed:**
+- The idle-state caption ("Applies to the next indexing run...") -- kept
+  the *active*-state one instead of dropping both: "Locked while indexing"
+  is the real, non-obvious reason every field is disabled right when a
+  user might wonder why, which is a different class of information than
+  restating the obvious while idle.
+- The embedding-model line entirely, not just hidden -- that fact (current
+  model, and that changing it invalidates every stored vector) already
+  lives in Settings' Embedding card, where the model is actually chosen.
+  Repeating it here, as read-only text next to fields that don't control
+  it, was the genuinely redundant half of what this panel used to show.
+
+**Narrowed:** every number field's `<Input>` is now `w-20` (80px) instead
+of stretching to `w-full` of its grid cell -- these hold at most 3 digits
+(`maxEmbedBatchSize` is 512, `maxWorkersPerStage` is 16). The surrounding
+layout changed from two stacked `grid grid-cols-2 sm:grid-cols-4` blocks
+(one of them holding a single lonely field, Batch size, three-quarters
+empty) to one `flex flex-wrap` row where each field sizes to its own
+content instead of an evenly-divided column -- narrowing the boxes without
+this would have just left dead space *inside* each grid cell rather than
+using it. Renamed the section label "Pipeline workers" -> "Pipeline
+tuning" since Batch size now sits in the same row and isn't a worker
+count.
+
+**Batch size's hint moved to a tooltip:** same component and interaction
+as Settings' `Field` (`ModelCombobox`'s sibling pattern, not reused code
+since `NumberField` lives in a different file -- info icon hidden until
+hover/focus, ~1s delay, no `cursor-help`), added as an opt-in
+`hintPlacement="tooltip"` prop on `NumberField` rather than a second
+component. The other four fields keep their inline one-line hints
+unchanged -- short enough already that converting them wasn't asked for
+and wouldn't have removed any real clutter.
+
+**Verification:** measured in the running app (a fake source injected
+directly into `localStorage`'s `omnifile-library-sources` key for visual
+testing only -- pure frontend state, never touched the backend/database --
+removed again afterward). All 5 number inputs render at 80px width,
+flowing in one row via `flex-wrap`; neither removed caption appears;
+Batch size's label carries the info icon and its tooltip shows "Chunks
+per embedding call" on hover. `pnpm build`/`lint`/`test` clean (0 errors,
+39/39 passing).
+
+---
+
 ## Settings/Library contradicted each other on "is anything indexed" -- a test leak, not a Library bug
 
 **Symptom:** Settings' Embedding card said "Index isn't empty -- 3 file(s)

@@ -175,8 +175,13 @@ function Field({
    * gets an info icon next to its label, invisible until the label itself
    * is hovered or focused (a plain default cursor, not `cursor-help` --
    * the icon alone is the "there's more here" affordance, a question-mark
-   * cursor on top of it was redundant). Hovering/focusing for ~1s reveals
-   * the text in a tooltip. This page had accumulated a permanent paragraph
+   * cursor on top of it was redundant). Hovering or focusing it opens the
+   * tooltip immediately -- no `delayDuration` override, inheriting the app-
+   * wide `TooltipProvider`'s own 0ms default (Providers.tsx); this used to
+   * be a deliberate 1000ms so the tooltip couldn't feel more urgent than a
+   * saved-field toast, but a further delay wasn't worth the read-on-demand
+   * text now behind an already-hidden-until-hover icon. This page had
+   * accumulated a permanent paragraph
    * of guidance under nearly every field -- correct, but it made the form
    * read as a wall of text before anyone had asked a single question.
    * Progressive disclosure (docs/DESIGN_PRINCIPLES.md, "Structure"): the
@@ -190,7 +195,7 @@ function Field({
   children: ReactNode;
 }) {
   const labelElement = helper ? (
-    <Tooltip delayDuration={1000}>
+    <Tooltip>
       <TooltipTrigger asChild>
         <Label htmlFor={htmlFor} className="group w-fit pt-1.5 text-xs text-muted-foreground">
           {label}
