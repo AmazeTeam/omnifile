@@ -7,6 +7,61 @@ commit for the full diff and reasoning.
 
 ---
 
+## Settings/Library contradicted each other on "is anything indexed" -- a test leak, not a Library bug
+
+**Symptom:** Settings' Embedding card said "Index isn't empty -- 3 file(s)
+are currently indexed," while Library showed the empty "No folders in your
+library yet" state. The user had genuinely emptied Library.
+
+**Root cause:** not a UI bug at all -- both screens were reporting their
+real, correct sources of truth; the *data* was wrong. Querying the
+permanent `metadata` table directly (`METADATA_DATABASE_URL` from `.env`,
+the same database the live dev backend uses) showed exactly 3 rows, all
+with paths like `...\pytest-of-ahmed\pytest-51\test_extraction_failure_is_rec0\bad\broken.pdf`
+-- pytest tmp-dir debris, not anything the user indexed.
+
+`tests/integration/test_text_pipeline.py::test_extraction_failure_is_recorded_and_retried`
+deliberately feeds a corrupt PDF through the pipeline to assert the
+failure path. `discovery_producer.py` writes a permanent identity row
+(`metadata_db.upsert_identity`) at **discovery** time, before extraction
+even runs -- correct, by-design behavior (it's how stable file-identity/
+rename-detection works, see `docs/indexing/pipeline/1.discovery.md`) but
+it means a row lands in the permanent `metadata` table regardless of
+whether extraction later succeeds. This test's own `finally` block only
+called `jobs.delete_by_job_id(job_id)` (the transient jobs buffer) --
+never `metadata_db.delete_by_job_id(job_id)`. The file's own
+`cleanup_jobs` fixture, used by every *other* test in this module, does
+both and its docstring explains why; this one test predated that fixture,
+used bespoke cleanup, and never got the second delete. Every run left one
+more permanent phantom "indexed" row behind. This session's own `pytest`
+runs (twice, for the earlier merge and model-fix work) did exactly that
+against the real dev database in `.env` -- not a scratch DB, per
+`docs/DEVELOPMENT_WORKFLOW.md`'s guidance, which these runs should have
+followed and didn't.
+
+**Fix:** the `finally` block now deletes both rows, matching the
+established `cleanup_jobs` convention. Verified the fix holds: ran the
+full suite (which exercises this test) and confirmed the `metadata` table
+still held exactly the 3 *pre-existing* rows afterward -- no new one
+added. Then deleted the 3 leaked rows directly (`DELETE FROM metadata
+WHERE job_id = ...`, all three confirmed to be the pytest-tmp paths above,
+not real user data) and confirmed no orphaned `chunks`/`vectors` rows
+existed for them.
+
+**Verification:** `GET /index/status` and `GET /settings/embedding` both
+now report `0`/`indexedFileCount: 0`, matching Library's already-correct
+empty state -- the contradiction is gone because the underlying data is
+now correct, not because either screen changed how it reads it. Full
+`pytest` still 511 passed, 22 skipped (no regression).
+
+**Note for future sessions:** running the full suite against the real
+`.env` database (instead of a scratch one) is the actual process gap that
+let this happen -- the fix here closes the specific leak in this one
+test, not the general risk. `docs/DEVELOPMENT_WORKFLOW.md`'s scratch-DB
+guidance should be followed for integration-test runs going forward.
+
+---
+
 ## Settings tooltip pass: shorter delay, discoverable-not-decorated icon, tighter copy
 
 Follow-up to the previous entry's hover-tooltip conversion, refining the

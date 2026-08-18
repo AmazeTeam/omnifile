@@ -367,7 +367,18 @@ def test_extraction_failure_is_recorded_and_retried(tmp_path, embedder, metadata
         assert int(requeued[0]["retry_count"]) == 1
         assert requeued[0]["retry_after"] is not None
     finally:
-        # The jobs buffer is shared PostgreSQL now (not a per-test isolated
-        # file), so this job's row must not leak into the next test.
+        # Both the jobs buffer AND the permanent metadata table are shared
+        # PostgreSQL now (not per-test isolated), so this job's rows must not
+        # leak into the next test -- or into a real dev database, if this
+        # suite is ever run against one instead of a scratch DB. Discovery
+        # writes the metadata row (upsert_identity in discovery_producer.py)
+        # before extraction runs at all, independent of whether it succeeds,
+        # so a metadata row exists here even though this file always fails
+        # extraction -- deleting only the jobs row (as this used to) left a
+        # permanent "indexed" row behind forever. See the module-level
+        # cleanup_jobs fixture's docstring for why both deletes are needed;
+        # this test predates that fixture and used its own bespoke cleanup,
+        # which is why it alone had this gap.
         if job_id is not None:
+            metadata_db.delete_by_job_id(job_id)
             jobs.delete_by_job_id(job_id)
