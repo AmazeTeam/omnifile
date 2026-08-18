@@ -7,6 +7,297 @@ commit for the full diff and reasoning.
 
 ---
 
+## Settings tooltip pass: shorter delay, discoverable-not-decorated icon, tighter copy
+
+Follow-up to the previous entry's hover-tooltip conversion, refining the
+interaction and the copy itself.
+
+- **Delay 2000ms -> 1000ms.** Read-on-demand reference text still shouldn't
+  compete with a normal 80-160ms hover response, but 2s read as sluggish
+  in practice.
+- **The info icon is now invisible until the label is hovered or
+  focused** (`opacity-0 group-hover:opacity-60 group-focus-within:opacity-60`,
+  `duration-fast`/`ease-standard` -- the app's existing hover-transition
+  tokens), not a permanently-visible 60%-opacity glyph. The icon was meant
+  to be a subtle "there's more here" affordance, not a fourth thing sitting
+  in the label row at rest.
+- **`cursor-help` removed.** The info icon is already the "more here"
+  signal; a question-mark cursor on top of it duplicated the same message
+  and was the one part of this pattern that didn't match how the rest of
+  the app's plain labels behave.
+- **Image Analysis's Model field lost its helper entirely.** "Applies
+  immediately, including to a document indexing run already in
+  progress..." was judged not worth keeping even behind a hover -- removed,
+  not just hidden.
+- **Every remaining helper string rewritten shorter**, dropping the
+  numeric range from each (already enforced by the input's own `min`/`max`
+  and restated in the validation error if it's ever violated, so repeating
+  it in the tooltip was redundant) and cutting to one plain sentence:
+  - LLM/VLM Provider (Ollama): "Run all LLM calls locally."
+  - LLM Provider (Groq): "Sends document text and images to Groq for
+    answering, image analysis and Organization."
+  - Temperature: "Lower is more focused, higher is more varied."
+  - Max answer tokens: "Longest answer the model may produce."
+  - Context budget: "Retrieved context sent to the model per answer. Keep
+    it below your model's context window."
+  - Default results: "Results returned when a search doesn't specify a
+    count."
+  - Prompt-injection defences (test-mode demo toggle, not normally visible):
+    shortened to match the same voice.
+
+**Verification:** measured in the running app -- icon `opacity` is `0` at
+rest on every field with a helper (confirmed via a hard reload, since
+hash-router navigation to the same route doesn't remount and can leave
+stale pre-edit state behind); the compiled CSS rule
+`.group-hover\:opacity-60:is(:where(.group):hover *)` is present and the
+label carries the `group` class; `cursor` computes to `default` (`help` is
+gone). Hovering Temperature and LLM Provider (Ollama) each opened a
+tooltip with the exact new copy above. VLM's Model field has no icon and
+no `group` class -- helper genuinely removed, not just hidden. `pnpm
+build`/`lint`/`test` clean (0 errors, 39/39 passing).
+
+**Environment note, not a product finding:** this sandbox's Browser pane
+isn't visually composited, so a real trusted hover's *continuous* CSS
+`:hover` state doesn't reliably persist across separate automation calls
+here (Radix's own JS pointer-tracking is unaffected and worked correctly
+throughout) -- confirmed via the compiled CSS rule and the `group` class
+instead of relying solely on a live `:hover` snapshot for that one check.
+
+---
+
+## Settings: even first-row card heights, and guiding text moved into hover tooltips
+
+Two follow-up UX refinements to the two-column Settings grid and the
+`Field` form primitive introduced in the prior two entries.
+
+### First-row cards (General, Omni balance) now match height
+
+**Ask:** General and Omni balance sit side by side but General was visibly
+shorter, unlike LLM/Image Analysis in the row below (which were already
+close to even).
+
+**Fix:** both cards take `self-stretch` -- on *both*, not just General, so
+whichever is naturally taller still defines the row instead of hardcoding
+"General grows" as a one-way rule that would silently stop working if
+Omni balance's own content ever shrank. Scoped to this one pair only: the
+grid's `items-start` (`SettingsPage.tsx`'s layout comment) was a deliberate
+earlier fix so a short card (Connections) doesn't stretch to match a
+genuinely long one next to it (Embedding) -- General/Omni balance is the
+one pair close enough in length that equalizing reads as intentional
+rather than as dead space.
+
+**Verification:** measured in the running app -- General and Omni balance
+both render at 208px; LLM/Image Analysis (277px/275px, already close) and
+Embedding/Connections (489px/143px, deliberately uneven) unaffected.
+
+### Field guidance text: persistent paragraph -> hover tooltip on the label
+
+**Symptom/ask:** nearly every field in Settings had a permanent
+`text-muted-foreground` paragraph under it explaining what the field does
+("AI processing stays on this machine...", "Lower is more focused and
+consistent; higher is more varied. Range 0-2.", etc.) -- correct
+information, but it made the page read as a wall of text before anyone
+had asked a question, working against the "progressive disclosure"
+principle (`docs/DESIGN_PRINCIPLES.md`, Structure).
+
+**Fix:** `Field`'s `helper` prop no longer renders inline. A field that
+has one gets a small info icon next to its label; hovering (or focusing,
+for keyboard users -- Radix's `TooltipTrigger` handles that automatically
+via `asChild`) either one for ~2s reveals the same text in a tooltip
+(`delayDuration={2000}`, overriding the app-wide `TooltipProvider`'s
+`0`ms default -- this is deliberately slower than a normal UI tooltip
+since it's read-on-demand reference text, not an urgent affordance hint).
+`Field`'s `error` is unaffected and still always visible -- something the
+user must act on now is not the same class of information as "here's what
+this setting means," and hiding it behind a hover would contradict
+`error-clarity`.
+
+One inline paragraph wasn't going through `Field.helper` at all -- Image
+Analysis's "Applies immediately, including to a document indexing run
+already in progress..." note was a standalone `<p>` below the Model
+field's Ollama-picker block. Folded into that field's `helper` for the
+same treatment, since it's the same category of guidance text the ask was
+about, just structurally inconsistent with the rest of the page.
+
+**Verification:** measured in the running app -- every field without a
+`helper` (Theme, Interface scale, API key, Base URL, both Providers,
+Embedding's Model, ...) renders with a plain label, no icon, no tooltip
+wrapper; every field that had guidance text (LLM Provider, Temperature,
+VLM Model, Max answer tokens, Context budget, Default results) renders
+with the icon and opens a tooltip carrying the exact original copy on
+hover. Confirmed dark mode contrast on the tooltip chip (unmodified
+`TooltipContent` -- `bg-foreground`/`text-background`, the existing
+recipe, not something newly introduced here). `Field`'s error path
+(numeric field validation) still renders directly under the input,
+untouched. `pnpm build`/`lint`/`test` clean throughout (0 lint errors, 39
+tests passing).
+
+---
+
+## Groq default LLM model retired (404 on llama-3.3-70b-versatile), and a searchable Model field
+
+### Symptom -> root cause -> fix
+
+**Symptom:** Settings' "Test connection" (and every real Ask) failed with
+`Error code: 404 - {'error': {'message': 'The model `llama-3.3-70b-
+versatile` does not exist or you do not have access to it.', ... 'code':
+'model_not_found'}}`.
+
+**Root cause:** Groq retired `llama-3.3-70b-versatile` (and
+`llama-3.1-8b-instant`) from its production catalog. `GenerationConfig`'s
+default (`omnifile/config/generation.py`), the Settings UI's
+`GROQ_MODEL_PRESETS` list, and a persisted Settings row from before the
+retirement could all still be pointing at it -- every one of those is now a
+guaranteed 404, not just a stale-looking default.
+
+**Fix:** `GenerationConfig.model` now defaults to `openai/gpt-oss-20b` --
+Groq's current default-tier open-weight production model.
+`GROQ_MODEL_PRESETS` (SettingsPage.tsx) is now
+`["openai/gpt-oss-20b", "openai/gpt-oss-120b"]`. `ImageAnalysisConfig`'s VLM
+default (`qwen/qwen3.6-27b`) was left alone -- it's a currently-valid Groq
+preview model and the user's report was specifically about the LLM/Ask
+path, not image analysis. A *persisted* Settings row from before this fix
+still needs to be changed by hand once (this only fixes what a fresh
+install, or a fresh model pick, gets) -- that's what the new Model field
+below is for.
+
+**Verification:** `pytest` (511 passed, 22 skipped, same as before this
+change) confirms nothing else asserted the old default except
+`tests/unit/test_cloud_settings_routes.py`, updated alongside it. Confirmed
+Groq's current catalog and `llama-3.3-70b-versatile`'s absence from it via
+Groq's own docs before picking the replacement, rather than guessing from
+memory.
+
+### Settings' Model field: native `<input list>` -> a searchable combobox
+
+**Ask:** replace the browser-native `<input list="..."> + <datalist>`
+model picker (LLM, VLM, and Embedding's Model fields) with a click-to-open,
+type-to-filter dropdown -- and make mistyping something that doesn't exist
+harmless instead of silently saving it.
+
+**What shipped:** `features/settings/components/ModelCombobox.tsx`, one
+component reused across all three fields. Clicking/focusing opens the full
+list; typing filters it by case-insensitive **startsWith** (typing "Llama"
+narrows to models whose id starts with it, not ones that merely contain it
+-- e.g. it would not match a hypothetical "codellama-something"). Selecting
+an option (click or Enter on the keyboard-highlighted one) commits it, the
+same as typing the full id exactly and then blurring/tabbing away.
+
+The component has one behavioural fork, `strict`, because the two
+providers' catalogs mean genuinely different things:
+
+- **Groq (LLM + VLM Model fields, `strict`)**: the catalog
+  (`GROQ_MODEL_PRESETS`/`GROQ_VLM_MODEL_PRESETS`) is closed and short enough
+  to list in full. Typing something that isn't in it and clicking away
+  reverts the field to whatever was last actually saved and never calls
+  `onCommit` -- exactly the brief's "type 'ahmed', nothing changes, and it
+  reads back the real model once you click away." This is also what makes
+  the class of bug above unrepeatable: a value outside the known-valid list
+  can no longer reach the backend as a new setting.
+- **Ollama (all three fields when that provider is selected, non-strict)**:
+  deliberately left open. `OllamaModelPicker`/`MachineRecommendations`'
+  existing "type a model that isn't installed yet, then Download it" flow
+  depends on the field accepting free text -- Ollama has no fixed catalog
+  the way Groq does (already true before this change; see
+  `ollama-installed-models`'s old docstring). Making this field strict too
+  would have silently broken that flow, so unmatched typed text commits as
+  typed instead of reverting.
+
+Embedding's Model field reuses the same component for the Ollama provider
+case (same non-strict behaviour, same installed-models list) but keeps
+`strict={false}` unconditionally -- there's no Groq-style closed catalog
+for "local" (sentence-transformers) embeddings either, so `options=[]` and
+it behaves like a plain text field, matching what it did before.
+
+**Verification:** `src/features/settings/components/ModelCombobox.test.tsx`
+(new, 8 tests) exercises open-on-focus, startsWith filtering
+(case-insensitive, prefix not substring), click-to-select, the strict
+revert-with-no-commit path, strict commit-on-exact-typed-match, non-strict
+commit-on-unmatched-free-text, Escape-reverts-without-blurring, and
+Enter-selects-the-highlighted-option. `pnpm build`/`pnpm lint`/`pnpm test`
+all clean (0 lint errors, 5 pre-existing accepted warnings unchanged, 39/39
+tests passing including the new file).
+
+**Not verified in-app:** no backend was running for this pass (Docker
+Desktop was stopped), and these three fields only render once
+`!backendDown && settingsAvailable`, so the combobox wasn't exercised
+against a live GET /settings response or a live save round-trip -- only
+against the unit tests' harness, which reproduces the same
+`key={value}`-remount-on-commit contract the real call sites use.
+
+---
+
+## Library's phantom scrollbar, and a two-column Settings layout
+
+Two UI asks, unrelated except that both are layout.
+
+### Library: a scrollbar that appeared and vanished on a 14-second loop
+
+**Symptom:** on Library, the window's vertical scrollbar flickered in and out
+with no content to scroll to. Nothing the user did triggered it; it came and
+went on its own.
+
+**Root cause:** `LibrarianDecoration`'s image is `absolute bottom-0`, which
+takes it out of normal flow — but an absolutely-positioned box still
+contributes to its scroll container's **scrollable overflow** area, and CSS
+transforms count toward that area too. Its idle wobble animates
+`y: [0, -5, 4, -3, 5, 0]` with `rotate: [0, -3, 2, -2, 3, 0]`; anchored flush
+at the page bottom, the positive-`y` keyframes plus the rotation swinging the
+lower corners down pushed it past the page box on every loop. That overflow
+propagated up to `AppShell`'s `overflow-y-auto` div, which is the window's
+scroll container. At rest the overflow was exactly 0 — which is why the
+scrollbar flickered rather than simply being present.
+
+**Fix:** wrap the decoration in a `pointer-events-none absolute inset-0
+overflow-hidden` clip layer. The wrapper is exactly the page box, so it
+contributes no overflow of its own, and it clips the wobble instead of
+letting it extend the page. Fixed in `LibrarianDecoration` itself, so both
+call sites (desktop and cloud Library) get it. The alternative — putting
+`overflow-hidden` on the page root — was rejected: that root also contains
+real content and would risk clipping dropdowns and tooltips.
+
+**Verification:** measured `scrollHeight - clientHeight` on the scroll
+container in the running app while applying the animation's most extreme
+downward keyframe (`translateY(5px) rotate(3deg)`) by hand — the preview
+tab reports `document.hidden`, so `motion`'s rAF loop never ticks and the
+wobble had to be reproduced deterministically rather than waited for. Old
+markup: **9px** of overflow at that keyframe, 0 at rest. With the clip
+wrapper: **0 in both**. The image itself still renders unchanged (160×320,
+opacity 0.7, flush to the bottom edge).
+
+### Settings: cards paired two-per-row, and two renamed
+
+**Ask:** the single `max-w-lg` column left most of a wide window empty.
+
+**Change:** the card stack became a two-column grid above `xl` —
+General/Omni balance, LLM/Image analysis, Embedding/Connections, with
+Advanced spanning both columns beneath them. The pairs are **DOM order** fed
+to `grid-cols-2`, not placement classes, so a card that drops out (cloud
+mode hides Embedding; a down backend hides four of them) reflows instead of
+leaving a hole. `items-start` keeps a short card at its natural height rather
+than stretching it to match a tall neighbour. Below `xl` the container caps
+at `max-w-lg` and falls back to the original single column — carrying
+`max-w-6xl` down into the one-column case would have stretched a single card
+to ~1000px and stranded every field's control far from its label.
+
+Two sections were renamed for what they are rather than how they're built:
+**AI → LLM** (Image Analysis and Embedding are equally "AI", so the old title
+named the category, not the card's subject) and **Cloud / Connections →
+Connections (More data sources)**. The backend-unavailable copy that referred
+to "Cloud/Connections above" was updated to match.
+
+**Verification:** measured in the running app at 1600px — grid resolves to
+`564px 564px` inside a 1152px container, `align-items: flex-start`, error
+state spanning both columns; at 1150px it resolves to a single `512px`
+column, identical to the previous layout. `pnpm build`, `pnpm lint`
+(0 errors), `pnpm test` (31 passing) all clean.
+
+**Not verified in-app:** the four backend-gated cards (LLM, Image Analysis,
+Embedding, Advanced) were checked structurally but not rendered, since no
+backend was running for this pass.
+
+---
+
 ## VLM/embedding settings now reach the running indexing engine
 
 **Symptom:** changing the VLM model in Settings appeared to save (`GET

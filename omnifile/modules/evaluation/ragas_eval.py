@@ -20,7 +20,7 @@ Configuration (environment variables, all optional except the key)
   RAGAS judges with (same source every other Groq consumer reads, see
   ``config/groq_keys.py`` — the first key is used).
 * ``RAGAS_LLM_BASE_URL``  — default ``https://api.groq.com/openai/v1``.
-* ``RAGAS_LLM_MODEL``     — default ``llama-3.3-70b-versatile``.
+* ``RAGAS_LLM_MODEL``     — default ``openai/gpt-oss-20b``.
 * ``RAGAS_EMBED_MODEL``   — default ``sentence-transformers/all-MiniLM-L6-v2``.
 """
 from __future__ import annotations
@@ -37,7 +37,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 _DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
-_DEFAULT_MODEL = "llama-3.3-70b-versatile"
+_DEFAULT_MODEL = "openai/gpt-oss-20b"
 _DEFAULT_EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 # Cached, lazily-built RAGAS judge (LLM + embeddings). Building it loads a local

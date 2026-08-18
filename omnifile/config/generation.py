@@ -18,7 +18,12 @@ class GenerationConfig:
 
     # OpenAI-compatible endpoint. Groq: https://api.groq.com/openai/v1
     base_url: str = "https://api.groq.com/openai/v1"
-    model: str = "llama-3.3-70b-versatile"
+    # llama-3.3-70b-versatile was retired from Groq's production catalog
+    # (calls started 404ing with model_not_found) -- openai/gpt-oss-20b is
+    # Groq's current default-tier production text model. See
+    # docs/CHANGELOG.md, "Groq default LLM model retired (404 on
+    # llama-3.3-70b-versatile)".
+    model: str = "openai/gpt-oss-20b"
 
     # No key in source. Read from GROQ_API_KEYS (comma-separated) -- the same
     # single source every Groq-backed stage rotates across, see

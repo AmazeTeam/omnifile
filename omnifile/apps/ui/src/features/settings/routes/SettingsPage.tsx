@@ -5,6 +5,7 @@ import {
   CheckIcon,
   CircleAlertIcon,
   CheckCircle2Icon,
+  InfoIcon,
   Loader2Icon,
   XCircleIcon,
 } from "lucide-react";
@@ -16,6 +17,7 @@ import { Disclosure, DisclosureContent, DisclosureTrigger } from "@/components/u
 import { ErrorState } from "@/components/shared/error-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   Select,
   SelectContent,
@@ -29,6 +31,7 @@ import { AccountStatus } from "@/features/settings/components/AccountStatus";
 import { CloudModeToggle } from "@/features/settings/components/CloudModeToggle";
 import { DriveConnectionCard } from "@/features/settings/components/DriveConnectionCard";
 import { MachineRecommendations } from "@/features/settings/components/MachineRecommendations";
+import { ModelCombobox } from "@/features/settings/components/ModelCombobox";
 import { OllamaModelPicker } from "@/features/settings/components/OllamaModelPicker";
 import { listOllamaModels } from "@/lib/api/real-ollama";
 import { OmniBalanceCard } from "@/features/settings/components/OmniBalanceCard";
@@ -53,7 +56,13 @@ import { cn } from "@/lib/utils";
 
 const OLLAMA_DEFAULT_MODEL = "llama3.1";
 const OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434/v1";
-const GROQ_MODEL_PRESETS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+// llama-3.3-70b-versatile/llama-3.1-8b-instant were retired from Groq's
+// production catalog -- a saved Settings value pointing at either now
+// 404s ('model_not_found') on every Ask. GPT-OSS is Groq's current
+// open-weight production tier; 20B is the faster/cheaper default, 120B
+// the larger option. See docs/CHANGELOG.md, "Groq default LLM model
+// retired (404 on llama-3.3-70b-versatile)".
+const GROQ_MODEL_PRESETS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"];
 
 // Matches ImageAnalysisConfig.for_ollama()/EmbeddingConfig.for_ollama()'s own
 // defaults exactly -- see omnifile/config/image_analysis.py, embedding.py.
@@ -162,27 +171,55 @@ function Field({
 }: {
   label: string;
   htmlFor?: string;
+  /** Explanatory text -- no longer rendered inline. A field with `helper`
+   * gets an info icon next to its label, invisible until the label itself
+   * is hovered or focused (a plain default cursor, not `cursor-help` --
+   * the icon alone is the "there's more here" affordance, a question-mark
+   * cursor on top of it was redundant). Hovering/focusing for ~1s reveals
+   * the text in a tooltip. This page had accumulated a permanent paragraph
+   * of guidance under nearly every field -- correct, but it made the form
+   * read as a wall of text before anyone had asked a single question.
+   * Progressive disclosure (docs/DESIGN_PRINCIPLES.md, "Structure"): the
+   * common case is filling in the field, not reading an explanation of it. */
   helper?: string;
   status?: FieldSaveStatus;
-  /** Client-side validation message. Shown instead of the helper, and the
-   * value is never sent while this is set. */
+  /** Client-side validation message. Always shown directly, never behind a
+   * hover -- unlike `helper`, this is something the user must act on right
+   * now, and the value is never sent while it's set. */
   error?: string;
   children: ReactNode;
 }) {
+  const labelElement = helper ? (
+    <Tooltip delayDuration={1000}>
+      <TooltipTrigger asChild>
+        <Label htmlFor={htmlFor} className="group w-fit pt-1.5 text-xs text-muted-foreground">
+          {label}
+          <InfoIcon
+            className="size-3 shrink-0 opacity-0 transition-opacity duration-fast ease-standard group-hover:opacity-60 group-focus-within:opacity-60"
+            aria-hidden="true"
+          />
+        </Label>
+      </TooltipTrigger>
+      <TooltipContent side="right" className="max-w-64 text-left text-[11px] leading-snug">
+        {helper}
+      </TooltipContent>
+    </Tooltip>
+  ) : (
+    <Label htmlFor={htmlFor} className="pt-1.5 text-xs text-muted-foreground">
+      {label}
+    </Label>
+  );
+
   return (
     <div className="grid grid-cols-[140px_1fr] items-start gap-3">
-      <Label htmlFor={htmlFor} className="pt-1.5 text-xs text-muted-foreground">
-        {label}
-      </Label>
+      {labelElement}
       <div className="flex flex-col gap-1">
         <div className="flex items-center gap-1.5">
           {children}
           {!error && <FieldStatusIcon status={status} />}
         </div>
-        {error ? (
+        {error && (
           <p className="text-[11px] leading-snug font-medium text-destructive">{error}</p>
-        ) : (
-          helper && <p className="text-[11px] leading-snug text-muted-foreground">{helper}</p>
         )}
       </div>
     </div>
@@ -190,20 +227,26 @@ function Field({
 }
 
 /**
- * Settings for both modes, one page:
+ * Settings for both modes, one page, laid out as a two-column card grid on a
+ * wide window (see the layout comment at the grid itself):
  *   - General (theme): mode-agnostic, works offline, no backend needed.
- *   - Cloud / Connections: cloud mode only (sign-in, Drive folder).
+ *   - Connections (More data sources): cloud mode only (sign-in, Drive
+ *     folder). Named for what it offers rather than for the backend it
+ *     happens to use -- "Cloud / Connections" described the implementation.
  *   - Omni balance: both modes (cloud: only once signed in) -- GET/POST
  *     /license/* on whichever backend is active, byte-identical wire shape
- *     via api_shared/wire.py's LicenseStatusOut, same reasoning as AI below.
- *   - AI + Advanced (provider/model/temperature/tokens/default results):
+ *     via api_shared/wire.py's LicenseStatusOut, same reasoning as LLM below.
+ *   - LLM + Advanced (provider/model/temperature/tokens/default results):
  *     both modes now -- apps/api_cloud gained its own /settings route
  *     (tenant-scoped instead of desktop's one process-wide config), sharing
  *     the exact wire shape via api_shared/wire.py, so real-settings.ts works
- *     unmodified in either mode. See docs/SETTINGS_ARCHITECTURE.md.
- * Originally ported from feature/omnifile-v1-ui as desktop-only (General/AI/
+ *     unmodified in either mode. Titled "LLM", not "AI": Image Analysis
+ *     (VLM) and Embedding are equally "AI", so the old title named the
+ *     category rather than this card's actual subject.
+ *     See docs/SETTINGS_ARCHITECTURE.md.
+ * Originally ported from feature/omnifile-v1-ui as desktop-only (General/LLM/
  * Advanced sections existed there, never on this branch) and merged with
- * this branch's Cloud/Connections section; the AI/Advanced desktop-only
+ * this branch's Connections section; the LLM/Advanced desktop-only
  * gate was removed once cloud's own /settings route existed to answer it.
  *
  * Grounded the same way Library is: GenerationConfig and
@@ -235,10 +278,10 @@ export function SettingsPage() {
     enabled: !backendDown && settingsAvailable,
   });
 
-  // Shared across the LLM/VLM/Embedding Model fields' Ollama datalist below
-  // -- same queryKey OllamaModelPicker uses, so this doesn't add a second
-  // fetch, just a second reader of the same cached result. Desktop-only:
-  // cloud has no local machine to run Ollama on (see real-ollama.ts).
+  // Shared across the LLM/VLM/Embedding Model fields' ModelCombobox `options`
+  // below -- same queryKey OllamaModelPicker uses, so this doesn't add a
+  // second fetch, just a second reader of the same cached result. Desktop-
+  // only: cloud has no local machine to run Ollama on (see real-ollama.ts).
   const ollamaModelsQuery = useQuery({
     queryKey: ["ollama-models"],
     queryFn: listOllamaModels,
@@ -438,592 +481,592 @@ export function SettingsPage() {
         {liveMessage}
       </div>
 
-      <div className="flex flex-1 flex-col items-center gap-6 overflow-y-auto p-6">
-        <Card className="w-full max-w-lg">
-          <CardHeader>
-            <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              General
-            </h2>
-          </CardHeader>
-          <CardContent>
-            {/* Breathing room between fields -- CardContent has no gap of
-                its own, so without this wrapper the rows sat flush against
-                each other. */}
-            <div className="flex flex-col gap-4">
-              <Field label="Theme" htmlFor="theme-select">
-                <Select value={theme} onValueChange={setTheme}>
-                  <SelectTrigger id="theme-select" className="w-40">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="light">Light</SelectItem>
-                    <SelectItem value="dark">Dark</SelectItem>
-                    <SelectItem value="system">System</SelectItem>
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field label="Interface scale" htmlFor="zoom-control">
-                <div id="zoom-control">
-                  <ZoomControl />
-                </div>
-              </Field>
-              <Field label="Typography" htmlFor="typography-switch">
-                <div className="flex items-center gap-2.5">
-                  <span
-                    className={cn(
-                      "text-xs",
-                      typography === "sans"
-                        ? "font-medium text-foreground"
-                        : "text-muted-foreground"
-                    )}
-                  >
-                    Sans Serif
-                  </span>
-                  <Switch
-                    id="typography-switch"
-                    checked={typography === "serif"}
-                    onCheckedChange={(checked) => setTypography(checked ? "serif" : "sans")}
-                    aria-label="Toggle serif typography"
-                  />
-                  <span
-                    className={cn(
-                      "font-serif text-xs",
-                      typography === "serif"
-                        ? "font-medium text-foreground"
-                        : "text-muted-foreground"
-                    )}
-                  >
-                    Serif
-                  </span>
-                </div>
-              </Field>
-            </div>
-          </CardContent>
-        </Card>
+      <div className="flex flex-1 flex-col overflow-y-auto p-6">
+        {/* Two columns on a wide window rather than one narrow stack: these
+            are short forms, and a single max-w-lg column left most of the
+            page empty. items-start so a short card (Connections) keeps its
+            natural height instead of stretching to match a tall neighbour
+            (Embedding). The pairs -- General/Omni balance, LLM/Image
+            analysis, Embedding/Connections -- are DOM order, not placement
+            classes, so a card that drops out in cloud mode or on a narrow
+            window simply reflows instead of leaving a hole. The container
+            is capped at max-w-lg below `xl` so the one-column fallback
+            keeps the width these cards were designed at -- carrying
+            max-w-6xl down into it would stretch a single card to ~1000px
+            and strand each field's control far from its label.
 
-        <Card className="w-full max-w-lg">
-          <CardHeader>
-            <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Cloud / Connections
-            </h2>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            <CloudModeToggle />
-            {cloudModeEnabled && (
-              <>
-                <AccountStatus />
-                <DriveConnectionCard />
-              </>
-            )}
-          </CardContent>
-        </Card>
-
-        {backendDown && (
-          <ErrorState
-            className="max-w-md"
-            title="Backend unavailable"
-            description="AI and retrieval settings need the backend -- appearance and Cloud/Connections above still work offline."
-          />
-        )}
-
-        {!backendDown && settingsAvailable && (
-          <Card className="w-full max-w-lg">
+            General and Omni balance are the one pair that opts back into
+            `self-stretch` (on both, so whichever is naturally taller still
+            defines the row -- not a one-way "General grows" rule that would
+            silently break if Omni balance's own content ever shrank).
+            General's three short rows (Theme/Interface scale/Typography)
+            read as noticeably shorter than Omni balance's balance display
+            + Redeem row sitting right next to it; LLM/Image analysis and
+            Embedding/Connections don't get the same treatment on purpose --
+            those pairs are a genuinely long form next to a short one, where
+            stretching the short card would just add dead space, which is
+            exactly the case items-start was chosen for above. */}
+        <div className="mx-auto grid w-full max-w-lg grid-cols-1 items-start gap-6 xl:max-w-6xl xl:grid-cols-2">
+          <Card className="w-full self-stretch">
             <CardHeader>
               <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Omni balance
+                General
               </h2>
             </CardHeader>
             <CardContent>
-              <OmniBalanceCard />
+              {/* Breathing room between fields -- CardContent has no gap of
+                  its own, so without this wrapper the rows sat flush against
+                  each other. */}
+              <div className="flex flex-col gap-4">
+                <Field label="Theme" htmlFor="theme-select">
+                  <Select value={theme} onValueChange={setTheme}>
+                    <SelectTrigger id="theme-select" className="w-40">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="light">Light</SelectItem>
+                      <SelectItem value="dark">Dark</SelectItem>
+                      <SelectItem value="system">System</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Interface scale" htmlFor="zoom-control">
+                  <div id="zoom-control">
+                    <ZoomControl />
+                  </div>
+                </Field>
+                <Field label="Typography" htmlFor="typography-switch">
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={cn(
+                        "text-xs",
+                        typography === "sans"
+                          ? "font-medium text-foreground"
+                          : "text-muted-foreground"
+                      )}
+                    >
+                      Sans Serif
+                    </span>
+                    <Switch
+                      id="typography-switch"
+                      checked={typography === "serif"}
+                      onCheckedChange={(checked) => setTypography(checked ? "serif" : "sans")}
+                      aria-label="Toggle serif typography"
+                    />
+                    <span
+                      className={cn(
+                        "font-serif text-xs",
+                        typography === "serif"
+                          ? "font-medium text-foreground"
+                          : "text-muted-foreground"
+                      )}
+                    >
+                      Serif
+                    </span>
+                  </div>
+                </Field>
+              </div>
             </CardContent>
           </Card>
-        )}
 
-        {!backendDown && settingsAvailable && (
-          <Card className="w-full max-w-lg">
-            <CardHeader>
-              <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                AI
-              </h2>
-            </CardHeader>
-            <CardContent>
-              {isLoading || !draft ? (
-                <p className="text-sm text-muted-foreground">Loading current configuration…</p>
-              ) : (
-                <div className="flex flex-col gap-3">
-                  <Field
-                    label="Provider"
-                    htmlFor="provider-select"
-                    status={fieldStatus.provider}
-                    // Stated at the point of choice, not buried in a docs page:
-                    // this is the one setting that decides whether document
-                    // content leaves the machine. Both claims are enforced --
-                    // config/ai_provider.py resolves Ask, image analysis and
-                    // Organization together and refuses a hosted endpoint in
-                    // local mode.
-                    helper={
-                      draft.provider === "ollama"
-                        ? "AI processing stays on this machine. Answering, image analysis and Organization all run against your local Ollama server."
-                        : "Relevant document text and images may be sent to the configured AI provider — question answering (retrieved passages), image indexing (the images themselves) and Organization (filenames and summaries)."
-                    }
-                  >
-                    <Select
-                      value={draft.provider}
-                      onValueChange={switchProvider}
-                      disabled={switchingProvider}
-                    >
-                      <SelectTrigger id="provider-select" className="w-40">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="groq">Groq (cloud)</SelectItem>
-                        <SelectItem value="ollama">Ollama (local)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Field>
+          {!backendDown && settingsAvailable && (
+            <Card className="w-full self-stretch">
+              <CardHeader>
+                <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Omni balance
+                </h2>
+              </CardHeader>
+              <CardContent>
+                <OmniBalanceCard />
+              </CardContent>
+            </Card>
+          )}
 
-                  {draft.provider === "groq" && (
-                    <Field label="API key">
-                      <StatusBadge tone={draft.apiKeyPresent ? "success" : "danger"}>
-                        {draft.apiKeyPresent ? "GROQ_API_KEYS loaded" : "GROQ_API_KEYS missing"}
-                      </StatusBadge>
-                    </Field>
-                  )}
-
-                  {/* Test-mode only, twice over: this whole block is compiled
-                      out unless VITE_ENABLE_INJECTION_DEMO=1, and the backend
-                      additionally reports injectionDemoAvailable=false (and
-                      ignores the change) unless it was started with
-                      OMNIFILE_ENABLE_INJECTION_DEMO=1. Rendered only when both
-                      agree, so a demo frontend pointed at a normal backend
-                      shows no control it cannot actually operate. */}
-                  {INJECTION_DEMO_ENABLED && draft.injectionDemoAvailable && (
+          {!backendDown && settingsAvailable && (
+            <Card className="w-full">
+              <CardHeader>
+                <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Text (LLM)
+                </h2>
+              </CardHeader>
+              <CardContent>
+                {isLoading || !draft ? (
+                  <p className="text-sm text-muted-foreground">Loading current configuration…</p>
+                ) : (
+                  <div className="flex flex-col gap-3">
                     <Field
-                      label={FIELD_LABELS.promptHardening}
-                      htmlFor="prompt-hardening-toggle"
-                      status={fieldStatus.promptHardening}
+                      label="Provider"
+                      htmlFor="provider-select"
+                      status={fieldStatus.provider}
+                      // Stated at the point of choice, not buried in a docs page:
+                      // this is the one setting that decides whether document
+                      // content leaves the machine. Both claims are enforced --
+                      // config/ai_provider.py resolves Ask, image analysis and
+                      // Organization together and refuses a hosted endpoint in
+                      // local mode.
                       helper={
-                        draft.promptHardening
-                          ? "On. Retrieved passages are fenced as untrusted data and instruction-like text is flagged."
-                          : "OFF — demo only. Indexed documents can now steer answers. Turn back on when finished."
+                        draft.provider === "ollama"
+                          ? "Run all LLM calls locally."
+                          : "Sends document text and images to Groq for answering, image analysis and Organization."
                       }
                     >
-                      <div className="flex items-center gap-2">
-                        <input
-                          id="prompt-hardening-toggle"
-                          type="checkbox"
-                          checked={draft.promptHardening}
-                          onChange={(e) =>
-                            void save("promptHardening", { promptHardening: e.target.checked })
-                          }
-                          className="size-4 accent-primary"
-                        />
-                        <StatusBadge tone={draft.promptHardening ? "success" : "danger"}>
-                          {draft.promptHardening ? "Protected" : "Vulnerable"}
-                        </StatusBadge>
-                      </div>
-                    </Field>
-                  )}
-
-                  {draft.provider === "ollama" && (
-                    <Field label="Base URL" htmlFor="base-url-input" status={fieldStatus.baseUrl}>
-                      <Input
-                        id="base-url-input"
-                        key={draft.baseUrl}
-                        defaultValue={draft.baseUrl}
-                        onBlur={(e) => void save("baseUrl", { baseUrl: e.target.value })}
+                      <Select
+                        value={draft.provider}
+                        onValueChange={switchProvider}
                         disabled={switchingProvider}
-                        className="h-8 text-sm"
-                      />
+                      >
+                        <SelectTrigger id="provider-select" className="w-40">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="groq">Groq (cloud)</SelectItem>
+                          <SelectItem value="ollama">Ollama (local)</SelectItem>
+                        </SelectContent>
+                      </Select>
                     </Field>
-                  )}
 
-                  <Field label="Model" htmlFor="model-input" status={fieldStatus.model}>
-                    <Input
-                      id="model-input"
-                      key={draft.model}
-                      defaultValue={draft.model}
-                      onBlur={(e) => void save("model", { model: e.target.value })}
-                      list={
-                        draft.provider === "groq"
-                          ? "groq-model-presets"
-                          : draft.provider === "ollama"
-                            ? "ollama-installed-models"
-                            : undefined
-                      }
-                      disabled={switchingProvider}
-                      className="h-8 text-sm"
-                    />
                     {draft.provider === "groq" && (
-                      <datalist id="groq-model-presets">
-                        {GROQ_MODEL_PRESETS.map((m) => (
-                          <option key={m} value={m} />
-                        ))}
-                      </datalist>
+                      <Field label="API key">
+                        <StatusBadge tone={draft.apiKeyPresent ? "success" : "danger"}>
+                          {draft.apiKeyPresent ? "GROQ_API_KEYS loaded" : "GROQ_API_KEYS missing"}
+                        </StatusBadge>
+                      </Field>
                     )}
-                  </Field>
 
-                  {/* Shared by all three Model fields' Ollama datalist below --
-                      one <datalist> id, referenced from LLM/VLM/Embedding's
-                      `list=` attribute, so a user typing/selecting a model
-                      autocompletes against what's actually installed rather
-                      than a hardcoded preset (Ollama has no fixed model
-                      catalog the way Groq does). */}
-                  <datalist id="ollama-installed-models">
-                    {ollamaInstalledModelNames.map((m) => (
-                      <option key={m} value={m} />
-                    ))}
-                  </datalist>
-
-                  {draft.provider === "ollama" && (
-                    <div className="flex flex-col gap-2 pl-[152px]">
-                      <OllamaModelPicker modelRole="llm" model={draft.model} />
-                      <MachineRecommendations
-                        modelRole="llm"
-                        onPick={(model) => void save("model", { model })}
-                      />
-                    </div>
-                  )}
-
-                  <Field
-                    label="Temperature"
-                    htmlFor="temperature-input"
-                    status={fieldStatus.temperature}
-                    error={fieldErrors.temperature}
-                    helper="Lower is more focused and consistent; higher is more varied. Range 0–2."
-                  >
-                    <Input
-                      id="temperature-input"
-                      type="number"
-                      min={NUMERIC_BOUNDS.temperature.min}
-                      max={NUMERIC_BOUNDS.temperature.max}
-                      step={0.1}
-                      defaultValue={draft.temperature}
-                      onBlur={(e) =>
-                        saveNumeric("temperature", e.target.value, (n) => ({ temperature: n }))
-                      }
-                      disabled={switchingProvider}
-                      className="h-8 w-24 text-sm"
-                    />
-                  </Field>
-
-                  <div className="mt-1 flex items-center gap-3">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void runTestConnection()}
-                      disabled={testing || switchingProvider}
-                    >
-                      {testing ? "Testing…" : "Test connection"}
-                    </Button>
-                    {testResult && (
-                      <span
-                        role="status"
-                        aria-live="polite"
-                        className={cn(
-                          "flex items-center gap-1.5 text-xs",
-                          testResult.success ? "text-success" : "text-destructive"
-                        )}
+                    {/* Test-mode only, twice over: this whole block is compiled
+                        out unless VITE_ENABLE_INJECTION_DEMO=1, and the backend
+                        additionally reports injectionDemoAvailable=false (and
+                        ignores the change) unless it was started with
+                        OMNIFILE_ENABLE_INJECTION_DEMO=1. Rendered only when both
+                        agree, so a demo frontend pointed at a normal backend
+                        shows no control it cannot actually operate. */}
+                    {INJECTION_DEMO_ENABLED && draft.injectionDemoAvailable && (
+                      <Field
+                        label={FIELD_LABELS.promptHardening}
+                        htmlFor="prompt-hardening-toggle"
+                        status={fieldStatus.promptHardening}
+                        helper={
+                          draft.promptHardening
+                            ? "Retrieved passages are treated as untrusted data."
+                            : "Demo only — documents can steer answers until this is back on."
+                        }
                       >
-                        {testResult.success ? (
-                          <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                        )}
-                        {testResult.message}
-                      </span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            id="prompt-hardening-toggle"
+                            type="checkbox"
+                            checked={draft.promptHardening}
+                            onChange={(e) =>
+                              void save("promptHardening", { promptHardening: e.target.checked })
+                            }
+                            className="size-4 accent-primary"
+                          />
+                          <StatusBadge tone={draft.promptHardening ? "success" : "danger"}>
+                            {draft.promptHardening ? "Protected" : "Vulnerable"}
+                          </StatusBadge>
+                        </div>
+                      </Field>
                     )}
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        )}
 
-        {!backendDown && settingsAvailable && (
-          <Card className="w-full max-w-lg">
-            <CardHeader>
-              <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Image Analysis (VLM)
-              </h2>
-            </CardHeader>
-            <CardContent>
-              {isLoading || !draft ? (
-                <p className="text-sm text-muted-foreground">Loading current configuration…</p>
-              ) : (
-                <div className="flex flex-col gap-3">
-                  <Field
-                    label="Provider"
-                    htmlFor="vlm-provider-select"
-                    status={fieldStatus.vlmProvider}
-                  >
-                    <Select
-                      value={draft.vlmProvider}
-                      onValueChange={switchVlmProvider}
-                      disabled={switchingVlmProvider}
-                    >
-                      <SelectTrigger id="vlm-provider-select" className="w-40">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="groq">Groq (cloud)</SelectItem>
-                        <SelectItem value="ollama">Ollama (local)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Field>
+                    {draft.provider === "ollama" && (
+                      <Field label="Base URL" htmlFor="base-url-input" status={fieldStatus.baseUrl}>
+                        <Input
+                          id="base-url-input"
+                          key={draft.baseUrl}
+                          defaultValue={draft.baseUrl}
+                          onBlur={(e) => void save("baseUrl", { baseUrl: e.target.value })}
+                          disabled={switchingProvider}
+                          className="h-8 text-sm"
+                        />
+                      </Field>
+                    )}
 
-                  {draft.vlmProvider === "groq" && (
-                    <Field label="API key">
-                      <StatusBadge tone={draft.vlmApiKeyPresent ? "success" : "danger"}>
-                        {draft.vlmApiKeyPresent ? "GROQ_API_KEY loaded" : "GROQ_API_KEY missing"}
-                      </StatusBadge>
+                    <Field label="Model" htmlFor="model-input" status={fieldStatus.model}>
+                      <ModelCombobox
+                        id="model-input"
+                        key={`${draft.provider}:${draft.model}`}
+                        value={draft.model}
+                        options={draft.provider === "groq" ? GROQ_MODEL_PRESETS : ollamaInstalledModelNames}
+                        // Groq's catalog is closed and short enough to list
+                        // in full -- a value outside it is always wrong
+                        // (this is exactly how llama-3.3-70b-versatile kept
+                        // getting saved after Groq retired it). Ollama has
+                        // no fixed catalog; see ModelCombobox's own docstring.
+                        strict={draft.provider === "groq"}
+                        onCommit={(model) => void save("model", { model })}
+                        disabled={switchingProvider}
+                      />
                     </Field>
-                  )}
 
-                  {draft.vlmProvider === "ollama" && (
+                    {draft.provider === "ollama" && (
+                      <div className="flex flex-col gap-2 pl-[152px]">
+                        <OllamaModelPicker modelRole="llm" model={draft.model} />
+                        <MachineRecommendations
+                          modelRole="llm"
+                          onPick={(model) => void save("model", { model })}
+                        />
+                      </div>
+                    )}
+
                     <Field
-                      label="Base URL"
-                      htmlFor="vlm-base-url-input"
-                      status={fieldStatus.vlmBaseUrl}
+                      label="Temperature"
+                      htmlFor="temperature-input"
+                      status={fieldStatus.temperature}
+                      error={fieldErrors.temperature}
+                      helper="Lower is more focused, higher is more varied."
                     >
                       <Input
-                        id="vlm-base-url-input"
-                        key={draft.vlmBaseUrl}
-                        defaultValue={draft.vlmBaseUrl}
-                        onBlur={(e) => void save("vlmBaseUrl", { vlmBaseUrl: e.target.value })}
+                        id="temperature-input"
+                        type="number"
+                        min={NUMERIC_BOUNDS.temperature.min}
+                        max={NUMERIC_BOUNDS.temperature.max}
+                        step={0.1}
+                        defaultValue={draft.temperature}
+                        onBlur={(e) =>
+                          saveNumeric("temperature", e.target.value, (n) => ({ temperature: n }))
+                        }
+                        disabled={switchingProvider}
+                        className="h-8 w-24 text-sm"
+                      />
+                    </Field>
+
+                    <div className="mt-1 flex items-center gap-3">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void runTestConnection()}
+                        disabled={testing || switchingProvider}
+                      >
+                        {testing ? "Testing…" : "Test connection"}
+                      </Button>
+                      {testResult && (
+                        <span
+                          role="status"
+                          aria-live="polite"
+                          className={cn(
+                            "flex items-center gap-1.5 text-xs",
+                            testResult.success ? "text-success" : "text-destructive"
+                          )}
+                        >
+                          {testResult.success ? (
+                            <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                          )}
+                          {testResult.message}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {!backendDown && settingsAvailable && (
+            <Card className="w-full">
+              <CardHeader>
+                <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Images (VLM)
+                </h2>
+              </CardHeader>
+              <CardContent>
+                {isLoading || !draft ? (
+                  <p className="text-sm text-muted-foreground">Loading current configuration…</p>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    <Field
+                      label="Provider"
+                      htmlFor="vlm-provider-select"
+                      status={fieldStatus.vlmProvider}
+                    >
+                      <Select
+                        value={draft.vlmProvider}
+                        onValueChange={switchVlmProvider}
                         disabled={switchingVlmProvider}
-                        className="h-8 text-sm"
+                      >
+                        <SelectTrigger id="vlm-provider-select" className="w-40">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="groq">Groq (cloud)</SelectItem>
+                          <SelectItem value="ollama">Ollama (local)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+
+                    {draft.vlmProvider === "groq" && (
+                      <Field label="API key">
+                        <StatusBadge tone={draft.vlmApiKeyPresent ? "success" : "danger"}>
+                          {draft.vlmApiKeyPresent ? "GROQ_API_KEY loaded" : "GROQ_API_KEY missing"}
+                        </StatusBadge>
+                      </Field>
+                    )}
+
+                    {draft.vlmProvider === "ollama" && (
+                      <Field
+                        label="Base URL"
+                        htmlFor="vlm-base-url-input"
+                        status={fieldStatus.vlmBaseUrl}
+                      >
+                        <Input
+                          id="vlm-base-url-input"
+                          key={draft.vlmBaseUrl}
+                          defaultValue={draft.vlmBaseUrl}
+                          onBlur={(e) => void save("vlmBaseUrl", { vlmBaseUrl: e.target.value })}
+                          disabled={switchingVlmProvider}
+                          className="h-8 text-sm"
+                        />
+                      </Field>
+                    )}
+
+                    <Field
+                      label="Model"
+                      htmlFor="vlm-model-input"
+                      status={fieldStatus.vlmModel}
+                    >
+                      <ModelCombobox
+                        id="vlm-model-input"
+                        key={`${draft.vlmProvider}:${draft.vlmModel}`}
+                        value={draft.vlmModel}
+                        options={
+                          draft.vlmProvider === "groq" ? GROQ_VLM_MODEL_PRESETS : ollamaInstalledModelNames
+                        }
+                        strict={draft.vlmProvider === "groq"}
+                        onCommit={(model) => void save("vlmModel", { vlmModel: model })}
+                        disabled={switchingVlmProvider}
                       />
                     </Field>
-                  )}
 
-                  <Field label="Model" htmlFor="vlm-model-input" status={fieldStatus.vlmModel}>
-                    <Input
-                      id="vlm-model-input"
-                      key={draft.vlmModel}
-                      defaultValue={draft.vlmModel}
-                      onBlur={(e) => void save("vlmModel", { vlmModel: e.target.value })}
-                      list={
-                        draft.vlmProvider === "groq"
-                          ? "groq-vlm-model-presets"
-                          : draft.vlmProvider === "ollama"
-                            ? "ollama-installed-models"
-                            : undefined
-                      }
-                      disabled={switchingVlmProvider}
-                      className="h-8 text-sm"
-                    />
-                    {draft.vlmProvider === "groq" && (
-                      <datalist id="groq-vlm-model-presets">
-                        {GROQ_VLM_MODEL_PRESETS.map((m) => (
-                          <option key={m} value={m} />
-                        ))}
-                      </datalist>
+                    {draft.vlmProvider === "ollama" && (
+                      <div className="flex flex-col gap-2 pl-[152px]">
+                        <OllamaModelPicker modelRole="vlm" model={draft.vlmModel} />
+                        <MachineRecommendations
+                          modelRole="vlm"
+                          onPick={(model) => void save("vlmModel", { vlmModel: model })}
+                        />
+                      </div>
                     )}
-                  </Field>
 
-                  {draft.vlmProvider === "ollama" && (
-                    <div className="flex flex-col gap-2 pl-[152px]">
-                      <OllamaModelPicker modelRole="vlm" model={draft.vlmModel} />
-                      <MachineRecommendations
-                        modelRole="vlm"
-                        onPick={(model) => void save("vlmModel", { vlmModel: model })}
-                      />
-                    </div>
-                  )}
-
-                  <p className="pl-[152px] text-[11px] leading-snug text-muted-foreground">
-                    Applies immediately, including to a document indexing run already in
-                    progress -- the next image it analyzes uses this model.
-                  </p>
-
-                  <div className="mt-1 flex items-center gap-3">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void runVlmTestConnection()}
-                      disabled={vlmTesting || switchingVlmProvider}
-                    >
-                      {vlmTesting ? "Testing…" : "Test connection"}
-                    </Button>
-                    {vlmTestResult && (
-                      <span
-                        role="status"
-                        aria-live="polite"
-                        className={cn(
-                          "flex items-center gap-1.5 text-xs",
-                          vlmTestResult.success ? "text-success" : "text-destructive"
-                        )}
+                    <div className="mt-1 flex items-center gap-3">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void runVlmTestConnection()}
+                        disabled={vlmTesting || switchingVlmProvider}
                       >
-                        {vlmTestResult.success ? (
-                          <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                        )}
-                        {vlmTestResult.message}
-                      </span>
-                    )}
+                        {vlmTesting ? "Testing…" : "Test connection"}
+                      </Button>
+                      {vlmTestResult && (
+                        <span
+                          role="status"
+                          aria-live="polite"
+                          className={cn(
+                            "flex items-center gap-1.5 text-xs",
+                            vlmTestResult.success ? "text-success" : "text-destructive"
+                          )}
+                        >
+                          {vlmTestResult.success ? (
+                            <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                          )}
+                          {vlmTestResult.message}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        )}
+                )}
+              </CardContent>
+            </Card>
+          )}
 
-        {!backendDown && !cloudModeEnabled && (
-          <Card className="w-full max-w-lg">
+          {!backendDown && !cloudModeEnabled && (
+            <Card className="w-full">
+              <CardHeader>
+                <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Embedding
+                </h2>
+              </CardHeader>
+              <CardContent>
+                {embeddingQuery.isLoading || !embeddingDraft ? (
+                  <p className="text-sm text-muted-foreground">Loading current configuration…</p>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    {embeddingLocked && (
+                      <ErrorState
+                        className="text-left"
+                        title="Index isn't empty"
+                        description={`${embeddingDraft.indexedFileCount} file(s) are currently indexed. Changing the embedding model invalidates every existing vector -- remove all indexed folders first, then change this.`}
+                      />
+                    )}
+
+                    <Field label="Provider" htmlFor="embedding-provider-select">
+                      <Select
+                        value={embeddingDraft.provider}
+                        onValueChange={switchEmbeddingProvider}
+                        disabled={embeddingLocked || embeddingSaving}
+                      >
+                        <SelectTrigger id="embedding-provider-select" className="w-40">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="local">Local (sentence-transformers)</SelectItem>
+                          <SelectItem value="ollama">Ollama (local)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+
+                    <Field
+                      label="Model"
+                      htmlFor="embedding-model-input"
+                      error={embeddingError ?? undefined}
+                    >
+                      <ModelCombobox
+                        id="embedding-model-input"
+                        key={`${embeddingDraft.provider}:${embeddingDraft.model}`}
+                        value={embeddingDraft.model}
+                        options={
+                          embeddingDraft.provider === "ollama" ? ollamaInstalledModelNames : []
+                        }
+                        // Neither embedding provider has a closed catalog
+                        // the way Groq's LLM/VLM presets do -- "local" has
+                        // no list here at all (falls back to a plain typed
+                        // field, options=[]), and Ollama's is open by
+                        // design like the fields above.
+                        strict={false}
+                        onCommit={(model) => setEmbeddingDraft({ ...embeddingDraft, model })}
+                        disabled={embeddingLocked || embeddingSaving}
+                      />
+                    </Field>
+
+                    {embeddingDraft.provider === "ollama" && (
+                      <div className="flex flex-col gap-2 pl-[152px]">
+                        <OllamaModelPicker modelRole="embedding" model={embeddingDraft.model} />
+                        <MachineRecommendations
+                          modelRole="embedding"
+                          onPick={(model) => setEmbeddingDraft({ ...embeddingDraft, model })}
+                        />
+                      </div>
+                    )}
+
+                    <div className="mt-1">
+                      <Button
+                        size="sm"
+                        onClick={() => void saveEmbedding()}
+                        disabled={embeddingLocked || embeddingSaving || !embeddingDirty}
+                      >
+                        {embeddingSaving ? "Saving…" : "Save"}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          <Card className="w-full">
             <CardHeader>
               <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                Embedding
+                Connections (More data sources)
               </h2>
             </CardHeader>
-            <CardContent>
-              {embeddingQuery.isLoading || !embeddingDraft ? (
-                <p className="text-sm text-muted-foreground">Loading current configuration…</p>
-              ) : (
-                <div className="flex flex-col gap-3">
-                  {embeddingLocked && (
-                    <ErrorState
-                      className="text-left"
-                      title="Index isn't empty"
-                      description={`${embeddingDraft.indexedFileCount} file(s) are currently indexed. Changing the embedding model invalidates every existing vector -- remove all indexed folders first, then change this.`}
-                    />
-                  )}
-
-                  <Field label="Provider" htmlFor="embedding-provider-select">
-                    <Select
-                      value={embeddingDraft.provider}
-                      onValueChange={switchEmbeddingProvider}
-                      disabled={embeddingLocked || embeddingSaving}
-                    >
-                      <SelectTrigger id="embedding-provider-select" className="w-40">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="local">Local (sentence-transformers)</SelectItem>
-                        <SelectItem value="ollama">Ollama (local)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-
-                  <Field
-                    label="Model"
-                    htmlFor="embedding-model-input"
-                    error={embeddingError ?? undefined}
-                  >
-                    <Input
-                      id="embedding-model-input"
-                      value={embeddingDraft.model}
-                      onChange={(e) =>
-                        setEmbeddingDraft({ ...embeddingDraft, model: e.target.value })
-                      }
-                      list={
-                        embeddingDraft.provider === "ollama" ? "ollama-installed-models" : undefined
-                      }
-                      disabled={embeddingLocked || embeddingSaving}
-                      className="h-8 text-sm"
-                    />
-                  </Field>
-
-                  {embeddingDraft.provider === "ollama" && (
-                    <div className="flex flex-col gap-2 pl-[152px]">
-                      <OllamaModelPicker modelRole="embedding" model={embeddingDraft.model} />
-                      <MachineRecommendations
-                        modelRole="embedding"
-                        onPick={(model) => setEmbeddingDraft({ ...embeddingDraft, model })}
-                      />
-                    </div>
-                  )}
-
-                  <div className="mt-1">
-                    <Button
-                      size="sm"
-                      onClick={() => void saveEmbedding()}
-                      disabled={embeddingLocked || embeddingSaving || !embeddingDirty}
-                    >
-                      {embeddingSaving ? "Saving…" : "Save"}
-                    </Button>
-                  </div>
-                </div>
+            <CardContent className="flex flex-col gap-3">
+              <CloudModeToggle />
+              {cloudModeEnabled && (
+                <>
+                  <AccountStatus />
+                  <DriveConnectionCard />
+                </>
               )}
             </CardContent>
           </Card>
-        )}
 
-        {!backendDown && settingsAvailable && draft && (
-          <Card className="w-full max-w-lg">
-            <CardContent className="pt-5">
-              <Disclosure>
-                <DisclosureTrigger className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                  Advanced
-                </DisclosureTrigger>
-                <DisclosureContent>
-                  <div className="mt-3 flex flex-col gap-3">
-                    <Field
-                      label="Max answer tokens"
-                      htmlFor="max-tokens-input"
-                      status={fieldStatus.maxTokens}
-                      error={fieldErrors.maxTokens}
-                      helper={`Longest answer the model may produce. Range ${NUMERIC_BOUNDS.maxTokens.label}.`}
-                    >
-                      <Input
-                        id="max-tokens-input"
-                        type="number"
-                        min={NUMERIC_BOUNDS.maxTokens.min}
-                        max={NUMERIC_BOUNDS.maxTokens.max}
-                        defaultValue={draft.maxTokens}
-                        onBlur={(e) =>
-                          saveNumeric("maxTokens", e.target.value, (n) => ({ maxTokens: n }))
-                        }
-                        className="h-8 w-28 text-sm"
-                      />
-                    </Field>
-                    <Field
-                      label="Context budget"
-                      htmlFor="context-tokens-input"
-                      status={fieldStatus.contextTokens}
-                      error={fieldErrors.contextTokens}
-                      helper={`Maximum tokens of retrieved context sent to the model per answer. Range ${NUMERIC_BOUNDS.contextTokens.label} — keep it below your model's context window.`}
-                    >
-                      <Input
-                        id="context-tokens-input"
-                        type="number"
-                        min={NUMERIC_BOUNDS.contextTokens.min}
-                        max={NUMERIC_BOUNDS.contextTokens.max}
-                        defaultValue={draft.contextTokens}
-                        onBlur={(e) =>
-                          saveNumeric("contextTokens", e.target.value, (n) => ({
-                            contextTokens: n,
-                          }))
-                        }
-                        className="h-8 w-28 text-sm"
-                      />
-                    </Field>
-                    <Field
-                      label="Default results"
-                      htmlFor="default-top-k-input"
-                      status={fieldStatus.defaultTopK}
-                      error={fieldErrors.defaultTopK}
-                      helper={`Number of results returned when a search doesn't specify a count. Range ${NUMERIC_BOUNDS.defaultTopK.label}.`}
-                    >
-                      <Input
-                        id="default-top-k-input"
-                        type="number"
-                        min={NUMERIC_BOUNDS.defaultTopK.min}
-                        max={NUMERIC_BOUNDS.defaultTopK.max}
-                        defaultValue={draft.defaultTopK}
-                        onBlur={(e) =>
-                          saveNumeric("defaultTopK", e.target.value, (n) => ({ defaultTopK: n }))
-                        }
-                        className="h-8 w-28 text-sm"
-                      />
-                    </Field>
-                  </div>
-                </DisclosureContent>
-              </Disclosure>
-            </CardContent>
-          </Card>
-        )}
+          {backendDown && (
+            <div className="flex justify-center xl:col-span-2">
+              <ErrorState
+                className="max-w-md"
+                title="Backend unavailable"
+                description="AI and retrieval settings need the backend -- appearance and Connections above still work offline."
+              />
+            </div>
+          )}
+
+          {!backendDown && settingsAvailable && draft && (
+            <Card className="w-full xl:col-span-2">
+              <CardContent className="pt-5">
+                <Disclosure>
+                  <DisclosureTrigger className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                    Advanced
+                  </DisclosureTrigger>
+                  <DisclosureContent>
+                    <div className="mt-3 flex flex-col gap-3">
+                      <Field
+                        label="Max answer tokens"
+                        htmlFor="max-tokens-input"
+                        status={fieldStatus.maxTokens}
+                        error={fieldErrors.maxTokens}
+                        helper="Longest answer the model may produce."
+                      >
+                        <Input
+                          id="max-tokens-input"
+                          type="number"
+                          min={NUMERIC_BOUNDS.maxTokens.min}
+                          max={NUMERIC_BOUNDS.maxTokens.max}
+                          defaultValue={draft.maxTokens}
+                          onBlur={(e) =>
+                            saveNumeric("maxTokens", e.target.value, (n) => ({ maxTokens: n }))
+                          }
+                          className="h-8 w-28 text-sm"
+                        />
+                      </Field>
+                      <Field
+                        label="Context budget"
+                        htmlFor="context-tokens-input"
+                        status={fieldStatus.contextTokens}
+                        error={fieldErrors.contextTokens}
+                        helper="Retrieved context sent to the model per answer. Keep it below your model’s context window."
+                      >
+                        <Input
+                          id="context-tokens-input"
+                          type="number"
+                          min={NUMERIC_BOUNDS.contextTokens.min}
+                          max={NUMERIC_BOUNDS.contextTokens.max}
+                          defaultValue={draft.contextTokens}
+                          onBlur={(e) =>
+                            saveNumeric("contextTokens", e.target.value, (n) => ({
+                              contextTokens: n,
+                            }))
+                          }
+                          className="h-8 w-28 text-sm"
+                        />
+                      </Field>
+                      <Field
+                        label="Default results"
+                        htmlFor="default-top-k-input"
+                        status={fieldStatus.defaultTopK}
+                        error={fieldErrors.defaultTopK}
+                        helper="Results returned when a search doesn’t specify a count."
+                      >
+                        <Input
+                          id="default-top-k-input"
+                          type="number"
+                          min={NUMERIC_BOUNDS.defaultTopK.min}
+                          max={NUMERIC_BOUNDS.defaultTopK.max}
+                          defaultValue={draft.defaultTopK}
+                          onBlur={(e) =>
+                            saveNumeric("defaultTopK", e.target.value, (n) => ({ defaultTopK: n }))
+                          }
+                          className="h-8 w-28 text-sm"
+                        />
+                      </Field>
+                    </div>
+                  </DisclosureContent>
+                </Disclosure>
+              </CardContent>
+            </Card>
+          )}
+        </div>
       </div>
     </div>
   );

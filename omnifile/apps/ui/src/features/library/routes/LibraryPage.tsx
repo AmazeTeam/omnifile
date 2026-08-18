@@ -45,6 +45,17 @@ function handleOpenOrganizedFile(file: OrganizeFile) {
  * below `lg` -- at narrower widths the content column fills the available
  * space and there's no gutter left to put it in.
  *
+ * Wrapped in an `inset-0 overflow-hidden` clip layer, which is load-bearing,
+ * not cosmetic: `absolute` takes the image out of normal flow, but an
+ * absolutely-positioned box still contributes to its scroll container's
+ * *scrollable overflow* area. Anchored at `bottom-0`, the idle wobble's
+ * positive-y keyframes (and the rotation swinging the lower corners down)
+ * pushed it a few pixels past the page box on every loop, which propagated
+ * up to AppShell's overflow-y-auto div -- so the window's scrollbar appeared
+ * and vanished on a 14s cycle with no real content to scroll to. The wrapper
+ * is exactly the page box (inset-0, contributing no overflow of its own) and
+ * clips the wobble instead of letting it extend the page.
+ *
  * Side is picked once per mount, not fixed -- "sometimes right, sometimes
  * left" per the brief, so the corner isn't identical every single visit.
  * Same slow idle wobble as Home's logo (lib/motion.ts doesn't have a shared
@@ -57,25 +68,26 @@ function LibrarianDecoration() {
   const [side] = useState<"left" | "right">(() => (Math.random() < 0.5 ? "left" : "right"));
 
   return (
-    <motion.img
-      src={librarianArt}
-      alt=""
-      aria-hidden="true"
-      className={cn(
-        "pointer-events-none absolute bottom-0 hidden h-80 w-auto opacity-70 select-none lg:block",
-        side === "right" ? "right-4" : "left-4"
-      )}
-      animate={
-        prefersReducedMotion
-          ? undefined
-          : {
-              x: [0, 4, -3, 5, -3, 0],
-              y: [0, -5, 4, -3, 5, 0],
-              rotate: [0, -3, 2, -2, 3, 0],
-            }
-      }
-      transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
-    />
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+      <motion.img
+        src={librarianArt}
+        alt=""
+        className={cn(
+          "absolute bottom-0 hidden h-80 w-auto opacity-70 select-none lg:block",
+          side === "right" ? "right-4" : "left-4"
+        )}
+        animate={
+          prefersReducedMotion
+            ? undefined
+            : {
+                x: [0, 4, -3, 5, -3, 0],
+                y: [0, -5, 4, -3, 5, 0],
+                rotate: [0, -3, 2, -2, 3, 0],
+              }
+        }
+        transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
+      />
+    </div>
   );
 }
 
