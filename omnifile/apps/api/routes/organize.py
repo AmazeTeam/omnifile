@@ -29,10 +29,11 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from omnifile.apps.api.dependencies import get_worker_config
+from omnifile.apps.api.dependencies import get_generation_config, get_worker_config
 from omnifile.apps.api_shared.wire import OrganizeResponse
 
 if TYPE_CHECKING:
+    from omnifile.config.generation import GenerationConfig
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.agentic.contracts.organization_agent import IOrganizationAgent
     from omnifile.modules.agentic.domain.entities import ExecutionReport, Plan
@@ -83,6 +84,42 @@ def _pending(plan_id: str) -> _PendingPlan:
 
 class OrganizeRequest(BaseModel):
     path: str
+    # None defers to AgentConfig.recursive (currently on). Explicit here so the
+    # UI can offer the choice per run without the server guessing which folders
+    # are worth descending into.
+    recursive: bool | None = None
+
+
+class ReviewOut(BaseModel):
+    """A file the plan deliberately did NOT move, and why.
+
+    Two reasons, distinguished by ``status``: ``skipped`` means it is already
+    filed correctly, ``review`` means the evidence was too weak to act on. Both
+    are shown, because "we looked at this and chose to leave it" and "we did not
+    look at this" are very different statements to make about someone's files.
+    """
+
+    src: str
+    dst: str
+    reason: str
+    category: str | None = None
+    confidence: str = "unknown"
+    status: str = "review"
+
+
+class OrganizeSummaryOut(BaseModel):
+    """Headline counts for the preview screen."""
+
+    filesScanned: int
+    foldersProposed: int
+    moves: int
+    highConfidence: int
+    needsReview: int
+    alreadyFiled: int
+    # Run observability: LLM calls, retries, batch splits, token totals,
+    # duration. Counts only -- never filenames or document content, so this is
+    # safe to log. Empty when no language model ran.
+    metrics: dict = {}
 
 
 class DesktopOrganizeResponse(OrganizeResponse):
@@ -91,6 +128,8 @@ class DesktopOrganizeResponse(OrganizeResponse):
     returning the plain shared model."""
 
     planId: str
+    review: list[ReviewOut] = []
+    summary: OrganizeSummaryOut
 
 
 class ApplyRequest(BaseModel):
@@ -102,6 +141,8 @@ class MoveOut(BaseModel):
     dst: str
     reason: str
     error: str | None = None
+    category: str | None = None
+    confidence: str = "high"
 
 
 class ApplyResponse(BaseModel):
@@ -113,11 +154,59 @@ class ApplyResponse(BaseModel):
     # nothing journalled to reverse (or after an undo has already run), so the
     # UI can disable the control rather than offer a no-op.
     canUndo: bool
+    # Handle for undoing this run *after a restart*, when the in-memory plan is
+    # gone. Null when history could not be recorded, in which case undo is only
+    # possible while this process lives.
+    runId: str | None = None
+
+
+class UndoRequest(BaseModel):
+    """Either handle works. ``planId`` is the in-process path (fast, and the
+    only one available when history is unavailable); ``runId`` is the durable
+    one that still works after the backend restarted."""
+
+    planId: str | None = None
+    runId: str | None = None
+
+
+def _llm_client(generation_config: "GenerationConfig", agent_config: "AgentConfig"):
+    """An LLM client over the *live* config, tuned for classification.
+
+    Two deliberate overrides of the answering config, because classification is
+    a different job from answering a question:
+
+    - ``temperature=0``. Ask is a conversation and benefits from 0.2; this is a
+      routing decision that moves files, and the same corpus organised twice
+      should produce the same folders. Sampling was measurably a source of
+      run-to-run divergence.
+    - ``max_tokens`` from the agent's provider limits. Sharing Ask's 1024 meant
+      every classification reply was truncated by a reasoning model before it
+      emitted any JSON, which silently degraded the entire run to grouping by
+      file extension.
+
+    Returns None when no key is configured -- a supported state, not an error:
+    propose_scheme falls back to its deterministic scheme and says so.
+    """
+    if not generation_config.api_keys:
+        return None
+    from dataclasses import replace
+
+    from omnifile.modules.generation.infrastructure.openai_compatible import (
+        OpenAICompatibleClient,
+    )
+
+    return OpenAICompatibleClient(replace(
+        generation_config,
+        temperature=0.0,
+        max_tokens=agent_config.provider_limits.max_output_tokens,
+    ))
 
 
 def _moves_out(moves) -> list[MoveOut]:
     return [
-        MoveOut(src=str(m.src), dst=str(m.dst), reason=m.reason, error=m.error) for m in moves
+        MoveOut(src=str(m.src), dst=str(m.dst), reason=m.reason, error=m.error,
+                category=m.category, confidence=m.confidence)
+        for m in moves
     ]
 
 
@@ -125,6 +214,7 @@ def _moves_out(moves) -> list[MoveOut]:
 def analyze_organization(
     payload: OrganizeRequest,
     worker_config: "WorkerConfig" = Depends(get_worker_config),
+    generation_config: "GenerationConfig" = Depends(get_generation_config),
 ) -> DesktopOrganizeResponse:
     folder = Path(payload.path)
     if not folder.exists() or not folder.is_dir():
@@ -135,13 +225,49 @@ def analyze_organization(
     # Built fresh per analysis, not a startup singleton: each plan() compiles a
     # new LangGraph thread and pauses it at the approval interrupt. The agent
     # is then held in _plans only until it is applied or evicted.
-    agent = build_organization_agent(worker_config)
-    plan = agent.plan(folder)
+    #
+    # The LLM client is built from app.state's generation_config, NOT from the
+    # factory's own GenerationConfig() default -- the factory falls back to the
+    # dataclass defaults, so Organization was silently ignoring the provider and
+    # model the user had chosen in Settings (including a switch to a local
+    # Ollama model) with no way to tell.
+    from omnifile.config.agent import AgentConfig
+
+    agent_config = AgentConfig()
+    agent = build_organization_agent(
+        worker_config, agent_config,
+        llm_client=_llm_client(generation_config, agent_config),
+    )
+    plan = agent.plan(folder, recursive=payload.recursive)
     plan_id = _remember(agent, plan)
 
-    logger.info("Organization analysis for %s: %d cluster(s).", folder, len(plan.scheme))
+    logger.info(
+        "Organization analysis for %s: %d category(ies), %d move(s), %d left in place. "
+        "LLM: %s",
+        folder, len(plan.scheme), len(plan.moves), len(plan.review), plan.metrics or "not used",
+    )
     base = OrganizeResponse.from_scheme(plan.scheme, plan.warnings)
-    return DesktopOrganizeResponse(folders=base.folders, warnings=base.warnings, planId=plan_id)
+    return DesktopOrganizeResponse(
+        folders=base.folders,
+        warnings=base.warnings,
+        planId=plan_id,
+        review=[
+            ReviewOut(src=str(m.src), dst=str(m.dst), reason=m.reason,
+                      category=m.category, confidence=m.confidence, status=m.status)
+            for m in plan.review
+        ],
+        summary=OrganizeSummaryOut(
+            filesScanned=len(plan.profiles),
+            # Counted over the flat scheme, not the tree: a synthesised parent
+            # level is a rendering detail, not a folder anyone decided on.
+            foldersProposed=len(plan.scheme),
+            moves=len(plan.moves),
+            highConfidence=sum(1 for m in plan.moves if m.confidence == "high"),
+            needsReview=sum(1 for m in plan.review if m.status == "review"),
+            alreadyFiled=sum(1 for m in plan.review if m.status == "skipped"),
+            metrics=plan.metrics,
+        ),
+    )
 
 
 @router.post("/organize/apply", response_model=ApplyResponse)
@@ -166,28 +292,57 @@ def apply_organization(payload: ApplyRequest) -> ApplyResponse:
         failed=_moves_out(report.failed),
         summary=report.summary,
         canUndo=bool(report.undo_journal),
+        runId=report.run_id,
     )
 
 
 @router.post("/organize/undo", response_model=ApplyResponse)
-def undo_organization(payload: ApplyRequest) -> ApplyResponse:
+def undo_organization(
+    payload: UndoRequest,
+    worker_config: "WorkerConfig" = Depends(get_worker_config),
+) -> ApplyResponse:
     """Put the files back where they were, using the execution journal."""
-    entry = _pending(payload.planId)
-    if entry.report is None:
-        raise HTTPException(status_code=409, detail="That plan has not been applied yet.")
-    if not entry.report.undo_journal:
-        raise HTTPException(status_code=409, detail="There is nothing to undo for that plan.")
+    from omnifile.modules.agentic.domain.entities import ExecutionReport
 
-    report = entry.agent.undo(entry.report)
-    # The journal is spent: undoing twice would move the files a second time,
-    # in the same direction, which is not a second undo but a fresh mistake.
-    entry.report.undo_journal = []
+    if payload.planId:
+        entry = _pending(payload.planId)
+        if entry.report is None:
+            raise HTTPException(status_code=409, detail="That plan has not been applied yet.")
+        if not entry.report.undo_journal:
+            raise HTTPException(
+                status_code=409, detail="There is nothing to undo for that plan."
+            )
+        agent, report = entry.agent, entry.report
+        report = agent.undo(report)
+        # The journal is spent: undoing twice would move the files a second
+        # time, in the same direction, which is not a second undo but a fresh
+        # mistake.
+        entry.report.undo_journal = []
+    elif payload.runId:
+        # The plan is gone (restart, or evicted) but the run was recorded. Build
+        # a fresh agent purely to reuse its file_ops/metadata wiring; the moves
+        # come from the database, not from any in-memory plan. Whatever LLM the
+        # factory wires up is never called: undo replays a journal and
+        # classifies nothing.
+        from omnifile.modules.agentic.application.factory import build_organization_agent
 
-    logger.info("Organization undone: %d restored, %d failed.", len(report.moved), len(report.failed))
+        agent = build_organization_agent(worker_config)
+        report = agent.undo(ExecutionReport(run_id=payload.runId))
+        if not report.moved and not report.failed:
+            raise HTTPException(
+                status_code=404,
+                detail="That organization run is unknown or has already been undone.",
+            )
+    else:
+        raise HTTPException(status_code=400, detail="Provide either planId or runId.")
+
+    logger.info("Organization undone: %d restored, %d failed.",
+                len(report.moved), len(report.failed))
     return ApplyResponse(
         moved=_moves_out(report.moved),
         skipped=[],
         failed=_moves_out(report.failed),
         summary=report.summary,
         canUndo=False,
+        runId=report.run_id,
     )

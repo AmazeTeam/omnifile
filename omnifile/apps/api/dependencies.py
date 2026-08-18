@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from fastapi import Request
 
 if TYPE_CHECKING:
+    from omnifile.config.generation import GenerationConfig
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import IImageJobQueue, IJobQueue
     from omnifile.modules.conversation.contracts.chat_store import ChatStore
@@ -61,3 +62,15 @@ def get_worker_config(request: Request) -> "WorkerConfig":
 
 def get_chat_store(request: Request) -> "ChatStore":
     return request.app.state.chat_store
+
+
+def get_generation_config(request: Request) -> "GenerationConfig":
+    """The LLM config actually in force, including anything persisted or changed
+    at runtime via POST /settings.
+
+    Needed because a route that builds its own ``GenerationConfig()`` gets the
+    dataclass *defaults*, not the user's settings -- which is what the
+    organization route was doing, so changing the model in Settings had no
+    effect on Organization and no way to find out.
+    """
+    return request.app.state.generation_config

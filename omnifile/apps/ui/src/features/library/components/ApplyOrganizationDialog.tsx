@@ -9,15 +9,28 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { OrganizeFolder } from "@/lib/api/real-organize";
+import type { OrganizeFolder, OrganizeSummary } from "@/lib/api/real-organize";
 
 interface ApplyOrganizationDialogProps {
-  /** The clusters about to be created; null keeps the dialog closed. */
+  /** The proposed tree; null keeps the dialog closed. */
   folders: OrganizeFolder[] | null;
+  /**
+   * The server's own counts. Preferred over anything derived from `folders`,
+   * because the tree shows every file that was *classified* while only some of
+   * them are actually moved -- files already in the right place, and files
+   * whose classification was too weak to act on, are displayed but stay put.
+   * Counting the tree would promise to move files this dialog will not touch.
+   */
+  summary?: OrganizeSummary | null;
   onConfirm: () => void;
   onOpenChange: (open: boolean) => void;
   /** True while the moves are in flight. */
   pending?: boolean;
+}
+
+/** Folders at every level, not just the roots the tree renders at the top. */
+function countFolders(folders: OrganizeFolder[]): number {
+  return folders.reduce((total, f) => total + 1 + countFolders(f.children), 0);
 }
 
 /**
@@ -31,12 +44,18 @@ interface ApplyOrganizationDialogProps {
  */
 export function ApplyOrganizationDialog({
   folders,
+  summary,
   onConfirm,
   onOpenChange,
   pending = false,
 }: ApplyOrganizationDialogProps) {
-  const folderCount = folders?.length ?? 0;
-  const fileCount = folders?.reduce((total, f) => total + f.files.length, 0) ?? 0;
+  const folderCount = folders ? countFolders(folders) : 0;
+  // Falls back to the tree total only when the server sent no summary (cloud,
+  // or an older backend) -- an overcount is better than showing nothing, but
+  // the server's number is the one that matches what will happen.
+  const fileCount =
+    summary?.moves ?? folders?.reduce((total, f) => total + f.totalFiles, 0) ?? 0;
+  const untouched = (summary?.alreadyFiled ?? 0) + (summary?.needsReview ?? 0);
 
   return (
     <Dialog
@@ -53,11 +72,17 @@ export function ApplyOrganizationDialog({
           <DialogDescription>
             {pending
               ? "Moving your files into the proposed folders. This can take a moment."
-              : `This creates ${folderCount} folder${folderCount === 1 ? "" : "s"} and moves ` +
-                `${fileCount} file${fileCount === 1 ? "" : "s"} into ${
+              : `This creates up to ${folderCount} folder${folderCount === 1 ? "" : "s"} and ` +
+                `moves ${fileCount} file${fileCount === 1 ? "" : "s"} into ${
                   folderCount === 1 ? "it" : "them"
-                }. Nothing is deleted, existing files are never overwritten, and you can undo ` +
-                "this straight afterwards to put everything back."}
+                }.` +
+                (untouched > 0
+                  ? ` ${untouched} other file${untouched === 1 ? "" : "s"} stay where ${
+                      untouched === 1 ? "it is" : "they are"
+                    }.`
+                  : "") +
+                " Nothing is deleted, existing files are never overwritten, and you can undo " +
+                "this afterwards to put everything back."}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

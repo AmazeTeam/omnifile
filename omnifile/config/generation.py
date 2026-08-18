@@ -18,7 +18,11 @@ class GenerationConfig:
 
     # OpenAI-compatible endpoint. Groq: https://api.groq.com/openai/v1
     base_url: str = "https://api.groq.com/openai/v1"
-    model: str = "llama-3.3-70b-versatile"
+    # Was "llama-3.3-70b-versatile", which Groq has since decommissioned: every
+    # call returned 404 model_not_found, so Ask fell back to an error and
+    # Organization silently fell back to grouping by file extension. Verified
+    # against the live /models list before changing.
+    model: str = "openai/gpt-oss-120b"
 
     # No key in source. Read from GROQ_API_KEYS (comma-separated) -- the same
     # single source every Groq-backed stage rotates across, see

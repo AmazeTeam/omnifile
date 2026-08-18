@@ -27,6 +27,7 @@ import {
   undoOrganization,
   type OrganizeFile,
   type OrganizeFolder,
+  type OrganizeSummary,
 } from "@/lib/api/real-organize";
 import { platform } from "@/lib/platform";
 import { runPlatformAction } from "@/lib/platform-action";
@@ -82,13 +83,52 @@ function LibrarianDecoration() {
 /** Shared by both modes' Organization tab -- same empty/analyzing/populated
  * states, just fed by a different data source (per-source desktop calls vs.
  * cloud's single tenant-scoped call). */
+/**
+ * The headline counts, above the tree. Present because the tree alone answers
+ * "where would things go" but not "how much of my library is this actually
+ * touching" -- and for a feature that rearranges someone's documents, the
+ * second question is the one worth answering before they click Apply.
+ *
+ * "Already filed" is deliberately shown even though it represents no action:
+ * it is the number that distinguishes "we examined 400 files and 360 were
+ * already correct" from "we only found 40 files".
+ */
+function OrganizationSummaryBar({ summary }: { summary: OrganizeSummary }) {
+  const stats: Array<{ label: string; value: number; muted?: boolean }> = [
+    { label: "files scanned", value: summary.filesScanned },
+    { label: "folders proposed", value: summary.foldersProposed },
+    { label: "files to move", value: summary.moves },
+    { label: "already filed", value: summary.alreadyFiled, muted: true },
+    { label: "need review", value: summary.needsReview, muted: true },
+  ];
+  return (
+    <div className="mb-3 flex flex-wrap gap-x-6 gap-y-2 rounded-lg border border-border/60 px-4 py-3">
+      {stats.map((stat) => (
+        <div key={stat.label} className="flex items-baseline gap-1.5">
+          <span
+            className={cn(
+              "text-sm font-semibold tabular-nums",
+              stat.muted && stat.value === 0 && "text-muted-foreground"
+            )}
+          >
+            {stat.value}
+          </span>
+          <span className="text-xs text-muted-foreground">{stat.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function OrganizationView({
   folders,
+  summary,
   analyzing,
   canAnalyze,
   onAnalyze,
 }: {
   folders: OrganizeFolder[] | null;
+  summary: OrganizeSummary | null;
   analyzing: boolean;
   canAnalyze: boolean;
   onAnalyze: () => void;
@@ -121,7 +161,12 @@ function OrganizationView({
       </div>
     );
   }
-  return <OrganizationTree folders={folders} onOpenFile={handleOpenOrganizedFile} />;
+  return (
+    <div>
+      {summary && <OrganizationSummaryBar summary={summary} />}
+      <OrganizationTree folders={folders} onOpenFile={handleOpenOrganizedFile} />
+    </div>
+  );
 }
 
 /**
@@ -249,6 +294,7 @@ export function LibraryPage() {
     });
   }
   const [organizeFolders, setOrganizeFolders] = useState<OrganizeFolder[] | null>(null);
+  const [organizeSummary, setOrganizeSummary] = useState<OrganizeSummary | null>(null);
   const [organizing, setOrganizing] = useState(false);
   // One plan id per analysed source -- applying is per-plan server-side,
   // since each source was analysed as its own paused agent run.
@@ -275,6 +321,41 @@ export function LibraryPage() {
       await runPlatformAction(async () => {
         const results = await Promise.all(targets.map((s) => analyzeOrganization(s.path)));
         setOrganizeFolders(results.flatMap((r) => r.folders));
+        // Summed across sources: each was analysed as its own run, but the
+        // user selected them together and sees one tree, so one set of counts
+        // is what matches what is on screen.
+        setOrganizeSummary(
+          results.reduce<OrganizeSummary>(
+            (total, result) => ({
+              filesScanned: total.filesScanned + (result.summary?.filesScanned ?? 0),
+              foldersProposed: total.foldersProposed + (result.summary?.foldersProposed ?? 0),
+              moves: total.moves + (result.summary?.moves ?? 0),
+              highConfidence: total.highConfidence + (result.summary?.highConfidence ?? 0),
+              needsReview: total.needsReview + (result.summary?.needsReview ?? 0),
+              alreadyFiled: total.alreadyFiled + (result.summary?.alreadyFiled ?? 0),
+              // Observability totals are summed too, so a multi-source run
+              // reports what the whole analysis actually cost rather than
+              // whichever source happened to be last.
+              metrics: {
+                llmCalls: (total.metrics?.llmCalls ?? 0) + (result.summary?.metrics?.llmCalls ?? 0),
+                retries: (total.metrics?.retries ?? 0) + (result.summary?.metrics?.retries ?? 0),
+                batchSplits:
+                  (total.metrics?.batchSplits ?? 0) + (result.summary?.metrics?.batchSplits ?? 0),
+                failedBatches:
+                  (total.metrics?.failedBatches ?? 0) + (result.summary?.metrics?.failedBatches ?? 0),
+                promptTokens:
+                  (total.metrics?.promptTokens ?? 0) + (result.summary?.metrics?.promptTokens ?? 0),
+                completionTokens:
+                  (total.metrics?.completionTokens ?? 0) +
+                  (result.summary?.metrics?.completionTokens ?? 0),
+              },
+            }),
+            {
+              filesScanned: 0, foldersProposed: 0, moves: 0,
+              highConfidence: 0, needsReview: 0, alreadyFiled: 0, metrics: {},
+            }
+          )
+        );
         setPlanIds(results.map((r) => r.planId).filter((id): id is string => !!id));
         // A fresh analysis supersedes any earlier run: those plans describe a
         // layout that no longer matches what is on screen, so offering undo
@@ -299,6 +380,7 @@ export function LibraryPage() {
         // The tree showed where files *would* go; it is now stale, and
         // re-analysing would cost another LLM call the user did not ask for.
         setOrganizeFolders(null);
+        setOrganizeSummary(null);
         setPlanIds([]);
 
         if (failed > 0) {
@@ -389,6 +471,10 @@ export function LibraryPage() {
             <div className="mx-auto h-full w-full max-w-5xl">
               <OrganizationView
                 folders={cloudOrganize.folders}
+                // Cloud's /organize is plan-only and returns the shared
+                // response without desktop's summary block, so there are no
+                // counts to show rather than zeroed ones to mislead with.
+                summary={null}
                 analyzing={cloudOrganize.analyzing}
                 canAnalyze={canAnalyze}
                 onAnalyze={() => void cloudOrganize.runAnalysis()}
@@ -504,7 +590,13 @@ export function LibraryPage() {
                     />
                   </div>
                 ) : (
-                  <OrganizationTree folders={organizeFolders} onOpenFile={handleOpenOrganizedFile} />
+                  <div>
+                    {organizeSummary && <OrganizationSummaryBar summary={organizeSummary} />}
+                    <OrganizationTree
+                      folders={organizeFolders}
+                      onOpenFile={handleOpenOrganizedFile}
+                    />
+                  </div>
                 ))}
             </div>
           ) : (
@@ -538,6 +630,7 @@ export function LibraryPage() {
 
       <ApplyOrganizationDialog
         folders={confirmingApply}
+        summary={organizeSummary}
         pending={applying}
         onConfirm={() => void confirmApply()}
         onOpenChange={(open) => !open && setConfirmingApply(null)}

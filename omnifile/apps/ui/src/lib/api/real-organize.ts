@@ -22,15 +22,68 @@ export interface OrganizeFile {
   name: string;
 }
 
+/** How strongly the evidence supported a grouping. */
+export type OrganizeConfidence = "high" | "medium" | "low" | "unknown";
+
 export interface OrganizeFolder {
+  /** This node's own label ("Computer Vision"). */
   name: string;
+  /** Its full relative location ("AI/Computer Vision") -- a stable React key. */
+  path: string;
   rationale: string;
+  confidence: OrganizeConfidence;
   files: OrganizeFile[];
+  children: OrganizeFolder[];
+  /** Files here plus everything below, so a collapsed row shows a real count. */
+  totalFiles: number;
+}
+
+/**
+ * A file the plan deliberately left alone. `skipped` means it is already filed
+ * correctly; `review` means the evidence was too weak to act on. Both are shown
+ * -- "we looked at this and chose to leave it" and "we did not look at this"
+ * are very different things to say about someone's files.
+ */
+export interface OrganizeReviewItem {
+  src: string;
+  dst: string;
+  reason: string;
+  category: string | null;
+  confidence: OrganizeConfidence;
+  status: "review" | "skipped";
+}
+
+/** Run observability. Counts only -- never filenames or document content. */
+export interface OrganizeMetrics {
+  llmCalls?: number;
+  retries?: number;
+  batchSplits?: number;
+  rateLimited?: number;
+  requestsTooLarge?: number;
+  truncatedReplies?: number;
+  malformedReplies?: number;
+  failedBatches?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  llmSeconds?: number;
+}
+
+export interface OrganizeSummary {
+  filesScanned: number;
+  foldersProposed: number;
+  moves: number;
+  highConfidence: number;
+  needsReview: number;
+  alreadyFiled: number;
+  /** Absent on cloud, which is plan-only and returns the shared shape. */
+  metrics?: OrganizeMetrics;
 }
 
 export interface OrganizeResult {
   folders: OrganizeFolder[];
   warnings: string[];
+  review?: OrganizeReviewItem[];
+  summary?: OrganizeSummary;
   /**
    * Handle for approving this analysis (desktop only; absent on cloud).
    *

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from omnifile.config.agent import AgentConfig
+from omnifile.config.organization_taxonomy import emergent_taxonomy
 from omnifile.modules.agentic.application import nodes
 from omnifile.modules.agentic.application.deps import AgentDeps
 from omnifile.modules.agentic.application.organization_graph import _route_on_decision
@@ -56,9 +57,14 @@ def _record(job_id, path, *, summary, language) -> MetadataRecord:
     )
 
 
-def _deps(file_ops=None, metadata_db=None, llm_client=None) -> AgentDeps:
-    return AgentDeps(config=AgentConfig(), file_ops=file_ops or InMemoryFileOps(),
+def _deps(file_ops=None, metadata_db=None, llm_client=None, config=None) -> AgentDeps:
+    return AgentDeps(config=config or AgentConfig(), file_ops=file_ops or InMemoryFileOps(),
                     metadata_db=metadata_db, llm_client=llm_client)
+
+
+def _emergent() -> AgentConfig:
+    """Canonical taxonomy off, for tests about the id contract rather than names."""
+    return AgentConfig(taxonomy=emergent_taxonomy())
 
 
 # ── scan_folder ─────────────────────────────────────────────────────────────
@@ -135,7 +141,9 @@ def test_propose_parses_llm_json():
             return Answer(text=json.dumps({"folders": [
                 {"name": "All", "rationale": "everything", "files": ids}]}), citations=[])
 
-    out = nodes.propose_scheme(_deps(llm_client=LLM()))({"file_profiles": _profiles()})
+    out = nodes.propose_scheme(_deps(llm_client=LLM(), config=_emergent()))(
+        {"file_profiles": _profiles()}
+    )
     assert [sf.name for sf in out["scheme"]] == ["All"]
     assert len(out["scheme"][0].file_paths) == 2
 

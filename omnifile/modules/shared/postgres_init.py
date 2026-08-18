@@ -156,6 +156,48 @@ CHAT_MESSAGES_TABLE = """
 """
 
 
+# Organization history: what a run actually moved, so it can still be undone
+# after the process that planned it is gone. The in-memory LangGraph
+# checkpointer (MemorySaver) holds the paused plan, which is correct -- an
+# unapplied plan is genuinely worthless after a restart. An APPLIED one is not:
+# the files really moved, and "you can no longer undo that because the backend
+# restarted" is not an acceptable answer for a feature that rearranged someone's
+# documents.
+#
+# Only executed moves are recorded. Proposals are not history.
+ORGANIZATION_RUNS_TABLE = """
+    CREATE TABLE IF NOT EXISTS organization_runs (
+        run_id TEXT PRIMARY KEY,
+        root_path TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        -- applied -> undoable; undone -> already reversed. Kept as a status
+        -- rather than deleting the row on undo, so the history stays a record
+        -- of what happened rather than only of what is still reversible.
+        status TEXT NOT NULL DEFAULT 'applied'
+    );
+"""
+
+ORGANIZATION_OPERATIONS_TABLE = """
+    CREATE TABLE IF NOT EXISTS organization_operations (
+        operation_id BIGSERIAL PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES organization_runs(run_id) ON DELETE CASCADE,
+        job_id TEXT,
+        old_path TEXT NOT NULL,
+        new_path TEXT NOT NULL,
+        category TEXT,
+        confidence TEXT,
+        created_at TIMESTAMPTZ NOT NULL,
+        status TEXT NOT NULL DEFAULT 'done'
+    );
+    CREATE INDEX IF NOT EXISTS idx_org_ops_run ON organization_operations(run_id);
+"""
+# job_id is deliberately NOT a foreign key to metadata(job_id): a file can be
+# removed from the index after being moved, and losing the ability to undo a
+# move because the file was later unindexed would be a strange coupling. The
+# column is a best-effort link for the metadata.path sync, not an integrity
+# constraint.
+
+
 def vectors_table(dimension: int) -> str:
     """DDL for the permanent embedding store.
 

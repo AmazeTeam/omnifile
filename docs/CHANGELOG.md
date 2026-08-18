@@ -7,6 +7,204 @@ commit for the full diff and reasoning.
 
 ---
 
+## Organization hardened: token-aware batching, explicit retry, canonical taxonomy
+
+**Ask:** production-harden Organization against the defects a diagnostic
+benchmark surfaced. The benchmark itself was throwaway and has been removed;
+these are the fixes it justified.
+
+**Symptoms measured against a real provider (Groq, `openai/gpt-oss-120b`):**
+
+1. **Every batch truncated at the shipped defaults.** `GenerationConfig.max_tokens`
+   is 1024 and Organization shared it with Ask. The default model is a
+   *reasoning* model whose chain-of-thought consumed the entire budget before
+   any JSON was emitted — so even a 19-file batch returned
+   `finish_reason="length"`, and the whole run silently degraded to grouping by
+   file extension. Measured threshold: 1024 → 2/2 batches truncated (1 folder);
+   2048 → 1/2 (5 folders); 4096 → 0/2 (22 folders).
+2. **Oversized requests lost their files.** A 60-file batch with summaries
+   requested ~10,259 tokens against an 8,000 TPM tier and was rejected with
+   HTTP 413 *before processing*. The batch was dropped; its files were never
+   organized and nothing recorded them.
+3. **Files vanished from the plan.** One run placed 59 of 79 files — the model
+   simply omitted 20 from its reply and nothing reconciled the answer against
+   the question.
+4. **Non-repeatable output.** Three identical runs produced 18/25/26 folders,
+   with only 25% of files landing in the same folder each time, plus invented
+   dump folders (`Unsorted`, `Review`, `Uncategorized`) that the prompt
+   explicitly forbade, and split categories (`HR/Recruiting` vs
+   `HR/Recruitment`, `Legal/Contracts` vs `Legal/Agreements`).
+5. **Document length had no effect.** The same document at 260 and 54,000
+   characters produced byte-identical predictions in every run, because
+   `metadata.summary` holds only the first ~500 characters and the prompt then
+   truncated that to 300.
+
+**Root causes:** one shared output budget for two different jobs; a fixed
+file-count batch size in a system whose entries vary by an order of magnitude;
+no failure policy at all (`KeyRotator` is round-robin *load spreading*, not
+retry, and the OpenAI SDK's own `max_retries=2` does not apply to 413); no
+reconciliation of the reply against the batch; unrestricted model authority over
+final folder names; and a content window fixed by the summary field's length.
+
+**Fix:**
+
+- **`config/agent.py` → `ProviderLimits`.** Output budget, per-request ceiling,
+  tokens/requests per minute, retry count and backoff are now configuration, not
+  provider assumptions. Presets: `for_local()` and `for_constrained_tier()`.
+- **`application/batching.py` (new).** Batches are sized by estimated token cost
+  against a computed budget, not by file count. `batch_size` became a ceiling.
+- **`application/llm_policy.py` (new).** Explicit outcomes: rate-limited →
+  backoff (honouring `Retry-After`) and retry; too-large → **split** and retry
+  both halves; truncated → **split** (a shorter reply is the actual fix);
+  malformed → one more sample, then stop. Every path ends in a recorded
+  `BatchResult` that still carries its files. Optional `RateLimiter` paces
+  requests inside a rolling window.
+- **Reply reconciliation.** `_send_batch` diffs the model's answer against the
+  batch it was given; omitted files come back as unclassified.
+- **File-completeness guarantee.** `plan_moves` asserts
+  `scanned == moves + review`, and adds any unaccounted file to the review lane
+  with a loud warning rather than letting it disappear.
+- **`config/organization_taxonomy.py` (new) + `domain/taxonomy.canonicalise`.**
+  The model classifies; a canonical taxonomy decides what the folder is called
+  (exact → alias → fuzzy → fallback). Aliases cover what stemming provably
+  cannot (`CV` → Computer Vision, `LLM` → Large Language Models). Generic dump
+  names are rejected outright. Anything reaching the fallback is forced to
+  `unknown` confidence so it is **left in place**, not moved into an
+  `Unclassified/` folder. An empty taxonomy (`emergent_taxonomy()`) restores the
+  previous behaviour, so adopting this is a data decision.
+- **Determinism.** Classification runs at `temperature=0` (Ask keeps 0.2), and
+  folders and their members are sorted. Measured: run-to-run file stability went
+  from **25% to 100%** on a 24-file slice, with identical folder sets.
+- **Wider, bounded input.** `_content_excerpt` extends the stored summary with
+  the file's first few chunks *from the existing index* — no re-extraction —
+  under `content_chars_per_file`. More relevant information, not more raw tokens.
+- **Observability.** `CallMetrics` reports LLM calls, retries, batch splits,
+  rate-limit hits, truncations, failed batches, token totals and duration.
+  Exposed on `/organize` and logged. Counts only: no filenames, no content.
+- **DI semantics.** `build_organization_agent` gained a `DISABLED` sentinel so
+  "explicitly off" is expressible; `None` still means "build the default", so no
+  existing caller changes. This footgun had silently turned an evaluation
+  control condition into the treatment condition.
+
+**Verification:** `tests/unit/test_organization_resilience.py` (51 tests) covers
+error classification, retry/backoff/split, rate limiting, token-aware batching,
+canonical mapping, dump-folder rejection, determinism, content widening, file
+completeness, observability and DI semantics — plus a dedicated leak test that
+the widened content field does not reintroduce path disclosure. Full unit suite:
+**501 passed**, the 2 documented pre-existing `test_retrieval.py` failures, 20
+skipped. `pnpm build` / `lint` (0 errors) / `test` (23) pass. Live validation on
+a 79-file corpus: 27 canonical folders, zero invented names, 76 moves + 3 review
+= 79 scanned.
+
+**Known limitation:** determinism was verified at `temperature=0` on one model.
+Providers do not guarantee bit-identical sampling even at 0, so the canonical
+taxonomy — not the temperature — is what actually bounds folder-name variance.
+
+---
+
+## Organization proposes a real hierarchy, and stops moving what it isn't sure about
+
+**Ask:** turn Organization from a flat file-mover into a hierarchical one —
+`AI/Computer Vision`, `Personal/IDs`, `Work/Reports` — derived from the user's
+own corpus, over subfolders as well as the top level, without destroying
+structure the user already built.
+
+**Symptoms found while implementing it:**
+
+1. Organization intermittently returned `"PDF files"` — the group-by-extension
+   fallback — for a corpus it had grouped semantically a moment earlier. A
+   stray-brace parsing bug was fixed for this previously and was real, but it
+   was not the only cause.
+2. `AgentConfig.recursive` was `False` and **no caller could override it**:
+   `IOrganizationAgent.plan()` defaulted the parameter to `False`, so the
+   config value was unreachable. Recursion existed in code and was dead.
+3. Undo stopped working after a backend restart, even though the files had
+   really moved.
+
+**Root causes:**
+
+1. The output side, not the input side. `GenerationConfig.max_tokens` is 1024
+   and the reply must name every file's id, so output length grows with the
+   file count and truncates somewhere past ~150–250 files — inside the old
+   `max_files = 200` cap. A truncated reply is unparseable JSON, and
+   `_json_object` correctly returned `None` for it, which was indistinguishable
+   from the model simply answering badly. `Answer.finish_reason` was already
+   being returned by `OpenAICompatibleClient` and thrown away.
+2. A `bool = False` default on the port, shadowing the config.
+3. The only record of an applied run was the LangGraph `MemorySaver`, which is
+   process-local. Correct for an *unapplied* plan (worthless after a restart);
+   wrong for an applied one.
+
+**Fix:**
+
+- **Hierarchy.** `SchemeFolder.name` is now a relative path
+  (`"AI/Computer Vision"`), expanded to nested directories in `plan_moves`.
+  `_sanitize_folder` — which achieved its safety by stripping every separator —
+  is replaced by `domain/path_safety.sanitize_folder_path`, which splits on
+  both separators, validates each component in isolation, and rebuilds from the
+  survivors. It refuses absolute paths, drive letters, UNC paths and any `..`
+  component outright (matching `validate_move` rather than silently rewriting
+  `AI/../../etc` into `AI/etc`), and rejects Windows reserved device names.
+- **Batching.** `propose_scheme` now classifies in `batch_size` chunks, telling
+  each batch which categories earlier ones established. `finish_reason ==
+  "length"` is detected and reported as its own warning instead of degrading
+  silently, and one failed batch no longer costs the whole run. `max_files`
+  raised 200 → 2000 now that a single request no longer has to hold every file.
+- **Confidence.** Every folder carries `high`/`medium`/`low`/`unknown`; anything
+  below `min_move_confidence` is surfaced as "needs review" and **left in
+  place**. The extension fallback is `unknown` throughout, so it now informs
+  rather than executes. A *missing* confidence field means `high`, not
+  `unknown` — absence of a signal is not evidence of a weak one, and
+  organization that silently does nothing is a worse failure than organization
+  acting on its best guess.
+- **Preserving existing structure.** `scan_folder` walks explicitly (visited-set
+  against symlink loops, depth cap, excluded directories, hidden files skipped)
+  and collects the user's own folder names, which are fed to the model as naming
+  vocabulary. `plan_moves` freezes any file already filed under a folder that
+  matches — or is a descendant of — its proposed category, compared on a
+  stemmed key so `Machine Learning` satisfies `machine learning`. Without this,
+  recursion proposes a first-level folder for every file in every subtree,
+  passes every containment check, and flattens the tree completely.
+- **Deterministic taxonomy shaping** (`domain/taxonomy.py`). Duplicate-name
+  merging, small-leaf folding and ordering moved out of the system prompt and
+  into pure functions. ~15 lines of prompt asking the model to normalise
+  `Recommender System`/`Recommender Systems` are gone: a prompt can be ignored,
+  a pure function cannot, and across batches the model has no way to be
+  consistent because it never sees the other batch. Reuses the same
+  `nltk.PorterStemmer` the BM25 retriever already uses — no new dependency, and
+  no suffix rule turns `recommendation` and `recommender` into the same string.
+- **Durable history.** New `organization_runs`/`organization_operations` tables
+  behind `IOperationHistory`, recorded after a successful apply, so undo
+  survives a restart (`POST /organize/undo` now accepts `runId` as well as
+  `planId`). The adapter connects lazily — an eager connect in the factory cost
+  a full 30s pool timeout per agent on a machine with no database.
+- **N+1 removed.** `_index_metadata` was `list_job_ids_by_path_prefix` plus
+  `get_by_job_id` per result — 201 queries at the old cap against a
+  10-connection pool, the same shape as the N+1 that previously took the backend
+  down. Now one prefix query plus `MetadataDB.get_many_by_job_ids`.
+- **UI.** `OrganizationTree` renders recursively with confidence badges; a
+  summary bar shows files scanned / folders proposed / files to move / already
+  filed / need review. The apply dialog now counts folders at every level and
+  takes its file count from the server's `summary.moves` — the tree shows every
+  file that was *classified*, only some of which move, so counting the tree
+  promised moves the dialog would not make.
+
+**Verification:** 102 tests across four new files —
+`test_organization_path_safety.py` (traversal, absolute paths, reserved names,
+depth truncation), `test_organization_taxonomy.py` (stem-based merging,
+sibling categories staying distinct, confidence coercion, tree building),
+`test_organization_hierarchy.py` (nested destinations, the freeze rule,
+confidence gating, batched-id mapping, truncation reporting), and
+`test_organization_scan.py` (exclusions, depth, symlink loops, unreadable
+directories). The 32 pre-existing organization/file-ops tests still pass
+unchanged. `pnpm build`, `pnpm lint` (0 errors) and `pnpm test` (23) all pass.
+
+**Known gap:** `_same_category` matches on folder *name*, not identity, so
+renaming a folder between runs makes its files look misfiled. Same class of
+limitation as the per-page re-index matching by page number.
+
+---
+
 ## VLM/embedding settings now reach the running indexing engine
 
 **Symptom:** changing the VLM model in Settings appeared to save (`GET

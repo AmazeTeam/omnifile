@@ -17,8 +17,113 @@ and may only place it somewhere still inside the folder the user selected.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+
+# Characters Windows forbids in a path component, plus control characters. The
+# forward/backslashes are in here deliberately: sanitize_segment() is only ever
+# handed ONE component, so a separator arriving inside it means the splitting in
+# sanitize_folder_path() has already happened and this one is a smuggled extra.
+_INVALID_SEGMENT_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+# Device names Windows reserves at every directory level, with or without an
+# extension: "CON", "con.txt" and "NUL" are all unopenable. A model asked for a
+# folder name has no reason to produce one, but "no reason to" is not a check --
+# creating one raises an OSError mid-run, after earlier moves already happened.
+_RESERVED_WINDOWS_NAMES = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
+)
+
+# Long enough for any real category name, short enough that root + taxonomy +
+# filename stays clear of Windows' 260-character MAX_PATH. A move that only
+# fails at execute() time is a failure the user already approved.
+_MAX_SEGMENT_LENGTH = 48
+
+
+def sanitize_segment(name: str) -> str | None:
+    """One safe path component, or ``None`` when nothing usable survives.
+
+    Returning ``None`` rather than a placeholder matters: the caller drops the
+    component instead of inventing an ``Uncategorized`` level nobody asked for,
+    so a partly-unusable taxonomy degrades to a shallower real one rather than a
+    deeper fake one.
+    """
+    cleaned = _INVALID_SEGMENT_CHARS.sub(" ", (name or "").strip())
+    # Collapse the runs the substitution above can leave behind, so
+    # "Deep<<>>Learning" becomes "Deep Learning" and not "Deep    Learning".
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    # Trailing dots and spaces are silently stripped by the Windows API itself,
+    # which means "Reports." and "Reports" are the same directory while
+    # comparing unequal as strings -- exactly the mismatch that makes a
+    # collision check pass and the move then land somewhere unexpected.
+    cleaned = cleaned.strip(". ")
+    if not cleaned:
+        return None
+    # "." and ".." never reach here (strip removed them), but a component that
+    # was ONLY dots would now be empty, so this is about explicit rejection of
+    # anything still traversal-shaped after cleaning.
+    if cleaned in {".", ".."}:
+        return None
+    if cleaned.split(".")[0].lower() in _RESERVED_WINDOWS_NAMES:
+        return None
+    return cleaned[:_MAX_SEGMENT_LENGTH].strip(". ") or None
+
+
+def sanitize_folder_path(name: str, max_depth: int = 3) -> str | None:
+    """A safe *relative* folder path from an untrusted taxonomy name.
+
+    The organization agent proposes hierarchical destinations like
+    ``"AI/Computer Vision"``, so unlike a single folder name this has to accept
+    separators -- which is precisely what made the old single-segment version
+    safe. The safety is re-established a different way: the string is split on
+    both separators, every component is validated in isolation, and the result
+    is rebuilt from the survivors. A component can therefore never *contain* a
+    separator, and nothing that was not spelled as a component can become one.
+
+    Absolute paths are refused outright rather than relativised. A model
+    answering ``"C:/Windows/System32"`` or ``"/etc"`` is not proposing a
+    category, and quietly reinterpreting it as ``Windows/System32`` under the
+    user's folder would turn a nonsense answer into a plausible-looking move.
+
+    ``plan_moves`` still validates the assembled destination through
+    ``validate_move``; this function narrows what can be *expressed*, which is
+    the cheaper half of the same defence.
+    """
+    raw = (name or "").strip()
+    if not raw:
+        return None
+    # Drive-relative ("C:foo"), drive-absolute ("C:\\foo"), UNC ("\\\\host") and
+    # POSIX-absolute ("/etc") forms, all rejected before splitting so the
+    # rejection is on how it was written, not on what survived cleaning.
+    if raw.startswith(("/", "\\")) or re.match(r"^[a-zA-Z]:", raw):
+        return None
+
+    segments: list[str] = []
+    for part in re.split(r"[/\\]+", raw):
+        stripped = part.strip()
+        if not stripped:
+            continue  # collapsed separator ("AI//ML"), not a level
+        # A traversal component anywhere rejects the WHOLE name rather than
+        # being dropped from it. Stripping it would silently rewrite
+        # "AI/../../etc" into "AI/etc" -- a different, plausible-looking
+        # destination the model never proposed. This matches validate_move,
+        # which refuses any path containing '..' outright; the two gates
+        # disagreeing about what traversal means is exactly how something slips
+        # between them.
+        if stripped in {".", ".."}:
+            return None
+        segment = sanitize_segment(stripped)
+        if segment is None:
+            continue
+        segments.append(segment)
+        if len(segments) >= max_depth:
+            break  # deeper than the taxonomy allows -- truncate, don't reject
+    if not segments:
+        return None
+    return "/".join(segments)
 
 
 def canonical(path: "Path | str") -> str:
