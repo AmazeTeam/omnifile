@@ -7,6 +7,54 @@ commit for the full diff and reasoning.
 
 ---
 
+## Desktop window: the true screen corner still offered a resize cursor, not a click, on the maximized close button
+
+**Symptom:** the window looks maximized on launch, but pushing the cursor
+into the very top-right corner shows a resize cursor instead of landing a
+click on the custom close button underneath it (`TitleBar.tsx`).
+
+**Root cause:** a second layer of the same class of bug an earlier fix
+(`4f0b405`, "Fix desktop window not truly maximizing on Windows") already
+partially addressed. That fix made `window.maximize()` run through the
+real native maximize path in `src-tauri/src/lib.rs`'s `setup()` -- and it
+does: the window genuinely reaches OS-maximized state now (confirmed
+elsewhere: it covers the taskbar, matches the documented behavior of a
+truly-maximized Tauri window). But `decorations:false` removes Windows'
+native window chrome entirely, which is what a *normal* window relies on
+to automatically suppress edge-resize hit-testing once maximized -- you
+can't drag-resize a maximized window in any ordinary app, because Windows
+itself stops offering resize cursors at the edges the moment it's
+maximized. With decorations off, `resizable:true` is instead implemented
+by tao (the windowing layer under Tauri) via its own hit-testing, and that
+custom hit-testing doesn't check maximized state before offering a
+resize-edge cursor -- so the true screen corner kept reporting "resize
+handle" instead of "click me," even though the window really was
+maximized underneath. Confirmed via research against Tauri's own issue
+tracker (tauri-apps/tauri#8519, #9053, #11788; tauri-apps/tauri
+discussion #2064) that `decorations:false` + Windows resize/maximize
+interactions are a known, still-open rough edge with no single documented
+first-party fix -- this is a workaround, not something Tauri does for you.
+
+**Fix:** `set_resizable(false)` right after `maximize()` in `setup()` --
+a maximized window has no legitimate use for edge-resize hit-testing
+anyway, so removing it outright removes the phantom region along with it.
+Re-enabled via a new `.on_window_event` handler listening for `Resized`
+(the same event `TitleBar.tsx` already listens to for its own
+maximize/restore icon, since it's what actually fires on every path back
+to a normal window -- the restore button, double-clicking the drag
+region, or an OS snap shortcut -- rather than needing to track whichever
+of Tauri's maximize-specific events exists on a given platform).
+
+**Verification:** `cargo check` clean. Launched `pnpm tauri dev` -- clean
+build (16.35s), the window process (`app.exe`) started and stayed up, no
+panics in the log. **Not independently verified beyond that**: this is a
+native OS mouse-cursor/hit-test behavior on a real desktop window, which
+is outside every tool available in this session (the Browser pane drives
+a web browser tab only, never a native window) -- confirming the actual
+corner-click now works requires a human physically doing it.
+
+---
+
 ## Tooltips now open instantly, not after a delay
 
 **Ask:** the info tooltips (Settings' Field, the indexing panel's

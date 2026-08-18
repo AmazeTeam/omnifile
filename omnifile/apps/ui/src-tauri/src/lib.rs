@@ -32,8 +32,39 @@ pub fn run() {
       // real native maximize path instead.
       if let Some(window) = app.get_webview_window("main") {
         window.maximize()?;
+        // Still not enough on its own, even genuinely maximized: with
+        // decorations:false, tao (the windowing layer under Tauri) does its
+        // own resize hit-testing for `resizable:true` windows -- normally
+        // handled for free by Windows' native window chrome, which
+        // decorations:false removes. That custom hit-testing doesn't check
+        // whether the window is currently maximized before offering a
+        // resize-edge cursor, unlike a real decorated window, where Windows
+        // itself suppresses edge-resize entirely once maximized (you can't
+        // drag-resize a maximized window in any normal app either). The
+        // result: the true screen corner kept reporting a resize handle
+        // instead of a click landing on the close button underneath it,
+        // even though the window was correctly maximized underneath.
+        // Disabling `resizable` while maximized removes tao's phantom
+        // hit-test region outright -- a maximized window has no business
+        // being edge-resizable anyway. Re-enabled on restore by the
+        // Resized listener below, which fires on every path back to a
+        // normal window: the restore button, double-clicking the drag
+        // region, or an OS snap shortcut.
+        window.set_resizable(false)?;
       }
       Ok(())
+    })
+    .on_window_event(|window, event| {
+      // Same event TitleBar.tsx listens to for its own maximize/restore
+      // icon -- resize is what actually fires on every state change,
+      // rather than needing to know which of Tauri's maximize-specific
+      // events exists on which platform.
+      if let tauri::WindowEvent::Resized(_) = event {
+        if window.label() == "main" {
+          let is_maximized = window.is_maximized().unwrap_or(false);
+          let _ = window.set_resizable(!is_maximized);
+        }
+      }
     })
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
