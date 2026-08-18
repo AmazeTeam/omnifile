@@ -1,6 +1,6 @@
 # Prompt Injection Hardening
 
-Status: implemented, unit-tested, not yet committed. Covers the Ask (RAG)
+Status: MERGED to main (PR #14). Covers the Ask (RAG)
 pipeline and the Organization agent's file-move actions.
 
 ## 1. Problem

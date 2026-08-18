@@ -84,6 +84,7 @@ class TextIndexingEngine(ITextIndexingEngine):
         config: "WorkerConfig",
         extracted_images: "IImageJobQueue | None" = None,
         gate: "AdmissionGate | None" = None,
+        vlm_budget=None,
     ) -> None:
         self._producer = producer
         self._orchestrator = orchestrator
@@ -103,6 +104,11 @@ class TextIndexingEngine(ITextIndexingEngine):
         self._discovery_done = threading.Event()
         self._discovery_stop = threading.Event()
         self._enqueued = 0  # jobs discovery seeded in the current/last run
+        # Shared with the extraction workers (factory passes one instance).
+        # Reset in start() so the ceiling is per run: without the reset a
+        # long-lived process would exhaust it once and analyse no images
+        # ever again.
+        self._vlm_budget = vlm_budget
 
     def start(self, path: "Path", recursive: bool = True) -> None:
         """Launch worker threads + a discovery thread for ``path``. Non-blocking."""
@@ -112,6 +118,8 @@ class TextIndexingEngine(ITextIndexingEngine):
         self._discovery_done.clear()
         self._discovery_stop.clear()
         self._enqueued = 0
+        if self._vlm_budget is not None:
+            self._vlm_budget.reset()
 
         # Resume support: a job can only be 'extracting'/'embedding'/'storing'
         # while a worker thread from a *currently running* engine holds it --
@@ -227,7 +235,10 @@ class TextIndexingEngine(ITextIndexingEngine):
         Same reasoning as ``update_vision_client``. Callers are responsible
         for the embedding-dimension guard (see /settings/embedding's
         empty-index check) -- this method only swaps the reference, it does
-        not validate compatibility with the existing vector store.
+        not validate compatibility with the existing vector store. See
+        ``update_vector_store`` below -- an embedding-model change needs
+        both calls, not just this one, or StorageWorker keeps writing
+        through a PgVectorStore instance with the old dimension cached.
         """
         from omnifile.modules.text_indexing.application.stage_workers import (
             EmbeddingWorker,
@@ -237,12 +248,36 @@ class TextIndexingEngine(ITextIndexingEngine):
         if worker is not None:
             worker.set_embedder(embedder)
 
+    def update_vector_store(self, vector_store) -> None:
+        """Swap the vector store the running StorageWorker uses, live.
+
+        Same reasoning as ``update_embedder``. Must be called alongside it
+        whenever the embedding model changes: StorageWorker's own
+        PgVectorStore instance has the *old* dimension cached in memory
+        even after the underlying table's column has been widened by a
+        freshly-constructed PgVectorStore elsewhere (see
+        /settings/embedding) -- without this, every subsequent vector write
+        fails with a dimension mismatch instead of silently corrupting
+        anything, but it still fails.
+        """
+        from omnifile.modules.text_indexing.application.stage_workers import (
+            StorageWorker,
+        )
+
+        worker = self._orchestrator.find_stage(StorageWorker)
+        if worker is not None:
+            worker.set_vector_store(vector_store)
+
     def status(self) -> dict:
         """Return a {job_status: count} snapshot plus whether discovery is finished."""
         counts = self._jobs.status_counts()
         return {
             "counts": counts,
             "enqueued": self._enqueued,
+            # Surfaced so a truncated run is visible rather than looking
+            # like a document that simply had no images.
+            "vlmCallsUsed": self._vlm_budget.used if self._vlm_budget else 0,
+            "vlmCallsLimit": self._vlm_budget.limit if self._vlm_budget else 0,
             "discovery_done": self._discovery_done.is_set(),
             "active": self._jobs.has_active_jobs(),
             "paused": self._gate.is_paused,

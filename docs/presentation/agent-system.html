@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OmniFile — The Agent System</title>
+<link rel="stylesheet" href="assets/diagram-style.css">
+</head>
+<body>
+<div class="page">
+
+<header class="doc">
+  <div class="eyebrow">OmniFile · Briefing</div>
+  <h1>The Agent System</h1>
+  <p>The RAG system answers questions about documents. The agent system acts on them.</p>
+</header>
+
+<ul class="legend">
+  <li><span class="swatch" style="background:var(--data)"></span> stored data</li>
+  <li><span class="swatch" style="background:var(--proc)"></span> deterministic step</li>
+  <li><span class="swatch" style="background:var(--llm)"></span> language model</li>
+  <li><span class="swatch" style="background:var(--human)"></span> human decision</li>
+  <li><span class="swatch" style="background:var(--write)"></span> writes to disk</li>
+</ul>
+
+<h2>1. The problem, in one slide</h2>
+
+<p>A folder with two hundred files named <code>Lecture 4.pdf</code>,
+<code>final_v2_FINAL.docx</code>, <code>Scan_0043.pdf</code>. Nobody can find
+anything, and nobody will spend an afternoon sorting it.</p>
+
+<p>Windows already sorts by type and by date. That was never the problem. The
+problem is sorting by <strong>what the files are about</strong> — which requires
+understanding them.</p>
+
+<blockquote>
+<p>The agent reads what we already know about each file, proposes topic folders,
+shows you the plan, and moves nothing until you approve. One click puts
+everything back.</p>
+</blockquote>
+
+<figure>
+<svg viewBox="0 0 1000 150" role="img" aria-label="User flow: click organize, review proposal, apply or cancel, undo available">
+  <defs>
+    <marker id="u" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/>
+    </marker>
+  </defs>
+  <rect x="16" y="46" width="160" height="56" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="96" y="72" class="n-label" fill="var(--fg)" text-anchor="middle">Organize Library</text>
+  <text x="96" y="89" class="n-sub" fill="var(--muted)" text-anchor="middle">one click</text>
+
+  <rect x="216" y="46" width="170" height="56" rx="8" fill="var(--data-bg)" stroke="var(--data)"/>
+  <text x="301" y="72" class="n-label" fill="var(--fg)" text-anchor="middle">Proposed folders</text>
+  <text x="301" y="89" class="n-sub" fill="var(--muted)" text-anchor="middle">nothing has moved</text>
+
+  <path d="M470 40 L530 74 L470 108 L410 74 z" fill="var(--human-bg)" stroke="var(--human)" stroke-width="2"/>
+  <text x="470" y="78" class="n-label" fill="var(--fg)" text-anchor="middle">Look right?</text>
+
+  <rect x="576" y="16" width="160" height="50" rx="8" fill="var(--write-bg)" stroke="var(--write)"/>
+  <text x="656" y="38" class="n-label" fill="var(--fg)" text-anchor="middle">Apply</text>
+  <text x="656" y="54" class="n-sub" fill="var(--muted)" text-anchor="middle">files move</text>
+
+  <rect x="576" y="84" width="160" height="50" rx="8" fill="var(--panel)" stroke="var(--line)"/>
+  <text x="656" y="106" class="n-label" fill="var(--muted)" text-anchor="middle">Cancel</text>
+  <text x="656" y="122" class="n-sub" fill="var(--muted)" text-anchor="middle">nothing happened</text>
+
+  <rect x="800" y="16" width="180" height="50" rx="8" fill="var(--ok-bg)" stroke="var(--ok)"/>
+  <text x="890" y="38" class="n-label" fill="var(--fg)" text-anchor="middle">Undo</text>
+  <text x="890" y="54" class="n-sub" fill="var(--muted)" text-anchor="middle">everything goes back</text>
+
+  <line x1="176" y1="74" x2="210" y2="74" stroke="var(--muted)" marker-end="url(#u)"/>
+  <line x1="386" y1="74" x2="404" y2="74" stroke="var(--muted)" marker-end="url(#u)"/>
+  <path d="M530 66 L554 41 L570 41" fill="none" stroke="var(--muted)" marker-end="url(#u)"/>
+  <path d="M530 82 L554 109 L570 109" fill="none" stroke="var(--muted)" marker-end="url(#u)"/>
+  <line x1="736" y1="41" x2="794" y2="41" stroke="var(--muted)" marker-end="url(#u)"/>
+</svg>
+</figure>
+
+<div class="callout warn">
+<p><strong>This is not “AI sorts your files”.</strong> The language model produces
+exactly one thing: a proposed mapping of file → folder <em>name</em>. Everything
+after that — validating the proposal, planning moves, confining them, resolving
+collisions, executing, journalling for undo — is ordinary deterministic code.</p>
+</div>
+
+<h2>2. Architecture: a state machine, not a prompt</h2>
+
+<figure>
+<svg viewBox="0 0 1000 470" role="img" aria-label="Seven node LangGraph workflow with one LLM node, a human approval pause, and one writing node">
+  <defs>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/>
+    </marker>
+  </defs>
+
+  <rect x="40" y="30" width="180" height="62" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="130" y="56" class="n-label" fill="var(--fg)" text-anchor="middle">scan_folder</text>
+  <text x="130" y="74" class="n-sub" fill="var(--muted)" text-anchor="middle">which files exist</text>
+
+  <rect x="40" y="122" width="180" height="62" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="130" y="148" class="n-label" fill="var(--fg)" text-anchor="middle">profile_files</text>
+  <text x="130" y="166" class="n-sub" fill="var(--muted)" text-anchor="middle">read stored summaries</text>
+
+  <rect x="40" y="214" width="180" height="66" rx="8" fill="var(--llm-bg)" stroke="var(--llm)" stroke-width="2.5"/>
+  <text x="130" y="240" class="n-label" fill="var(--fg)" text-anchor="middle">propose_scheme</text>
+  <text x="130" y="258" class="n-sub" fill="var(--llm)" text-anchor="middle">THE ONLY LLM NODE</text>
+
+  <rect x="40" y="310" width="180" height="62" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="130" y="336" class="n-label" fill="var(--fg)" text-anchor="middle">plan_moves</text>
+  <text x="130" y="354" class="n-sub" fill="var(--muted)" text-anchor="middle">validated operations</text>
+
+  <path d="M470 300 L640 341 L470 382 L300 341 z" fill="var(--human-bg)" stroke="var(--human)" stroke-width="2.5"/>
+  <text x="470" y="336" class="n-label" fill="var(--fg)" text-anchor="middle">human_approval</text>
+  <text x="470" y="356" class="n-sub" fill="var(--human)" text-anchor="middle">GRAPH PAUSES HERE</text>
+
+  <rect x="700" y="214" width="190" height="66" rx="8" fill="var(--write-bg)" stroke="var(--write)" stroke-width="2.5"/>
+  <text x="795" y="240" class="n-label" fill="var(--fg)" text-anchor="middle">execute_moves</text>
+  <text x="795" y="258" class="n-sub" fill="var(--write)" text-anchor="middle">THE ONLY NODE THAT WRITES</text>
+
+  <rect x="700" y="392" width="190" height="56" rx="8" fill="var(--data-bg)" stroke="var(--data)"/>
+  <text x="795" y="418" class="n-label" fill="var(--fg)" text-anchor="middle">summarize</text>
+  <text x="795" y="435" class="n-sub" fill="var(--muted)" text-anchor="middle">report what happened</text>
+
+  <line x1="130" y1="92" x2="130" y2="116" stroke="var(--muted)" marker-end="url(#g)"/>
+  <line x1="130" y1="184" x2="130" y2="208" stroke="var(--muted)" marker-end="url(#g)"/>
+  <line x1="130" y1="280" x2="130" y2="304" stroke="var(--muted)" marker-end="url(#g)"/>
+  <path d="M220 341 L294 341" fill="none" stroke="var(--muted)" marker-end="url(#g)"/>
+
+  <path d="M600 320 L660 320 L660 250 L694 250" fill="none" stroke="var(--muted)" marker-end="url(#g)"/>
+  <text x="640" y="292" class="n-tiny" fill="var(--ok)">approved</text>
+
+  <path d="M470 300 L470 247 L226 247" fill="none" stroke="var(--muted)" stroke-dasharray="5 3" marker-end="url(#g)"/>
+  <text x="360" y="240" class="n-tiny" fill="var(--human)">edit — re-propose, pause again</text>
+
+  <path d="M600 362 L660 362 L660 420 L694 420" fill="none" stroke="var(--muted)" marker-end="url(#g)"/>
+  <text x="628" y="392" class="n-tiny" fill="var(--muted)">rejected</text>
+
+  <path d="M795 280 L795 386" fill="none" stroke="var(--muted)" marker-end="url(#g)"/>
+
+  <line x1="270" y1="30" x2="270" y2="440" stroke="var(--line)" stroke-dasharray="3 5"/>
+  <text x="278" y="46" class="n-tiny" fill="var(--muted)">nothing on disk has changed to the left of this line</text>
+</svg>
+<figcaption>Seven nodes. One calls a model. One writes to disk — and it sits after the pause.</figcaption>
+</figure>
+
+<div class="tablewrap">
+<table>
+  <tr><th>Invariant</th><th>Consequence</th></tr>
+  <tr><td><strong>Exactly one node calls an LLM</strong></td><td>Everything else is deterministic and unit-testable. A model failure degrades the result; it cannot corrupt it.</td></tr>
+  <tr><td><strong>Exactly one node writes, and it sits after the pause</strong></td><td>Nothing can move without human approval. This is structural, not a policy someone remembered to apply.</td></tr>
+</table>
+</div>
+
+<h3>Why not an autonomous agent?</h3>
+<p>The fashionable design is an agent with tools that decides its own next step.
+We deliberately did not build that, and the reason is worth saying out loud:
+<strong>this agent moves people’s files.</strong> An autonomous loop is
+non-deterministic — the same input can produce different actions, and verifying
+it means reasoning about every path it might take. A fixed graph with one
+decision point and one consent point is something you can read and be sure of.</p>
+<p>Autonomy is right when mistakes are cheap. Here they are not.</p>
+
+<h2>3. Where the intelligence comes from</h2>
+
+<p><strong>The agent never reads your files.</strong> It reads what the RAG
+indexing already learned about them.</p>
+
+<figure>
+<svg viewBox="0 0 1000 260" role="img" aria-label="Indexing writes summaries to metadata; the agent reads them back and sends them to one LLM call">
+  <defs>
+    <marker id="i" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/>
+    </marker>
+  </defs>
+
+  <rect x="20" y="24" width="430" height="130" rx="12" fill="var(--panel)" stroke="var(--line)"/>
+  <text x="38" y="48" class="n-title" fill="var(--muted)">RAG INDEXING — ALREADY HAPPENED</text>
+
+  <rect x="40" y="66" width="130" height="62" rx="8" fill="var(--data-bg)" stroke="var(--data)"/>
+  <text x="105" y="102" class="n-label" fill="var(--fg)" text-anchor="middle">Document</text>
+
+  <rect x="206" y="66" width="220" height="62" rx="8" fill="var(--llm-bg)" stroke="var(--llm)"/>
+  <text x="316" y="90" class="n-label" fill="var(--fg)" text-anchor="middle">summary · title · language</text>
+  <text x="316" y="110" class="n-label" fill="var(--fg)" text-anchor="middle">author · page count</text>
+
+  <line x1="170" y1="97" x2="200" y2="97" stroke="var(--muted)" marker-end="url(#i)"/>
+
+  <path d="M180 178 a70 11 0 0 1 140 0 v32 a70 11 0 0 1 -140 0 z" fill="var(--data-bg)" stroke="var(--data)"/>
+  <ellipse cx="250" cy="178" rx="70" ry="11" fill="var(--data-bg)" stroke="var(--data)"/>
+  <text x="250" y="202" class="n-label" fill="var(--fg)" text-anchor="middle">metadata</text>
+  <line x1="316" y1="128" x2="290" y2="166" stroke="var(--muted)" marker-end="url(#i)"/>
+
+  <rect x="530" y="24" width="450" height="216" rx="12" fill="var(--panel)" stroke="var(--line)"/>
+  <text x="548" y="48" class="n-title" fill="var(--muted)">AGENT — READS IT BACK</text>
+
+  <rect x="550" y="66" width="180" height="58" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="640" y="90" class="n-label" fill="var(--fg)" text-anchor="middle">profile_files</text>
+  <text x="640" y="108" class="n-sub" fill="var(--muted)" text-anchor="middle">no file is re-opened</text>
+
+  <rect x="550" y="150" width="410" height="72" rx="8" fill="var(--llm-bg)" stroke="var(--llm)" stroke-width="2"/>
+  <text x="755" y="176" class="n-label" fill="var(--fg)" text-anchor="middle">propose_scheme — ONE call for the whole folder</text>
+  <text x="755" y="198" class="n-sub" fill="var(--muted)" text-anchor="middle">summary → title → filename → author → extension</text>
+  <text x="755" y="214" class="n-tiny" fill="var(--muted)" text-anchor="middle">the summary dominates whenever present; extension is a last resort</text>
+
+  <line x1="640" y1="124" x2="640" y2="144" stroke="var(--muted)" marker-end="url(#i)"/>
+  <path d="M320 192 L440 192 L440 95 L544 95" fill="none" stroke="var(--data)" stroke-dasharray="4 3" marker-end="url(#i)"/>
+</svg>
+<figcaption>Because indexing already understood every document, organising a folder costs <strong>one</strong> model call — not one per file.</figcaption>
+</figure>
+
+<h3>Real output</h3>
+<p>Two files whose names share nothing:</p>
+<pre><code>Computer Vision 2.pptx                     →  Computer Vision
+ITI - Recommender Systems Lecture 4.pdf    →  Recommender Systems</code></pre>
+<p>Sorting by type would have produced <em>PPTX files</em> and <em>PDF files</em>.
+That difference is the entire point of the feature.</p>
+
+<h2>4. Degrading honestly</h2>
+
+<p>A demo works. A product behaves sensibly when the information isn’t there.
+There are four distinct degradations, and only one is a failure.</p>
+
+<div class="tablewrap">
+<table>
+  <tr><th>#</th><th>Situation</th><th>Behaviour</th><th>What the user sees</th></tr>
+  <tr><td>1</td><td>Metadata store unavailable</td><td>Profiles from filesystem only</td><td>logged warning</td></tr>
+  <tr><td>2</td><td>A file was never indexed</td><td>No summary for it; others keep theirs</td><td>“N file(s) are not indexed…”</td></tr>
+  <tr><td>3</td><td>Indexed, summary too weak</td><td>Confidence rule fires — grouped by type <strong>on purpose</strong></td><td>a type-named folder, <strong>no</strong> warning</td></tr>
+  <tr><td>4</td><td>No LLM, call failed, or unparseable</td><td>Deterministic group-by-extension</td><td>“Grouped by file type because …”</td></tr>
+</table>
+</div>
+
+<div class="callout">
+<p><strong>The bug that made this necessary.</strong> The feature intermittently
+returned “PDF files” and looked broken. Two causes hid behind one symptom:</p>
+<p style="margin-top:.7rem"><strong>1 — A stray closing brace.</strong> The model
+occasionally appended one extra <code>}</code> after otherwise perfect JSON. The
+parser bounded the payload with <em>the last</em> <code>}</code>, swallowed the
+stray one, and <code>json.loads</code> rejected a completely correct taxonomy.
+<strong>A correct answer was thrown away over one character.</strong></p>
+<p style="margin-top:.5rem"><strong>2 — The fallback was silent.</strong> A
+rate-limited API call looked exactly like the model deciding those files belonged
+together. It now names its own cause.</p>
+<p style="margin-top:.7rem">The visible symptom was “the AI is unreliable.” The
+actual cause was one character of parsing and a missing warning — neither had
+anything to do with the model’s judgment.</p>
+</div>
+
+<h2>5. Safety: what stops it doing damage</h2>
+
+<figure>
+<svg viewBox="0 0 1000 300" role="img" aria-label="Five safety guarantees: scope confinement, no overwrite, safe names, read-only pre-check, no deletion">
+  <rect x="16" y="30" width="186" height="150" rx="10" fill="var(--ok-bg)" stroke="var(--ok)"/>
+  <text x="109" y="60" class="n-label" fill="var(--fg)" text-anchor="middle">Scope</text>
+  <text x="109" y="88" class="n-sub" fill="var(--fg)" text-anchor="middle">Every destination is</text>
+  <text x="109" y="106" class="n-sub" fill="var(--fg)" text-anchor="middle">resolved and required</text>
+  <text x="109" y="124" class="n-sub" fill="var(--fg)" text-anchor="middle">to stay inside the</text>
+  <text x="109" y="142" class="n-sub" fill="var(--fg)" text-anchor="middle">target folder.</text>
+  <text x="109" y="166" class="n-tiny" fill="var(--muted)" text-anchor="middle">else skipped + reported</text>
+
+  <rect x="218" y="30" width="186" height="150" rx="10" fill="var(--ok-bg)" stroke="var(--ok)"/>
+  <text x="311" y="60" class="n-label" fill="var(--fg)" text-anchor="middle">No overwrite</text>
+  <text x="311" y="88" class="n-sub" fill="var(--fg)" text-anchor="middle">Collisions resolve</text>
+  <text x="311" y="106" class="n-sub" fill="var(--fg)" text-anchor="middle">against what’s on disk</text>
+  <text x="311" y="124" class="n-sub" fill="var(--fg)" text-anchor="middle">AND what this plan</text>
+  <text x="311" y="142" class="n-sub" fill="var(--fg)" text-anchor="middle">already claimed.</text>
+
+  <rect x="420" y="30" width="186" height="150" rx="10" fill="var(--ok-bg)" stroke="var(--ok)"/>
+  <text x="513" y="60" class="n-label" fill="var(--fg)" text-anchor="middle">Safe names</text>
+  <text x="513" y="88" class="n-sub" fill="var(--fg)" text-anchor="middle">Model-supplied names</text>
+  <text x="513" y="106" class="n-sub" fill="var(--fg)" text-anchor="middle">are sanitised to one</text>
+  <text x="513" y="124" class="n-sub" fill="var(--fg)" text-anchor="middle">path segment.</text>
+  <text x="513" y="150" class="n-tiny" fill="var(--muted)" text-anchor="middle">“../..” cannot be smuggled in</text>
+
+  <rect x="622" y="30" width="186" height="150" rx="10" fill="var(--ok-bg)" stroke="var(--ok)"/>
+  <text x="715" y="60" class="n-label" fill="var(--fg)" text-anchor="middle">Read-only caught</text>
+  <text x="715" y="88" class="n-sub" fill="var(--fg)" text-anchor="middle">Writability is checked</text>
+  <text x="715" y="106" class="n-sub" fill="var(--fg)" text-anchor="middle"><em>before</em> approval, not</text>
+  <text x="715" y="124" class="n-sub" fill="var(--fg)" text-anchor="middle">discovered as failures</text>
+  <text x="715" y="142" class="n-sub" fill="var(--fg)" text-anchor="middle">after it.</text>
+
+  <rect x="824" y="30" width="160" height="150" rx="10" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="2"/>
+  <text x="904" y="60" class="n-label" fill="var(--fg)" text-anchor="middle">Never deletes</text>
+  <text x="904" y="88" class="n-sub" fill="var(--fg)" text-anchor="middle">The file port offers</text>
+  <text x="904" y="106" class="n-sub" fill="var(--fg)" text-anchor="middle">move, not delete.</text>
+  <text x="904" y="132" class="n-tiny" fill="var(--muted)" text-anchor="middle">its one deletion removes</text>
+  <text x="904" y="148" class="n-tiny" fill="var(--muted)" text-anchor="middle">an EMPTY folder, and</text>
+  <text x="904" y="164" class="n-tiny" fill="var(--muted)" text-anchor="middle">refuses otherwise</text>
+
+  <text x="500" y="228" class="n-label" fill="var(--fg)" text-anchor="middle">These are properties of the code, not instructions to the model.</text>
+  <text x="500" y="254" class="n-sub" fill="var(--muted)" text-anchor="middle">The model cannot choose a destination path — it only supplies a folder name, which is then validated.</text>
+</svg>
+</figure>
+
+<h3>Undo is a replay, not a recomputation</h3>
+
+<figure>
+<svg viewBox="0 0 1000 190" role="img" aria-label="Before each move the reverse move is journalled, so undo replays what actually happened">
+  <defs>
+    <marker id="j" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/>
+    </marker>
+  </defs>
+  <rect x="20" y="34" width="290" height="62" rx="8" fill="var(--write-bg)" stroke="var(--write)"/>
+  <text x="165" y="58" class="n-label" fill="var(--fg)" text-anchor="middle">1 · about to move</text>
+  <text x="165" y="80" class="n-tiny" fill="var(--fg)" text-anchor="middle">root/file.pdf → root/Finance/file.pdf</text>
+
+  <rect x="355" y="34" width="290" height="62" rx="8" fill="var(--data-bg)" stroke="var(--data)"/>
+  <text x="500" y="58" class="n-label" fill="var(--fg)" text-anchor="middle">2 · journal the REVERSE first</text>
+  <text x="500" y="80" class="n-tiny" fill="var(--fg)" text-anchor="middle">root/Finance/file.pdf → root/file.pdf</text>
+
+  <rect x="690" y="34" width="290" height="62" rx="8" fill="var(--ok-bg)" stroke="var(--ok)"/>
+  <text x="835" y="58" class="n-label" fill="var(--fg)" text-anchor="middle">3 · undo replays the journal</text>
+  <text x="835" y="80" class="n-tiny" fill="var(--fg)" text-anchor="middle">no recalculation — cannot drift</text>
+
+  <line x1="310" y1="65" x2="349" y2="65" stroke="var(--muted)" marker-end="url(#j)"/>
+  <line x1="645" y1="65" x2="684" y2="65" stroke="var(--muted)" marker-end="url(#j)"/>
+
+  <text x="500" y="136" class="n-sub" fill="var(--fg)" text-anchor="middle">A partially-completed run undoes exactly the part that completed.</text>
+  <text x="500" y="160" class="n-sub" fill="var(--muted)" text-anchor="middle">Undo also removes folders the run created once empty — otherwise the files return but the layout does not.</text>
+</svg>
+</figure>
+
+<h2>6. The approval gate</h2>
+
+<p>The graph genuinely <strong>pauses</strong> — its state is checkpointed and the
+call returns. That is why the public interface has <code>plan()</code> and
+<code>execute()</code> as separate methods: the gate sits between them and cannot
+be bypassed.</p>
+
+<div class="tablewrap">
+<table>
+  <tr><th>Decision</th><th>Route</th></tr>
+  <tr><td><code>approved</code></td><td>Execute the moves</td></tr>
+  <tr><td><code>edit</code></td><td>Back to propose_scheme with feedback — re-proposes, pauses again</td></tr>
+  <tr><td><code>rejected</code> <em>or anything unrecognised</em></td><td>Nothing moves</td></tr>
+</table>
+</div>
+
+<div class="callout good">
+<p>The default for an unrecognised value is <strong>reject</strong>. A malformed
+resume can never cause file movement — fail-safe, not fail-open.</p>
+</div>
+
+<h2>7. Honest limits</h2>
+
+<div class="tablewrap">
+<table>
+  <tr><th>Limit</th><th>Detail</th></tr>
+  <tr><td>Quality depends on summaries</td><td>Unindexed files can only be grouped by name and extension</td></tr>
+  <tr><td>Non-recursive by default</td><td>Only top-level files of the target folder</td></tr>
+  <tr><td>200 files per run</td><td>A deliberate bound, not a technical ceiling</td></tr>
+  <tr><td>Plans don’t survive a restart</td><td>The paused graph is in memory; a stale plan id returns 404</td></tr>
+  <tr><td>Taxonomy isn’t perfectly stable</td><td>Two runs can name a folder slightly differently; normalisation rules reduce but don’t eliminate this</td></tr>
+</table>
+</div>
+
+<h2>8. Questions you should expect</h2>
+
+<h3>“What if it puts a file in the wrong place?”</h3>
+<p>You see the whole plan before anything moves, and can cancel. If you already
+applied it, Undo replays the journal. And the model only proposes <em>names</em> —
+it never chooses a destination path.</p>
+
+<h3>“Could it delete or overwrite something?”</h3>
+<p>No. The file interface exposes move, not delete. Collisions resolve to a new
+name. Its one deletion removes an empty folder and refuses if anything is inside.</p>
+
+<h3>“Could it move files outside the folder?”</h3>
+<p>Every destination is resolved and required to stay inside the target folder.
+Folder names are sanitised to a single path segment, so <code>../..</code> cannot
+be smuggled through.</p>
+
+<h3>“Why not let it work autonomously?”</h3>
+<p>Because it moves people’s files. We chose auditability over autonomy
+deliberately — see §2.</p>
+
+<h3>“How is this different from sorting by file type?”</h3>
+<p>Sorting by type gives <em>PDF files</em>. This gives <em>Recommender Systems</em>.
+Notably, group-by-type is exactly what the system falls back to when it has no
+signal — which tells you what the signal is worth.</p>
+
+<h3>“What does a run cost?”</h3>
+<p>One model call per folder, not per file — the expensive understanding already
+happened during indexing. Organising a folder is essentially free.</p>
+
+<h3>“What if the model is down?”</h3>
+<p>It falls back to deterministic grouping by extension and says so. The pipeline
+never breaks — it degrades, visibly.</p>
+
+<h3>“How do you test something with an LLM in it?”</h3>
+<p>Six of seven nodes have no LLM and are tested directly. File operations sit
+behind an interface with an in-memory implementation, so move, collision,
+scope-confinement and journal logic are verified without touching a disk. The LLM
+node is tested with recorded outputs — including the malformed one from §4.</p>
+
+<h3>“What would you build next?”</h3>
+<p>Persist paused plans across restarts; make recursive organisation first-class
+with per-subfolder review; and let a user correct one file’s placement and have
+the agent carry that preference into the next run.</p>
+
+</div>
+</body>
+</html>

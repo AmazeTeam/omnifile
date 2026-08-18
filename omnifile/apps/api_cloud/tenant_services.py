@@ -27,12 +27,14 @@ from typing import TYPE_CHECKING
 from omnifile.apps.api_cloud.tenant_db import ensure_tenant_database
 from omnifile.apps.api_shared.wire import Provider
 from omnifile.config.generation import GenerationConfig
+from omnifile.config.omni import OmniPricingConfig
 from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
 
 if TYPE_CHECKING:
     from omnifile.modules.conversation.contracts.chat_store import ChatStore
     from omnifile.modules.generation.application.answer_service import AnswerService
+    from omnifile.modules.licensing.contracts.license_store import LicenseStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.retrieval.contracts.search_interface import ISearchService
     from omnifile.modules.text_indexing.contracts.engine import ITextIndexingEngine
@@ -49,6 +51,7 @@ class TenantServices:
     answer_service: "AnswerService"
     metadata_db: "MetadataDB"
     chat_store: "ChatStore"
+    license_store: "LicenseStore"
     # Set by routes/index.py after each Drive download -- lets the next
     # /index call clean up the previous run's temp directory instead of
     # leaking one per call for the process's lifetime. None until the first
@@ -65,6 +68,11 @@ class TenantServices:
     generation_config: GenerationConfig = field(default_factory=GenerationConfig)
     retrieval_config: RetrievalConfig = field(default_factory=RetrievalConfig)
     provider: Provider = field(default="groq")
+    # Process-wide Omni pricing rule (task §11) -- not really per-tenant, but
+    # kept alongside the other configs here so licensing routes read it the
+    # same way (Depends(get_tenant_services)) as everything else, rather than
+    # introducing a second dependency path just for this one value.
+    omni_pricing: OmniPricingConfig = field(default_factory=OmniPricingConfig)
 
 
 class TenantServiceRegistry:
@@ -100,6 +108,9 @@ class TenantServiceRegistry:
             LocalEmbeddingService,
         )
         from omnifile.modules.generation.application.factory import build_answer_service
+        from omnifile.modules.licensing.infrastructure.postgres_license_store import (
+            PostgresLicenseStore,
+        )
         from omnifile.modules.metadata_storage.infrastructure.postgres import (
             PostgresMetadataDB,
         )
@@ -130,6 +141,8 @@ class TenantServiceRegistry:
         # database itself is this tenant's isolation boundary, same as
         # metadata_db above.
         chat_store = PostgresChatStore(tenant_db_url)
+        license_store = PostgresLicenseStore(tenant_db_url)
+        omni_pricing = OmniPricingConfig()
 
         # Built once and shared with both factories below, same reason
         # apps/api/main.py's lifespan shares its own: LocalEmbeddingService
@@ -155,7 +168,8 @@ class TenantServiceRegistry:
             worker_config, retrieval_config, embedder=embedder, vector_store=vector_store
         )
         indexing_engine = build_text_indexing_engine(
-            worker_config, metadata_db=metadata_db, embedder=embedder, vector_store=vector_store
+            worker_config, metadata_db=metadata_db, embedder=embedder, vector_store=vector_store,
+            license_store=license_store, omni_pricing=omni_pricing,
         )
         # Reuses the search_service just built rather than letting
         # build_answer_service construct its own -- one embedding model load,
@@ -175,6 +189,8 @@ class TenantServiceRegistry:
             answer_service=answer_service,
             metadata_db=metadata_db,
             chat_store=chat_store,
+            license_store=license_store,
             generation_config=generation_config,
             retrieval_config=retrieval_config,
+            omni_pricing=omni_pricing,
         )

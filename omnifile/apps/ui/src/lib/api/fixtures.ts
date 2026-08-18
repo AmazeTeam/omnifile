@@ -74,6 +74,7 @@ export const SEARCH_RESULTS: SearchResult[] = [
     chunkIndex: 3,
     text: "All vendor contracts renewing in Q3 must be reviewed by Legal at least 15 business days before the renewal date, per the updated compliance policy. Vendors flagged as high-risk require an additional sign-off from Procurement.",
     score: 0.913,
+    relevance: 0.95,
     rank: 1,
     sources: ["dense", "sparse"],
     pageNumber: 4,
@@ -94,6 +95,7 @@ export const SEARCH_RESULTS: SearchResult[] = [
     chunkIndex: 7,
     text: "Renewals are tracked in the vendor management system; Legal's review must be logged there before the contract is countersigned.",
     score: 0.68,
+    relevance: 0.71,
     rank: 3,
     sources: ["dense"],
     pageNumber: 6,
@@ -110,6 +112,7 @@ export const SEARCH_RESULTS: SearchResult[] = [
     chunkIndex: 0,
     text: "This agreement is effective as of the date of the last signature below and shall continue until terminated in accordance with Section 9.",
     score: 0.742,
+    relevance: 0.78,
     rank: 2,
     sources: ["dense"],
     pageNumber: 1,
@@ -145,6 +148,8 @@ export const ASK_CITATIONS: Citation[] = [
     pageNumber: 4,
     sectionTitle: "Renewal Review Process",
     score: 0.913,
+    // Cross-encoder relevance, not a normalised rank -- see Citation.relevance.
+    relevance: 0.94,
   },
 ];
 

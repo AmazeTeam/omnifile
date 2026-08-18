@@ -27,6 +27,7 @@ from starlette.concurrency import iterate_in_threadpool
 from starlette.responses import StreamingResponse
 
 from omnifile.apps.api.dependencies import get_answer_service
+from omnifile.apps.api_shared.concurrency import ASK_LIMITER
 from omnifile.apps.api_shared.errors import client_safe_message
 from omnifile.apps.api_shared.wire import AskRequest, sse_frame
 
@@ -43,6 +44,13 @@ async def ask(
     payload: AskRequest,
     answer_service: "AnswerService" = Depends(get_answer_service),
 ) -> StreamingResponse:
+    # Taken before the response object exists and released only when the
+    # generator below finishes, fails, or the client disconnects. Releasing
+    # on StreamingResponse construction would cap nothing: the object is
+    # built in microseconds while the generation it represents runs for
+    # seconds, so every request would appear to have finished instantly.
+    ASK_LIMITER.acquire()
+
     async def event_stream():
         streamed = answer_service.stream(
             payload.question, top_k=payload.topK, chat_id=payload.chatId
@@ -80,6 +88,7 @@ async def ask(
                         "pageNumber": c.page_number,
                         "sectionTitle": c.section_title,
                         "score": c.score,
+                        "relevance": c.relevance,
                     }
                     for c in answer.citations
                 ],
@@ -90,4 +99,7 @@ async def ask(
             },
         )
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        ASK_LIMITER.hold_until_stream_ends(event_stream()),
+        media_type="text/event-stream",
+    )

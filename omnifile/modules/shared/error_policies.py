@@ -37,6 +37,7 @@ class ErrorStage(str, Enum):
     IMAGE_ANALYSIS = "image_analysis"
     EMBEDDING = "embedding"
     STORAGE = "storage"
+    LICENSING = "licensing"
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,8 @@ ERR_STORE_VECTOR_DB_LOCK = "ERR_STORE_VECTOR_DB_LOCK"
 ERR_STORE_FAILED = "ERR_STORE_FAILED"
 
 ERR_DISCOVERY_FAILED = "ERR_DISCOVERY_FAILED"
+
+ERR_INSUFFICIENT_OMNI_ALLOWANCE = "ERR_INSUFFICIENT_OMNI_ALLOWANCE"
 
 
 # Conservative fallback for codes not found in the registry: retry a few times
@@ -212,6 +215,19 @@ ERROR_POLICIES: "dict[str, ErrorPolicy]" = {
         retry_after_seconds=60,
         severity=ErrorSeverity.WARN,
         description="Generic discovery failure.",
+    ),
+    # ── Licensing ─────────────────────────────────────────────────────────
+    # Retrying gains nothing without more Omni balance -- not retryable, and
+    # the job's reservation is refunded immediately (never left charged for
+    # rejected work). Re-indexing the file later (once more balance is
+    # redeemed) starts fresh, same as any other permanently-failed job.
+    ERR_INSUFFICIENT_OMNI_ALLOWANCE: ErrorPolicy(
+        stage=ErrorStage.LICENSING,
+        is_retryable=False,
+        max_retries=0,
+        retry_after_seconds=0,
+        severity=ErrorSeverity.WARN,
+        description="Indexing this file would exceed the remaining Omni balance.",
     ),
 }
 

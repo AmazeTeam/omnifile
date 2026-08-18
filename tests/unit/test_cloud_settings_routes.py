@@ -69,7 +69,7 @@ def test_get_settings_returns_groq_defaults_for_a_fresh_tenant(client: TestClien
     assert response.status_code == 200
     body = response.json()
     assert body["provider"] == "groq"
-    assert body["model"] == "llama-3.3-70b-versatile"
+    assert body["model"] == "openai/gpt-oss-20b"
     assert body["defaultTopK"] == 10
 
 

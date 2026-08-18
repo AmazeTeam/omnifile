@@ -1,5 +1,0 @@
-# esbuild ships a platform-specific binary that its install script puts in
-# place; without this approval Vite cannot start. pnpm 10+ reads build-script
-# approvals from here rather than from package.json.
-allowBuilds:
-  esbuild: true

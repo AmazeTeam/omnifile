@@ -9,12 +9,19 @@ file alone.
 
 ## Origin story (read this before changing the file)
 
-This page's General/AI/Advanced sections were **not** built as part of the
+This page's General/LLM/Advanced sections were **not** built as part of the
 cloud work. They were ported from a sibling branch,
 `feature/omnifile-v1-ui`, which built a full desktop Settings experience in
 parallel with (not before, not after — *alongside*) the cloud milestones on
 this branch. The Cloud/Connections section, in contrast, was built directly
 on this branch as part of the cloud milestones.
+
+Two sections have since been renamed for what they *are* rather than for how
+they're implemented: **AI → LLM** (Image Analysis and Embedding are equally
+"AI", so the old title named the category, not the card's subject) and
+**Cloud / Connections → Connections (More data sources)** (the section's
+value to a user is additional places to index from; "Cloud" described the
+backend). The code, routes, and gating below are unchanged by the rename.
 
 They were merged into one file deliberately — not left as two competing
 implementations, not one overwriting the other. If you're wondering why the
@@ -22,22 +29,41 @@ file has both a Google-Drive-paste-a-link section and an Ollama-base-URL
 input, that's why: it's one product's Settings page, assembled from two
 lines of work that were solving different halves of the same problem.
 
-## The four sections
+## The sections
+
+Laid out as a **two-column card grid** above the `xl` breakpoint, pairing
+General/Omni balance, LLM/Image analysis, and Embedding/Connections, with
+Advanced spanning the full width below them. The pairs are DOM order fed to
+`grid-cols-2`, not placement classes, so a card that drops out (cloud mode,
+backend down) reflows rather than leaving a hole. Below `xl` the container
+caps at `max-w-lg` and falls back to the original single column.
 
 ```
 General                    <- mode-agnostic, no backend needed
   Theme (light/dark/system)
+  Interface scale
+  Typography (sans / serif)
 
-Cloud / Connections         <- cloud mode only shows sign-in/Drive UI
-  Cloud mode toggle          (always visible, in both modes)
-  Account status              (cloud mode only)
-  Drive folder connection     (cloud mode only)
+Omni balance                <- both modes (cloud: only once signed in)
+  Remaining / consumed / total, as a progress bar
+  Redeem a license key
 
-AI                          <- both modes (cloud: only once signed in)
+LLM                         <- both modes (cloud: only once signed in)
   Provider (Groq / Ollama)
   Model, API key status / base URL
   Temperature
   Test connection
+
+Image Analysis (VLM)        <- both modes (cloud: only once signed in)
+  Provider, model, base URL, test connection
+
+Embedding                   <- desktop only (!cloudModeEnabled)
+  Provider, model; refuses to change unless the index is empty (409)
+
+Connections (More data sources)   <- cloud mode only shows sign-in/Drive UI
+  Cloud mode toggle          (always visible, in both modes)
+  Account status              (cloud mode only)
+  Drive folder connection     (cloud mode only)
 
 Advanced                    <- both modes (cloud: only once signed in), collapsed by default
   Max answer tokens
@@ -54,13 +80,14 @@ const { account } = useCloudAccount();
 const settingsAvailable = !cloudModeEnabled || account !== null;
 
 // General: always rendered.
-// Cloud/Connections: CloudModeToggle always rendered; AccountStatus and
+// Connections: CloudModeToggle always rendered; AccountStatus and
 //   DriveConnectionCard only when cloudModeEnabled.
-// AI / Advanced: only when !backendDown && settingsAvailable (and, for
-//   Advanced, draft exists).
+// LLM / Image Analysis / Advanced: only when !backendDown &&
+//   settingsAvailable (and, for Advanced, draft exists).
+// Embedding: only when !backendDown && !cloudModeEnabled.
 ```
 
-## Why AI/Advanced ended up shared, not split into two components
+## Why LLM/Advanced ended up shared, not split into two components
 
 `apps/api_cloud` gained its own `GET/POST /settings` +
 `POST /settings/test-connection` (`apps/api_cloud/routes/settings.py`),
@@ -114,15 +141,39 @@ the full Drive connection model. Not a settings CRUD in the same shape as
 the AI section — folder selection is storage only, doesn't touch indexed
 data (only `POST /index`, triggered from Library, does that).
 
+## Omni balance
+
+Same "both modes, one client" shape as AI/Advanced, one section earlier:
+`GET /license/status` (`{omniLimit, omnisConsumed, omnisRemaining}`) and
+`POST /license/activate` (`{key}` -> the same shape, after redeeming) exist
+identically on `apps/api/routes/licensing.py` and
+`apps/api_cloud/routes/licensing.py`, sharing `LicenseStatusOut` from
+`apps/api_shared/wire.py` — so `real-license.ts` works unmodified in either
+mode via `getApiBaseUrl()`/`getFetchCredentials()`, exactly like
+`real-settings.ts`. "Balance" has no user-supplied scope: desktop answers
+from its one local database, cloud from the signed-in tenant's own
+database (see `docs/task - omni accounting.md` for the accounting model
+itself — this page only displays and redeems, it never computes cost).
+
+Redeeming is idempotent server-side (`PostgresLicenseStore.redeem`), so the
+UI does not need its own retry/dedup logic — a key redeemed twice (e.g. a
+retried request) tops up once, not twice.
+
+Gated the same as AI (`!backendDown && settingsAvailable`): cloud has no
+tenant database to answer from before sign-in, same reasoning as
+"current config" below.
+
 ## Frontend files
 
 | File | Role |
 |---|---|
 | `real-settings.ts` | Both modes: `getSettings`/`updateSettings`/`testConnection`, via `backend-mode.ts`'s `getApiBaseUrl()` + `getFetchCredentials()` (the latter needed for cloud's credentialed session cookie; a no-op for desktop's cookie-less `apps/api`) |
+| `real-license.ts` | Both modes: `getLicenseStatus`/`activateLicense`, same `getApiBaseUrl()`/`getFetchCredentials()` pattern |
 | `real-cloud-account.ts` | Cloud-only: `getCloudAccount`/`cloudLogout`/`cloudLoginUrl`/`getDriveConnection`/`connectDriveFolder` |
-| `features/settings/hooks/use-cloud-account.ts` | TanStack Query wrapper, `enabled: cloudModeEnabled`; also read by `SettingsPage` itself to gate the AI/Advanced sections |
+| `features/settings/hooks/use-cloud-account.ts` | TanStack Query wrapper, `enabled: cloudModeEnabled`; also read by `SettingsPage` itself to gate the AI/Advanced/Omni-balance sections |
+| `features/settings/hooks/use-license-status.ts` | TanStack Query wrapper (`staleTime: 30_000`, no polling -- balance only changes from an action this page itself triggers), plus a `refresh()` invalidator called after a successful redeem |
 | `features/settings/hooks/use-drive-connection.ts` | TanStack Query + mutation, `enabled: cloudModeEnabled && account !== null` |
-| `features/settings/components/{AccountStatus,CloudModeToggle,DriveConnectionCard}.tsx` | Cloud UI, each independently gated |
+| `features/settings/components/{AccountStatus,CloudModeToggle,DriveConnectionCard,OmniBalanceCard}.tsx` | Cloud UI (first three) / both-modes UI (`OmniBalanceCard`), each independently gated |
 
 ## If you're extending this page
 

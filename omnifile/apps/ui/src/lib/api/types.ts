@@ -31,7 +31,13 @@ export interface SearchResult {
   jobId: string;
   chunkIndex: number;
   text: string;
+  /** Raw ranking score -- an RRF value without a reranker, a cross-encoder
+   * logit (-9..+9) with one. NOT a percentage and NOT displayable: dividing
+   * logits by the set maximum is what produced "-309%" in Search. */
   score: number;
+  /** Calibrated 0..1 relevance, or null when nothing measured it. The only
+   * value that may be shown as a percentage. */
+  relevance: number | null;
   rank: number;
   /** Which retriever(s) contributed this hit -- e.g. ["dense"], ["dense", "sparse"]. */
   sources: string[];
@@ -78,13 +84,31 @@ export interface Citation {
   path: string | null;
   pageNumber?: number;
   sectionTitle?: string;
-  /** Relevance score of the underlying search result this citation resolved
-   * from -- same scale as SearchResult.score. Powers the evidence-sources
-   * disclosure's match-% badge. */
+  /** Raw ranking score of the underlying search result. NOT a relevance
+   * measure: with hybrid search it is an RRF fusion score (~0.016 for the best
+   * hit), which is only meaningful relative to the other hits in the same
+   * result set. Do not display it. */
   score: number;
+  /** Calibrated relevance in 0..1, or null when nothing measured it (no
+   * reranker configured). Only this may be shown as a percentage -- deriving
+   * one from `score` made the top hit read "100%" even when every passage was
+   * irrelevant. */
+  relevance: number | null;
 }
 
-export type FinishReason = "stop" | "no_context" | "length" | "error";
+/**
+ * `no_context` -- retrieval found nothing, so no answer was attempted.
+ * `ungrounded` -- an answer was generated but could not be tied to a retrieved
+ * passage (it cited nothing, or cited a passage number that does not exist)
+ * and did not survive its one repair attempt, so the backend refused it. Both
+ * mean "the indexed documents did not answer this" and are presented alike.
+ */
+export type FinishReason = "stop" | "no_context" | "ungrounded" | "length" | "error";
+
+/** The two reasons the backend declined to answer rather than answering. */
+export function isRefusal(reason: FinishReason | undefined): boolean {
+  return reason === "no_context" || reason === "ungrounded";
+}
 
 export interface Answer {
   text: string;

@@ -15,7 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { fadeInUp, staggerContainer } from "@/lib/motion";
 import { cn, formatRelativeTime } from "@/lib/utils";
 import { useSearchSessionStore } from "@/features/search/state/search-store";
-import type { Citation } from "@/lib/api/types";
+import { isRefusal, type Citation } from "@/lib/api/types";
 
 interface AskEntryProps {
   turn: AskTurn;
@@ -114,9 +114,7 @@ export function AskEntry({ turn }: AskEntryProps) {
             <div
               className="text-sm leading-[1.7] text-foreground"
               style={
-                turn.finishReason === "no_context"
-                  ? { color: "var(--muted-foreground)" }
-                  : undefined
+                isRefusal(turn.finishReason) ? { color: "var(--muted-foreground)" } : undefined
               }
             >
               {turn.status === "done" && turn.warnings.length > 0 && (
@@ -142,7 +140,7 @@ export function AskEntry({ turn }: AskEntryProps) {
                 </div>
               )}
 
-              {turn.status === "done" && turn.finishReason === "no_context" && (
+              {turn.status === "done" && isRefusal(turn.finishReason) && (
                 <div>
                   <button
                     type="button"
@@ -174,17 +172,16 @@ export function AskEntry({ turn }: AskEntryProps) {
                       into that measurement -- content can end up taller than
                       the height Radix animates to and get clipped again.) */}
                   <DisclosureContent className="-mx-1 px-1">
-                    {/* Relative to this answer's own top match, not a literal
-                        reading of `score` -- with the default hybrid search
-                        strategy, score is an RRF fusion score
-                        (weight/(k+rank), k=60), so the single best result
-                        scores ~0.016, not ~1.0. Showing that directly as
-                        "2% match" would read as "barely relevant" for what
-                        is actually the strongest citation. Normalizing
-                        against the list's own max gives an honest relative
-                        signal instead of a misleading absolute one. */}
+                    {/* `relevance` is the cross-encoder's own judgement of this
+                        passage against this question, squashed to 0..1 -- an
+                        absolute figure, so it can be shown as a percentage.
+                        The previous badge normalised `score` against the
+                        result set's own maximum, which made the top hit read
+                        "100%" by definition: an unrelated PDF showed 100%
+                        while the document that actually answered the question
+                        showed 53%. Null (no reranker configured) shows no
+                        badge at all rather than a number nothing measured. */}
                     {(() => {
-                      const maxScore = Math.max(...turn.citations.map((c) => c.score), 0);
                       return (
                         <motion.div
                           className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2"
@@ -199,7 +196,7 @@ export function AskEntry({ turn }: AskEntryProps) {
                               ? `Page ${c.pageNumber}`
                               : (c.sectionTitle ?? undefined);
                             const matchPercent =
-                              maxScore > 0 ? Math.round((c.score / maxScore) * 100) : null;
+                              c.relevance != null ? Math.round(c.relevance * 100) : null;
                             return (
                               <motion.div key={c.marker} variants={fadeInUp}>
                                 <Card interactive={!!c.path} asChild>

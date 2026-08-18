@@ -1,6 +1,6 @@
 # System Prompt Leakage
 
-Status: audited, fixed, tested, live-verified. Not yet committed. Companion to
+Status: MERGED to main (PR #15). Companion to
 [`PROMPT_INJECTION_SECURITY.md`](PROMPT_INJECTION_SECURITY.md) — that document
 covers documents giving orders, this one covers what an attacker learns when
 they read our instructions.

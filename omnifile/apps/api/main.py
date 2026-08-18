@@ -18,15 +18,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from omnifile.apps.api.routes.ask import router as ask_router
 from omnifile.apps.api.routes.chats import router as chats_router
 from omnifile.apps.api.routes.indexing import router as indexing_router
+from omnifile.apps.api.routes.licensing import router as licensing_router
 from omnifile.apps.api.routes.ollama import router as ollama_router
 from omnifile.apps.api.routes.organize import router as organize_router
 from omnifile.apps.api.routes.preview import router as preview_router
 from omnifile.apps.api.routes.search import router as search_router
 from omnifile.apps.api.routes.settings import router as settings_router
+from omnifile.config.ai_provider import ExternalEgressInLocalMode, is_local_endpoint
 from omnifile.config.embedding import EmbeddingConfig
 from omnifile.config.env import load_local_env
 from omnifile.config.generation import GenerationConfig
 from omnifile.config.image_analysis import ImageAnalysisConfig
+from omnifile.config.omni import OmniPricingConfig
 from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
 
@@ -139,6 +142,40 @@ def _configs_from_persisted(persisted):
     return gen, img, emb
 
 
+def _verify_local_roles(
+    llm_provider, generation_config, vlm_provider, image_config, embedding_config
+) -> None:
+    """Refuse to start if a role selected as local would reach a hosted host.
+
+    Checked per role rather than through ``configs_for``'s single-provider
+    ``AIConfigs``: providers are chosen independently now, so llm=ollama with
+    vlm=groq is a legitimate configuration and collapsing them into one
+    provider would reject it. The invariant that survives from the security
+    work is narrower and still exactly right -- a role the user selected as
+    local must not egress.
+
+    Embeddings are included because they are an egress path too: the text of
+    every indexed chunk is sent to whatever ``ollama_base_url`` names, and that
+    value is user-settable.
+    """
+    offenders = {}
+    if llm_provider == "ollama" and not is_local_endpoint(generation_config.base_url):
+        offenders["ask"] = generation_config.base_url
+    if vlm_provider == "ollama" and not is_local_endpoint(image_config.base_url):
+        offenders["image_analysis"] = image_config.base_url
+    if embedding_config.provider == "ollama" and not is_local_endpoint(
+        embedding_config.ollama_base_url
+    ):
+        offenders["embedding"] = embedding_config.ollama_base_url
+
+    if offenders:
+        detail = ", ".join(f"{role}={url}" for role, url in sorted(offenders.items()))
+        raise ExternalEgressInLocalMode(
+            f"Local provider selected but these endpoints are not local: {detail}. "
+            "Refusing to start rather than send document content off this machine."
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     load_local_env()
@@ -161,15 +198,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         PostgresSettingsStore,
     )
     from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
+    from omnifile.modules.licensing.infrastructure.postgres_license_store import (
+        PostgresLicenseStore,
+    )
     from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
 
     worker_config = WorkerConfig()
-    retrieval_config = RetrievalConfig()
+    # Reranking on by default for the desktop app, which is what makes the
+    # relevance gate possible: RRF alone has no notion of "irrelevant", only
+    # of "ranked lower", so Ask filled top_k with unrelated documents whenever
+    # the corpus had nothing better. Enabled here rather than in
+    # RetrievalConfig's own default so benchmarks keep controlling it
+    # explicitly and offline test runs don't start downloading a model.
+    # OMNIFILE_DISABLE_RERANKER=1 falls back to the old behaviour if the model
+    # cannot be fetched on a given machine.
+    retrieval_config = RetrievalConfig(
+        use_reranker=os.environ.get("OMNIFILE_DISABLE_RERANKER") != "1"
+    )
+    omni_pricing = OmniPricingConfig()
 
     # Settings persist here now -- a fresh install (load() returns None) falls
     # back to the same hardcoded (Groq-default) dataclasses as before; a
     # restart after a real Settings change now actually remembers it, which
     # it did not before this store existed (see PersistedSettings docstring).
+    # This supersedes the security commit's bare GenerationConfig(): a
+    # persisted provider choice must win over a fresh default, or every
+    # restart would silently revert the user's selection.
     app.state.settings_store = PostgresSettingsStore(worker_config.metadata_database_url)
     persisted = app.state.settings_store.load()
     generation_config, image_config, embedding_config = _configs_from_persisted(persisted)
@@ -179,6 +233,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.generation_config = generation_config
     app.state.image_config = image_config
     app.state.embedding_config = embedding_config
+    app.state.omni_pricing = omni_pricing
+    app.state.license_store = PostgresLicenseStore(worker_config.metadata_database_url)
     # "groq"/"ollama" tracked explicitly per role rather than inferred from
     # base_url -- Settings needs to know which is selected even if a custom
     # base_url happens to be set.
@@ -187,6 +243,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # In-process pull-progress tracking for /ollama/models/pull -- see that
     # route's module docstring for why this is polled state, not a DB table.
     app.state.model_pull_status = {}
+
+    # Fail closed before serving a single request: a role selected as local
+    # whose persisted base_url points somewhere hosted would silently ship
+    # document text off the machine, and persisted base_url overrides make
+    # exactly that reachable (see _configs_from_persisted).
+    _verify_local_roles(app.state.provider, generation_config,
+                        app.state.vlm_provider, image_config, embedding_config)
 
     # Constructed with autostart=False (for the local provider -- Ollama has
     # no such load to defer, see build_embedder's docstring): this object is
@@ -268,6 +331,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         embedder=app.state.embedder,
         image_config=app.state.image_config,
         vector_store=app.state.vector_store,
+        license_store=app.state.license_store,
+        omni_pricing=omni_pricing,
     )
 
     # Corpus evaluation (test mode only -- the router is registered below just
@@ -331,6 +396,7 @@ app.include_router(search_router)
 app.include_router(ask_router)
 app.include_router(chats_router)
 app.include_router(indexing_router)
+app.include_router(licensing_router)
 app.include_router(settings_router)
 app.include_router(organize_router)
 app.include_router(preview_router)

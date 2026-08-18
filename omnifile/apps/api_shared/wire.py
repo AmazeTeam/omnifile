@@ -26,10 +26,50 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from omnifile.config.api import (
+    MAX_CONTEXT_TOKENS,
+    MAX_OUTPUT_TOKENS,
+    MAX_QUESTION_CHARS,
+    MAX_TEMPERATURE,
+    MAX_TOP_K,
+    MIN_CONTEXT_TOKENS,
+)
 
 if TYPE_CHECKING:
     from omnifile.modules.agentic.domain.entities import SchemeFolder
+
+
+class LicenseStatusOut(BaseModel):
+    """Omni balance snapshot -- identical shape for desktop and cloud since
+    both read it off the same LicenseStore port (modules/licensing), just
+    pointed at a different database. See docs/task - omni accounting.md §9."""
+
+    omniLimit: int
+    omnisConsumed: int
+    omnisRemaining: int
+
+
+class OmniFileUsageOut(BaseModel):
+    """One file's Omni cost -- a row in LicenseUsageOut.files."""
+
+    jobId: str
+    path: str
+    chunkCount: int
+    imageCount: int
+    omnisCharged: int
+
+
+class OmniUsageOut(BaseModel):
+    """Folder/file Omni breakdown for GET /license/usage. textOmnis +
+    imageOmnis == totalOmnis; files is sorted by omnisCharged descending so
+    "which files consumed the most" (task §7) is just the first N rows."""
+
+    totalOmnis: int
+    textOmnis: int
+    imageOmnis: int
+    files: list[OmniFileUsageOut]
 
 
 class SearchResultOut(BaseModel):
@@ -44,6 +84,9 @@ class SearchResultOut(BaseModel):
     chunkIndex: int
     text: str
     score: float
+    # Calibrated 0..1 relevance, or None when no reranker judged it. `score`
+    # itself is not displayable -- see modules/retrieval/domain/relevance.py.
+    relevance: float | None = None
     rank: int
     sources: list[str]
     pageNumber: Optional[int] = None
@@ -60,8 +103,13 @@ class SearchResultOut(BaseModel):
 
 
 class AskRequest(BaseModel):
-    question: str
-    topK: int = 5
+    """Bounded at the edge: pydantic rejects an oversized request with 422
+    before retrieval runs or any token is spent. The question matters most --
+    it is interpolated into the prompt verbatim and, unlike retrieved
+    passages, never passed through the context budget."""
+
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    topK: int = Field(default=5, ge=1, le=MAX_TOP_K)
     # Client-generated (crypto.randomUUID()) -- the frontend mints one for a
     # brand-new chat and reuses it for every later message in that chat, no
     # server round-trip needed before the first question. AnswerService uses
@@ -136,13 +184,18 @@ class SettingsOut(BaseModel):
 
 
 class SettingsIn(BaseModel):
+    # Bounded because these are a runtime cost dial: maxTokens=1_000_000 was
+    # accepted before this, making every later answer as expensive as a
+    # thousand normal ones.
     provider: Provider | None = None
-    model: str | None = None
-    baseUrl: str | None = None
-    temperature: float | None = None
-    maxTokens: int | None = None
-    contextTokens: int | None = None
-    defaultTopK: int | None = None
+    model: str | None = Field(default=None, max_length=200)
+    baseUrl: str | None = Field(default=None, max_length=2_000)
+    temperature: float | None = Field(default=None, ge=0.0, le=MAX_TEMPERATURE)
+    maxTokens: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    contextTokens: int | None = Field(
+        default=None, ge=MIN_CONTEXT_TOKENS, le=MAX_CONTEXT_TOKENS
+    )
+    defaultTopK: int | None = Field(default=None, ge=1, le=MAX_TOP_K)
     # Test-mode only. Ignored entirely unless the backend was started with
     # OMNIFILE_ENABLE_INJECTION_DEMO=1 -- a normal build silently keeps
     # hardening on rather than trusting a client-supplied flag.

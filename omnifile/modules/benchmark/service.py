@@ -417,7 +417,20 @@ def index_dataset(
     # before anything reads or writes them. vision_client is explicitly the
     # no-op stub above -- BEIR is text-only and must never touch a real VLM (see
     # _NoVlmClient's docstring).
-    engine = build_text_indexing_engine(config, embedder=embedder, vision_client=_NoVlmClient())
+    # Benchmark indexing is not real user work -- it must never be gated by
+    # (or consume) the Omni balance. license_store=None would mean "use the
+    # real default" (an actually-metered PostgresLicenseStore), same
+    # None-means-default convention as metadata_db/chunk_store/vector_store,
+    # so this needs an explicit no-op adapter instead, same as _NoVlmClient
+    # just above for the same reason.
+    from omnifile.modules.licensing.infrastructure.null_license_store import (
+        NullLicenseStore,
+    )
+
+    engine = build_text_indexing_engine(
+        config, embedder=embedder, vision_client=_NoVlmClient(),
+        license_store=NullLicenseStore(),
+    )
 
     before_docs = _permanent_doc_count()
     if phase_cb:

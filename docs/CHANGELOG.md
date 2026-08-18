@@ -203,6 +203,517 @@ unchanged. `pnpm build`, `pnpm lint` (0 errors) and `pnpm test` (23) all pass.
 renaming a folder between runs makes its files look misfiled. Same class of
 limitation as the per-page re-index matching by page number.
 
+## Desktop window: the true screen corner still offered a resize cursor, not a click, on the maximized close button
+
+**Symptom:** the window looks maximized on launch, but pushing the cursor
+into the very top-right corner shows a resize cursor instead of landing a
+click on the custom close button underneath it (`TitleBar.tsx`).
+
+**Root cause:** a second layer of the same class of bug an earlier fix
+(`4f0b405`, "Fix desktop window not truly maximizing on Windows") already
+partially addressed. That fix made `window.maximize()` run through the
+real native maximize path in `src-tauri/src/lib.rs`'s `setup()` -- and it
+does: the window genuinely reaches OS-maximized state now (confirmed
+elsewhere: it covers the taskbar, matches the documented behavior of a
+truly-maximized Tauri window). But `decorations:false` removes Windows'
+native window chrome entirely, which is what a *normal* window relies on
+to automatically suppress edge-resize hit-testing once maximized -- you
+can't drag-resize a maximized window in any ordinary app, because Windows
+itself stops offering resize cursors at the edges the moment it's
+maximized. With decorations off, `resizable:true` is instead implemented
+by tao (the windowing layer under Tauri) via its own hit-testing, and that
+custom hit-testing doesn't check maximized state before offering a
+resize-edge cursor -- so the true screen corner kept reporting "resize
+handle" instead of "click me," even though the window really was
+maximized underneath. Confirmed via research against Tauri's own issue
+tracker (tauri-apps/tauri#8519, #9053, #11788; tauri-apps/tauri
+discussion #2064) that `decorations:false` + Windows resize/maximize
+interactions are a known, still-open rough edge with no single documented
+first-party fix -- this is a workaround, not something Tauri does for you.
+
+**Fix:** `set_resizable(false)` right after `maximize()` in `setup()` --
+a maximized window has no legitimate use for edge-resize hit-testing
+anyway, so removing it outright removes the phantom region along with it.
+Re-enabled via a new `.on_window_event` handler listening for `Resized`
+(the same event `TitleBar.tsx` already listens to for its own
+maximize/restore icon, since it's what actually fires on every path back
+to a normal window -- the restore button, double-clicking the drag
+region, or an OS snap shortcut -- rather than needing to track whichever
+of Tauri's maximize-specific events exists on a given platform).
+
+**Verification:** `cargo check` clean. Launched `pnpm tauri dev` -- clean
+build (16.35s), the window process (`app.exe`) started and stayed up, no
+panics in the log. **Not independently verified beyond that**: this is a
+native OS mouse-cursor/hit-test behavior on a real desktop window, which
+is outside every tool available in this session (the Browser pane drives
+a web browser tab only, never a native window) -- confirming the actual
+corner-click now works requires a human physically doing it.
+
+---
+
+## Tooltips now open instantly, not after a delay
+
+**Ask:** the info tooltips (Settings' Field, the indexing panel's
+NumberField) took about a second to appear on hover -- wanted immediate.
+
+**Fix:** removed the `delayDuration={1000}` override from both `Tooltip`
+usages. Neither needed its own value in the first place -- the app-wide
+`TooltipProvider` (`app/providers.tsx`) already defaults to `0`ms; the
+1000ms (previously 2000ms) was a deliberate override added when these
+tooltips were first built, reasoning that a fully-instant hover for
+read-on-demand help text might feel more urgent than it should. That
+reasoning didn't hold up in practice.
+
+**Verification:** measured in the running app -- hovering Settings'
+Temperature label and the indexing panel's Images info icon each opened
+their tooltip with the correct text within a single hover action, no
+observable delay. `pnpm build`/`lint`/`test` clean (0 errors, 39/39
+passing).
+
+---
+
+## Indexing control panel refinement: Extract loses its hint, tooltips anchor to the icon, layout tightened
+
+Follow-up to the previous entry's narrowing/decluttering pass.
+
+- **Extract's hint removed entirely**, not converted to a tooltip like the
+  others -- "parses documents" was already implied by the field's own name,
+  so it's the one field with no info icon at all now.
+- **Images/Embed/Store's inline hints moved to the same tooltip pattern
+  Batch size already had.** `NumberField`'s `hint` prop is now all-or-
+  nothing: omit it (Extract) for a plain label, or pass it and get the
+  icon+tooltip treatment -- the old "inline caption paragraph" mode is gone
+  since nothing uses it anymore.
+- **The tooltip's own trigger is now the info icon alone, not the whole
+  label.** Radix positions a tooltip relative to whatever element is its
+  trigger; wrapping the entire label (text + icon) made the tooltip
+  visually center on wherever the label's text happened to be widest, not
+  on the icon a user actually hovered. Verified in the running app: the
+  tooltip's rendered center-x exactly matched the icon's own center-x
+  (803px both), not the wider label's. Cost: the icon needs its own
+  accessible name now that it's the real interactive element (`aria-label
+  ="More info"`, `aria-hidden` removed) -- it was purely decorative before,
+  when the label itself carried the accessible name.
+- **Label text now starts at the same x the digit inside the input does.**
+  `Label` got `pl-2.5`, matching `Input`'s own built-in `px-2.5` -- without
+  it, the label word sat flush at the field's left edge while the digit
+  inside the input sat ~10px in from the input's own left edge (its own
+  padding), two different starting x's stacked on top of each other despite
+  looking like they should align. Confirmed via computed styles: both
+  paddings are exactly `10px`.
+- **The "Pipeline tuning" heading and the fields are now one row, not
+  stacked** -- the fields column starts right after the heading via normal
+  flex flow (a real neighbour relationship, not a guessed pixel offset) and
+  is capped at `max-w-xl` so it reads as one deliberate, compact block
+  short of the panel's far right edge instead of a full-width strip with a
+  lone field's worth of content and a lot of dead space past it.
+
+**Verification:** measured in the running app (again via a `localStorage`
+-injected fake source for visual testing only, removed afterward) --
+fields start at x=532, right after "Pipeline tuning" ending at x=508 (a
+24px gap, matching `gap-x-6`); Extract has no icon, the other four do;
+label/input padding-left both compute to `10px`; hovering Embed's icon
+opened a tooltip reading "Usually the bottleneck" centered exactly on the
+icon. `pnpm build`/`lint`/`test` clean (0 errors, 39/39 passing).
+
+---
+
+## Library's indexing control panel: dropped redundant text, narrowed the number fields
+
+**Ask:** the tuning panel's persistent caption text ("Applies to the next
+indexing run. Affects speed only, never results." / the embedding-model
+line) didn't add anything the user considered worth keeping; the number
+boxes were far wider than the 1-3 digit values they hold; Batch size's
+hint could get the same info-tooltip treatment Settings just got.
+
+**Removed:**
+- The idle-state caption ("Applies to the next indexing run...") -- kept
+  the *active*-state one instead of dropping both: "Locked while indexing"
+  is the real, non-obvious reason every field is disabled right when a
+  user might wonder why, which is a different class of information than
+  restating the obvious while idle.
+- The embedding-model line entirely, not just hidden -- that fact (current
+  model, and that changing it invalidates every stored vector) already
+  lives in Settings' Embedding card, where the model is actually chosen.
+  Repeating it here, as read-only text next to fields that don't control
+  it, was the genuinely redundant half of what this panel used to show.
+
+**Narrowed:** every number field's `<Input>` is now `w-20` (80px) instead
+of stretching to `w-full` of its grid cell -- these hold at most 3 digits
+(`maxEmbedBatchSize` is 512, `maxWorkersPerStage` is 16). The surrounding
+layout changed from two stacked `grid grid-cols-2 sm:grid-cols-4` blocks
+(one of them holding a single lonely field, Batch size, three-quarters
+empty) to one `flex flex-wrap` row where each field sizes to its own
+content instead of an evenly-divided column -- narrowing the boxes without
+this would have just left dead space *inside* each grid cell rather than
+using it. Renamed the section label "Pipeline workers" -> "Pipeline
+tuning" since Batch size now sits in the same row and isn't a worker
+count.
+
+**Batch size's hint moved to a tooltip:** same component and interaction
+as Settings' `Field` (`ModelCombobox`'s sibling pattern, not reused code
+since `NumberField` lives in a different file -- info icon hidden until
+hover/focus, ~1s delay, no `cursor-help`), added as an opt-in
+`hintPlacement="tooltip"` prop on `NumberField` rather than a second
+component. The other four fields keep their inline one-line hints
+unchanged -- short enough already that converting them wasn't asked for
+and wouldn't have removed any real clutter.
+
+**Verification:** measured in the running app (a fake source injected
+directly into `localStorage`'s `omnifile-library-sources` key for visual
+testing only -- pure frontend state, never touched the backend/database --
+removed again afterward). All 5 number inputs render at 80px width,
+flowing in one row via `flex-wrap`; neither removed caption appears;
+Batch size's label carries the info icon and its tooltip shows "Chunks
+per embedding call" on hover. `pnpm build`/`lint`/`test` clean (0 errors,
+39/39 passing).
+
+---
+
+## Settings/Library contradicted each other on "is anything indexed" -- a test leak, not a Library bug
+
+**Symptom:** Settings' Embedding card said "Index isn't empty -- 3 file(s)
+are currently indexed," while Library showed the empty "No folders in your
+library yet" state. The user had genuinely emptied Library.
+
+**Root cause:** not a UI bug at all -- both screens were reporting their
+real, correct sources of truth; the *data* was wrong. Querying the
+permanent `metadata` table directly (`METADATA_DATABASE_URL` from `.env`,
+the same database the live dev backend uses) showed exactly 3 rows, all
+with paths like `...\pytest-of-ahmed\pytest-51\test_extraction_failure_is_rec0\bad\broken.pdf`
+-- pytest tmp-dir debris, not anything the user indexed.
+
+`tests/integration/test_text_pipeline.py::test_extraction_failure_is_recorded_and_retried`
+deliberately feeds a corrupt PDF through the pipeline to assert the
+failure path. `discovery_producer.py` writes a permanent identity row
+(`metadata_db.upsert_identity`) at **discovery** time, before extraction
+even runs -- correct, by-design behavior (it's how stable file-identity/
+rename-detection works, see `docs/indexing/pipeline/1.discovery.md`) but
+it means a row lands in the permanent `metadata` table regardless of
+whether extraction later succeeds. This test's own `finally` block only
+called `jobs.delete_by_job_id(job_id)` (the transient jobs buffer) --
+never `metadata_db.delete_by_job_id(job_id)`. The file's own
+`cleanup_jobs` fixture, used by every *other* test in this module, does
+both and its docstring explains why; this one test predated that fixture,
+used bespoke cleanup, and never got the second delete. Every run left one
+more permanent phantom "indexed" row behind. This session's own `pytest`
+runs (twice, for the earlier merge and model-fix work) did exactly that
+against the real dev database in `.env` -- not a scratch DB, per
+`docs/DEVELOPMENT_WORKFLOW.md`'s guidance, which these runs should have
+followed and didn't.
+
+**Fix:** the `finally` block now deletes both rows, matching the
+established `cleanup_jobs` convention. Verified the fix holds: ran the
+full suite (which exercises this test) and confirmed the `metadata` table
+still held exactly the 3 *pre-existing* rows afterward -- no new one
+added. Then deleted the 3 leaked rows directly (`DELETE FROM metadata
+WHERE job_id = ...`, all three confirmed to be the pytest-tmp paths above,
+not real user data) and confirmed no orphaned `chunks`/`vectors` rows
+existed for them.
+
+**Verification:** `GET /index/status` and `GET /settings/embedding` both
+now report `0`/`indexedFileCount: 0`, matching Library's already-correct
+empty state -- the contradiction is gone because the underlying data is
+now correct, not because either screen changed how it reads it. Full
+`pytest` still 511 passed, 22 skipped (no regression).
+
+**Note for future sessions:** running the full suite against the real
+`.env` database (instead of a scratch one) is the actual process gap that
+let this happen -- the fix here closes the specific leak in this one
+test, not the general risk. `docs/DEVELOPMENT_WORKFLOW.md`'s scratch-DB
+guidance should be followed for integration-test runs going forward.
+
+---
+
+## Settings tooltip pass: shorter delay, discoverable-not-decorated icon, tighter copy
+
+Follow-up to the previous entry's hover-tooltip conversion, refining the
+interaction and the copy itself.
+
+- **Delay 2000ms -> 1000ms.** Read-on-demand reference text still shouldn't
+  compete with a normal 80-160ms hover response, but 2s read as sluggish
+  in practice.
+- **The info icon is now invisible until the label is hovered or
+  focused** (`opacity-0 group-hover:opacity-60 group-focus-within:opacity-60`,
+  `duration-fast`/`ease-standard` -- the app's existing hover-transition
+  tokens), not a permanently-visible 60%-opacity glyph. The icon was meant
+  to be a subtle "there's more here" affordance, not a fourth thing sitting
+  in the label row at rest.
+- **`cursor-help` removed.** The info icon is already the "more here"
+  signal; a question-mark cursor on top of it duplicated the same message
+  and was the one part of this pattern that didn't match how the rest of
+  the app's plain labels behave.
+- **Image Analysis's Model field lost its helper entirely.** "Applies
+  immediately, including to a document indexing run already in
+  progress..." was judged not worth keeping even behind a hover -- removed,
+  not just hidden.
+- **Every remaining helper string rewritten shorter**, dropping the
+  numeric range from each (already enforced by the input's own `min`/`max`
+  and restated in the validation error if it's ever violated, so repeating
+  it in the tooltip was redundant) and cutting to one plain sentence:
+  - LLM/VLM Provider (Ollama): "Run all LLM calls locally."
+  - LLM Provider (Groq): "Sends document text and images to Groq for
+    answering, image analysis and Organization."
+  - Temperature: "Lower is more focused, higher is more varied."
+  - Max answer tokens: "Longest answer the model may produce."
+  - Context budget: "Retrieved context sent to the model per answer. Keep
+    it below your model's context window."
+  - Default results: "Results returned when a search doesn't specify a
+    count."
+  - Prompt-injection defences (test-mode demo toggle, not normally visible):
+    shortened to match the same voice.
+
+**Verification:** measured in the running app -- icon `opacity` is `0` at
+rest on every field with a helper (confirmed via a hard reload, since
+hash-router navigation to the same route doesn't remount and can leave
+stale pre-edit state behind); the compiled CSS rule
+`.group-hover\:opacity-60:is(:where(.group):hover *)` is present and the
+label carries the `group` class; `cursor` computes to `default` (`help` is
+gone). Hovering Temperature and LLM Provider (Ollama) each opened a
+tooltip with the exact new copy above. VLM's Model field has no icon and
+no `group` class -- helper genuinely removed, not just hidden. `pnpm
+build`/`lint`/`test` clean (0 errors, 39/39 passing).
+
+**Environment note, not a product finding:** this sandbox's Browser pane
+isn't visually composited, so a real trusted hover's *continuous* CSS
+`:hover` state doesn't reliably persist across separate automation calls
+here (Radix's own JS pointer-tracking is unaffected and worked correctly
+throughout) -- confirmed via the compiled CSS rule and the `group` class
+instead of relying solely on a live `:hover` snapshot for that one check.
+
+---
+
+## Settings: even first-row card heights, and guiding text moved into hover tooltips
+
+Two follow-up UX refinements to the two-column Settings grid and the
+`Field` form primitive introduced in the prior two entries.
+
+### First-row cards (General, Omni balance) now match height
+
+**Ask:** General and Omni balance sit side by side but General was visibly
+shorter, unlike LLM/Image Analysis in the row below (which were already
+close to even).
+
+**Fix:** both cards take `self-stretch` -- on *both*, not just General, so
+whichever is naturally taller still defines the row instead of hardcoding
+"General grows" as a one-way rule that would silently stop working if
+Omni balance's own content ever shrank. Scoped to this one pair only: the
+grid's `items-start` (`SettingsPage.tsx`'s layout comment) was a deliberate
+earlier fix so a short card (Connections) doesn't stretch to match a
+genuinely long one next to it (Embedding) -- General/Omni balance is the
+one pair close enough in length that equalizing reads as intentional
+rather than as dead space.
+
+**Verification:** measured in the running app -- General and Omni balance
+both render at 208px; LLM/Image Analysis (277px/275px, already close) and
+Embedding/Connections (489px/143px, deliberately uneven) unaffected.
+
+### Field guidance text: persistent paragraph -> hover tooltip on the label
+
+**Symptom/ask:** nearly every field in Settings had a permanent
+`text-muted-foreground` paragraph under it explaining what the field does
+("AI processing stays on this machine...", "Lower is more focused and
+consistent; higher is more varied. Range 0-2.", etc.) -- correct
+information, but it made the page read as a wall of text before anyone
+had asked a question, working against the "progressive disclosure"
+principle (`docs/DESIGN_PRINCIPLES.md`, Structure).
+
+**Fix:** `Field`'s `helper` prop no longer renders inline. A field that
+has one gets a small info icon next to its label; hovering (or focusing,
+for keyboard users -- Radix's `TooltipTrigger` handles that automatically
+via `asChild`) either one for ~2s reveals the same text in a tooltip
+(`delayDuration={2000}`, overriding the app-wide `TooltipProvider`'s
+`0`ms default -- this is deliberately slower than a normal UI tooltip
+since it's read-on-demand reference text, not an urgent affordance hint).
+`Field`'s `error` is unaffected and still always visible -- something the
+user must act on now is not the same class of information as "here's what
+this setting means," and hiding it behind a hover would contradict
+`error-clarity`.
+
+One inline paragraph wasn't going through `Field.helper` at all -- Image
+Analysis's "Applies immediately, including to a document indexing run
+already in progress..." note was a standalone `<p>` below the Model
+field's Ollama-picker block. Folded into that field's `helper` for the
+same treatment, since it's the same category of guidance text the ask was
+about, just structurally inconsistent with the rest of the page.
+
+**Verification:** measured in the running app -- every field without a
+`helper` (Theme, Interface scale, API key, Base URL, both Providers,
+Embedding's Model, ...) renders with a plain label, no icon, no tooltip
+wrapper; every field that had guidance text (LLM Provider, Temperature,
+VLM Model, Max answer tokens, Context budget, Default results) renders
+with the icon and opens a tooltip carrying the exact original copy on
+hover. Confirmed dark mode contrast on the tooltip chip (unmodified
+`TooltipContent` -- `bg-foreground`/`text-background`, the existing
+recipe, not something newly introduced here). `Field`'s error path
+(numeric field validation) still renders directly under the input,
+untouched. `pnpm build`/`lint`/`test` clean throughout (0 lint errors, 39
+tests passing).
+
+---
+
+## Groq default LLM model retired (404 on llama-3.3-70b-versatile), and a searchable Model field
+
+### Symptom -> root cause -> fix
+
+**Symptom:** Settings' "Test connection" (and every real Ask) failed with
+`Error code: 404 - {'error': {'message': 'The model `llama-3.3-70b-
+versatile` does not exist or you do not have access to it.', ... 'code':
+'model_not_found'}}`.
+
+**Root cause:** Groq retired `llama-3.3-70b-versatile` (and
+`llama-3.1-8b-instant`) from its production catalog. `GenerationConfig`'s
+default (`omnifile/config/generation.py`), the Settings UI's
+`GROQ_MODEL_PRESETS` list, and a persisted Settings row from before the
+retirement could all still be pointing at it -- every one of those is now a
+guaranteed 404, not just a stale-looking default.
+
+**Fix:** `GenerationConfig.model` now defaults to `openai/gpt-oss-20b` --
+Groq's current default-tier open-weight production model.
+`GROQ_MODEL_PRESETS` (SettingsPage.tsx) is now
+`["openai/gpt-oss-20b", "openai/gpt-oss-120b"]`. `ImageAnalysisConfig`'s VLM
+default (`qwen/qwen3.6-27b`) was left alone -- it's a currently-valid Groq
+preview model and the user's report was specifically about the LLM/Ask
+path, not image analysis. A *persisted* Settings row from before this fix
+still needs to be changed by hand once (this only fixes what a fresh
+install, or a fresh model pick, gets) -- that's what the new Model field
+below is for.
+
+**Verification:** `pytest` (511 passed, 22 skipped, same as before this
+change) confirms nothing else asserted the old default except
+`tests/unit/test_cloud_settings_routes.py`, updated alongside it. Confirmed
+Groq's current catalog and `llama-3.3-70b-versatile`'s absence from it via
+Groq's own docs before picking the replacement, rather than guessing from
+memory.
+
+### Settings' Model field: native `<input list>` -> a searchable combobox
+
+**Ask:** replace the browser-native `<input list="..."> + <datalist>`
+model picker (LLM, VLM, and Embedding's Model fields) with a click-to-open,
+type-to-filter dropdown -- and make mistyping something that doesn't exist
+harmless instead of silently saving it.
+
+**What shipped:** `features/settings/components/ModelCombobox.tsx`, one
+component reused across all three fields. Clicking/focusing opens the full
+list; typing filters it by case-insensitive **startsWith** (typing "Llama"
+narrows to models whose id starts with it, not ones that merely contain it
+-- e.g. it would not match a hypothetical "codellama-something"). Selecting
+an option (click or Enter on the keyboard-highlighted one) commits it, the
+same as typing the full id exactly and then blurring/tabbing away.
+
+The component has one behavioural fork, `strict`, because the two
+providers' catalogs mean genuinely different things:
+
+- **Groq (LLM + VLM Model fields, `strict`)**: the catalog
+  (`GROQ_MODEL_PRESETS`/`GROQ_VLM_MODEL_PRESETS`) is closed and short enough
+  to list in full. Typing something that isn't in it and clicking away
+  reverts the field to whatever was last actually saved and never calls
+  `onCommit` -- exactly the brief's "type 'ahmed', nothing changes, and it
+  reads back the real model once you click away." This is also what makes
+  the class of bug above unrepeatable: a value outside the known-valid list
+  can no longer reach the backend as a new setting.
+- **Ollama (all three fields when that provider is selected, non-strict)**:
+  deliberately left open. `OllamaModelPicker`/`MachineRecommendations`'
+  existing "type a model that isn't installed yet, then Download it" flow
+  depends on the field accepting free text -- Ollama has no fixed catalog
+  the way Groq does (already true before this change; see
+  `ollama-installed-models`'s old docstring). Making this field strict too
+  would have silently broken that flow, so unmatched typed text commits as
+  typed instead of reverting.
+
+Embedding's Model field reuses the same component for the Ollama provider
+case (same non-strict behaviour, same installed-models list) but keeps
+`strict={false}` unconditionally -- there's no Groq-style closed catalog
+for "local" (sentence-transformers) embeddings either, so `options=[]` and
+it behaves like a plain text field, matching what it did before.
+
+**Verification:** `src/features/settings/components/ModelCombobox.test.tsx`
+(new, 8 tests) exercises open-on-focus, startsWith filtering
+(case-insensitive, prefix not substring), click-to-select, the strict
+revert-with-no-commit path, strict commit-on-exact-typed-match, non-strict
+commit-on-unmatched-free-text, Escape-reverts-without-blurring, and
+Enter-selects-the-highlighted-option. `pnpm build`/`pnpm lint`/`pnpm test`
+all clean (0 lint errors, 5 pre-existing accepted warnings unchanged, 39/39
+tests passing including the new file).
+
+**Not verified in-app:** no backend was running for this pass (Docker
+Desktop was stopped), and these three fields only render once
+`!backendDown && settingsAvailable`, so the combobox wasn't exercised
+against a live GET /settings response or a live save round-trip -- only
+against the unit tests' harness, which reproduces the same
+`key={value}`-remount-on-commit contract the real call sites use.
+
+---
+
+## Library's phantom scrollbar, and a two-column Settings layout
+
+Two UI asks, unrelated except that both are layout.
+
+### Library: a scrollbar that appeared and vanished on a 14-second loop
+
+**Symptom:** on Library, the window's vertical scrollbar flickered in and out
+with no content to scroll to. Nothing the user did triggered it; it came and
+went on its own.
+
+**Root cause:** `LibrarianDecoration`'s image is `absolute bottom-0`, which
+takes it out of normal flow — but an absolutely-positioned box still
+contributes to its scroll container's **scrollable overflow** area, and CSS
+transforms count toward that area too. Its idle wobble animates
+`y: [0, -5, 4, -3, 5, 0]` with `rotate: [0, -3, 2, -2, 3, 0]`; anchored flush
+at the page bottom, the positive-`y` keyframes plus the rotation swinging the
+lower corners down pushed it past the page box on every loop. That overflow
+propagated up to `AppShell`'s `overflow-y-auto` div, which is the window's
+scroll container. At rest the overflow was exactly 0 — which is why the
+scrollbar flickered rather than simply being present.
+
+**Fix:** wrap the decoration in a `pointer-events-none absolute inset-0
+overflow-hidden` clip layer. The wrapper is exactly the page box, so it
+contributes no overflow of its own, and it clips the wobble instead of
+letting it extend the page. Fixed in `LibrarianDecoration` itself, so both
+call sites (desktop and cloud Library) get it. The alternative — putting
+`overflow-hidden` on the page root — was rejected: that root also contains
+real content and would risk clipping dropdowns and tooltips.
+
+**Verification:** measured `scrollHeight - clientHeight` on the scroll
+container in the running app while applying the animation's most extreme
+downward keyframe (`translateY(5px) rotate(3deg)`) by hand — the preview
+tab reports `document.hidden`, so `motion`'s rAF loop never ticks and the
+wobble had to be reproduced deterministically rather than waited for. Old
+markup: **9px** of overflow at that keyframe, 0 at rest. With the clip
+wrapper: **0 in both**. The image itself still renders unchanged (160×320,
+opacity 0.7, flush to the bottom edge).
+
+### Settings: cards paired two-per-row, and two renamed
+
+**Ask:** the single `max-w-lg` column left most of a wide window empty.
+
+**Change:** the card stack became a two-column grid above `xl` —
+General/Omni balance, LLM/Image analysis, Embedding/Connections, with
+Advanced spanning both columns beneath them. The pairs are **DOM order** fed
+to `grid-cols-2`, not placement classes, so a card that drops out (cloud
+mode hides Embedding; a down backend hides four of them) reflows instead of
+leaving a hole. `items-start` keeps a short card at its natural height rather
+than stretching it to match a tall neighbour. Below `xl` the container caps
+at `max-w-lg` and falls back to the original single column — carrying
+`max-w-6xl` down into the one-column case would have stretched a single card
+to ~1000px and stranded every field's control far from its label.
+
+Two sections were renamed for what they are rather than how they're built:
+**AI → LLM** (Image Analysis and Embedding are equally "AI", so the old title
+named the category, not the card's subject) and **Cloud / Connections →
+Connections (More data sources)**. The backend-unavailable copy that referred
+to "Cloud/Connections above" was updated to match.
+
+**Verification:** measured in the running app at 1600px — grid resolves to
+`564px 564px` inside a 1152px container, `align-items: flex-start`, error
+state spanning both columns; at 1150px it resolves to a single `512px`
+column, identical to the previous layout. `pnpm build`, `pnpm lint`
+(0 errors), `pnpm test` (31 passing) all clean.
+
+**Not verified in-app:** the four backend-gated cards (LLM, Image Analysis,
+Embedding, Advanced) were checked structurally but not rendered, since no
+backend was running for this pass.
+
 ---
 
 ## VLM/embedding settings now reach the running indexing engine
@@ -358,6 +869,47 @@ touching the indexing pipeline.
   `provider=ollama` persisted). `docs/DOCKER.md` gained the manual
   disconnect-networking runbook — the one step that actually proves "fully
   offline" the way a user experiences it, which no in-process test can.
+## Library folder cards showed a cumulative document count
+
+**Symptom.** Each folder card showed a running total instead of its own count:
+folders holding 6, 3 and 12 documents rendered 6, 9, 21. Reproduced live — with
+18 files indexed across nine folders, every card read 18.
+
+**Root cause.** `use-library.ts` set `documentCount` from
+`GET /index/status`'s `counts.done`. That field is wrong twice over: it is a
+single *global* tally, so it can never answer a per-folder question, and it
+reads the *transient jobs buffer*, which housekeeping prunes — so a fully
+indexed folder eventually reports zero. The count was also only written when a
+run finished, so it never self-corrected on restart.
+
+**Fix.** Counted at the source of truth instead: the permanent `metadata`
+table, scoped by path prefix.
+
+- `MetadataDB.count_by_path_prefixes()` — a *concrete* port method defined in
+  terms of the existing `list_job_ids_by_path_prefix`, so no implementation
+  breaks; `PostgresMetadataDB` overrides it with one batched query.
+- `POST /index/document-counts` — its own endpoint, not a field on
+  `/index/status`, which is polled every couple of seconds against a
+  10-connection pool. POST because the body carries absolute filesystem paths,
+  which do not belong in a query string, logs or browser history.
+- Prefixes are normalized through discovery's own `normalize_path` (so a
+  case-different folder still matches on Windows/macOS) and given a trailing
+  separator (so `…/Reports` does not absorb `…/Reports-2024`).
+- The UI refreshes counts on mount and after a run, sync or removal — which is
+  what makes them survive a restart rather than replaying a stale store value.
+
+**A bug the unit tests missed.** Live verification returned 12 for a
+6-document folder: two paths that normalize to the same prefix produced
+duplicate `unnest` rows, the join matched each file once per duplicate, and
+`GROUP BY` collapsed them into one doubled count. Fixed with `SELECT DISTINCT`
+and pinned by a regression test.
+
+**Verification.** `tests/unit/test_library_document_counts.py` (9 tests:
+scoping, independence, removal, sibling-prefix isolation, failed files, empty
+folders, duplicate prefixes). End to end against the real backend and database:
+the endpoint returned 6 / 3 / 2 / 2 / 1 / 0 where `counts.done` was 18, and the
+Library screen — seeded with the buggy 18/18/18 — corrected to 6 / 3 / 1 on
+mount.
 
 ---
 

@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OmniFile — The RAG System</title>
+<link rel="stylesheet" href="assets/diagram-style.css">
+</head>
+<body>
+<div class="page">
+
+<header class="doc">
+  <div class="eyebrow">OmniFile · Briefing</div>
+  <h1>The RAG System</h1>
+  <p>How the system answers questions about your documents — and why it can’t make things up.</p>
+</header>
+
+<ul class="legend">
+  <li><span class="swatch" style="background:var(--data)"></span> stored data</li>
+  <li><span class="swatch" style="background:var(--proc)"></span> deterministic step</li>
+  <li><span class="swatch" style="background:var(--llm)"></span> language model</li>
+  <li><span class="swatch" style="background:var(--human)"></span> human decision</li>
+  <li><span class="swatch" style="background:var(--write)"></span> writes to disk</li>
+</ul>
+
+<h2>1. The problem, in one slide</h2>
+
+<p>Someone has a folder of documents and wants to ask a question in plain
+language. The obvious answer — “paste it into ChatGPT” — fails for three
+reasons:</p>
+
+<div class="tablewrap">
+<table>
+  <tr><th>Problem</th><th>Why it matters</th></tr>
+  <tr><td><strong>The documents don’t fit</strong></td><td>A model can only read so much at once. A few hundred pages exceeds it.</td></tr>
+  <tr><td><strong>The model invents answers</strong></td><td>Asked something outside its material, it answers from general knowledge — confidently, sometimes wrongly.</td></tr>
+  <tr><td><strong>You can’t verify it</strong></td><td>Without a source, nobody can check a claim, and nobody should act on it.</td></tr>
+</table>
+</div>
+
+<blockquote>
+<p><strong>RAG</strong> — Retrieval-Augmented Generation — retrieves only the few
+passages relevant to the question, and requires the model to answer
+<strong>only</strong> from those and <strong>cite</strong> each one. The model is
+not allowed to answer from what it thinks it knows.</p>
+</blockquote>
+
+<h2>2. The two halves</h2>
+
+<p>Indexing is slow and happens <em>once per document, in the background</em>.
+Answering is what the user waits for and stays fast regardless of library size.</p>
+
+<figure>
+<svg viewBox="0 0 1000 570" role="img" aria-label="Indexing pipeline above, answering pipeline below, both connected through PostgreSQL storage">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/>
+    </marker>
+    <marker id="ad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--data)"/>
+    </marker>
+  </defs>
+
+  <!-- INDEXING BAND -->
+  <rect x="20" y="34" width="960" height="152" rx="12" fill="var(--panel)" stroke="var(--line)"/>
+  <text x="38" y="58" class="n-title" fill="var(--muted)">INDEXING — ONCE PER DOCUMENT, IN THE BACKGROUND</text>
+
+  <rect x="36" y="76" width="160" height="66" rx="8" fill="var(--data-bg)" stroke="var(--data)"/>
+  <text x="116" y="103" class="n-label" fill="var(--fg)" text-anchor="middle">Document</text>
+  <text x="116" y="121" class="n-sub" fill="var(--muted)" text-anchor="middle">PDF · PPTX · DOCX · TXT</text>
+
+  <rect x="224" y="76" width="160" height="66" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="304" y="103" class="n-label" fill="var(--fg)" text-anchor="middle">Extract</text>
+  <text x="304" y="121" class="n-sub" fill="var(--muted)" text-anchor="middle">text + page numbers</text>
+
+  <rect x="412" y="76" width="160" height="66" rx="8" fill="var(--llm-bg)" stroke="var(--llm)"/>
+  <text x="492" y="103" class="n-label" fill="var(--fg)" text-anchor="middle">Analyse images</text>
+  <text x="492" y="121" class="n-sub" fill="var(--muted)" text-anchor="middle">vision model</text>
+
+  <rect x="600" y="76" width="160" height="66" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="680" y="103" class="n-label" fill="var(--fg)" text-anchor="middle">Chunk</text>
+  <text x="680" y="121" class="n-sub" fill="var(--muted)" text-anchor="middle">512 chars · 128 overlap</text>
+
+  <rect x="788" y="76" width="160" height="66" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="868" y="103" class="n-label" fill="var(--fg)" text-anchor="middle">Embed</text>
+  <text x="868" y="121" class="n-sub" fill="var(--muted)" text-anchor="middle">MiniLM-L6-v2, local</text>
+
+  <line x1="196" y1="109" x2="218" y2="109" stroke="var(--muted)" marker-end="url(#a)"/>
+  <line x1="384" y1="109" x2="406" y2="109" stroke="var(--muted)" marker-end="url(#a)"/>
+  <line x1="572" y1="109" x2="594" y2="109" stroke="var(--muted)" marker-end="url(#a)"/>
+  <line x1="760" y1="109" x2="782" y2="109" stroke="var(--muted)" marker-end="url(#a)"/>
+
+  <!-- STORAGE -->
+  <path d="M400 212 a100 13 0 0 1 200 0 v40 a100 13 0 0 1 -200 0 z" fill="var(--data-bg)" stroke="var(--data)"/>
+  <ellipse cx="500" cy="212" rx="100" ry="13" fill="var(--data-bg)" stroke="var(--data)"/>
+  <text x="500" y="240" class="n-label" fill="var(--fg)" text-anchor="middle">PostgreSQL + pgvector</text>
+  <text x="500" y="270" class="n-sub" fill="var(--muted)" text-anchor="middle">metadata · chunks · vectors · jobs</text>
+
+  <line x1="868" y1="142" x2="868" y2="200" stroke="var(--muted)"/>
+  <line x1="868" y1="200" x2="606" y2="200" stroke="var(--muted)" marker-end="url(#a)"/>
+
+  <!-- ANSWERING BAND -->
+  <rect x="20" y="300" width="960" height="240" rx="12" fill="var(--panel)" stroke="var(--line)"/>
+  <text x="38" y="324" class="n-title" fill="var(--muted)">ANSWERING — PER QUESTION, ABOUT A SECOND</text>
+
+  <rect x="36" y="386" width="118" height="58" rx="8" fill="var(--data-bg)" stroke="var(--data)"/>
+  <text x="95" y="412" class="n-label" fill="var(--fg)" text-anchor="middle">Question</text>
+  <text x="95" y="429" class="n-sub" fill="var(--muted)" text-anchor="middle">plain language</text>
+
+  <rect x="180" y="352" width="150" height="50" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="255" y="373" class="n-label" fill="var(--fg)" text-anchor="middle">Dense search</text>
+  <text x="255" y="390" class="n-sub" fill="var(--muted)" text-anchor="middle">by meaning</text>
+
+  <rect x="180" y="428" width="150" height="50" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="255" y="449" class="n-label" fill="var(--fg)" text-anchor="middle">Sparse search</text>
+  <text x="255" y="466" class="n-sub" fill="var(--muted)" text-anchor="middle">exact words · BM25</text>
+
+  <rect x="356" y="386" width="118" height="58" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="415" y="410" class="n-label" fill="var(--fg)" text-anchor="middle">Fuse ranks</text>
+  <text x="415" y="427" class="n-sub" fill="var(--muted)" text-anchor="middle">RRF, k=60</text>
+
+  <rect x="500" y="386" width="130" height="58" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="565" y="410" class="n-label" fill="var(--fg)" text-anchor="middle">Pack context</text>
+  <text x="565" y="427" class="n-sub" fill="var(--muted)" text-anchor="middle">6000-token budget</text>
+
+  <rect x="656" y="386" width="140" height="58" rx="8" fill="var(--llm-bg)" stroke="var(--llm)"/>
+  <text x="726" y="410" class="n-label" fill="var(--fg)" text-anchor="middle">Language model</text>
+  <text x="726" y="427" class="n-sub" fill="var(--muted)" text-anchor="middle">grounded · must cite</text>
+
+  <rect x="822" y="386" width="140" height="58" rx="8" fill="var(--ok-bg)" stroke="var(--ok)"/>
+  <text x="892" y="410" class="n-label" fill="var(--fg)" text-anchor="middle">Answer</text>
+  <text x="892" y="427" class="n-sub" fill="var(--muted)" text-anchor="middle">with citations</text>
+
+  <path d="M154 409 L168 409 L168 377 L174 377" fill="none" stroke="var(--muted)" marker-end="url(#a)"/>
+  <path d="M154 421 L168 421 L168 453 L174 453" fill="none" stroke="var(--muted)" marker-end="url(#a)"/>
+  <path d="M330 377 L344 377 L344 409 L350 409" fill="none" stroke="var(--muted)" marker-end="url(#a)"/>
+  <path d="M330 453 L344 453 L344 421 L350 421" fill="none" stroke="var(--muted)" marker-end="url(#a)"/>
+  <line x1="474" y1="415" x2="494" y2="415" stroke="var(--muted)" marker-end="url(#a)"/>
+  <line x1="630" y1="415" x2="650" y2="415" stroke="var(--muted)" marker-end="url(#a)"/>
+  <line x1="796" y1="415" x2="816" y2="415" stroke="var(--muted)" marker-end="url(#a)"/>
+
+  <path d="M440 276 L440 340 L255 340 L255 346" fill="none" stroke="var(--data)" stroke-dasharray="4 3" marker-end="url(#ad)"/>
+  <path d="M560 276 L560 500 L255 500 L255 484" fill="none" stroke="var(--data)" stroke-dasharray="4 3" marker-end="url(#ad)"/>
+  <text x="600" y="296" class="n-tiny" fill="var(--data)">supplies both searches</text>
+</svg>
+<figcaption>Indexing runs once per document. Answering runs per question and does not grow with library size.</figcaption>
+</figure>
+
+<h2>3. Indexing: a job queue, not a script</h2>
+
+<p>Each document moves through explicit, durable states. If the machine dies at
+document 400 of 500, a script restarts from zero — this resumes.</p>
+
+<figure>
+<svg viewBox="0 0 1000 250" role="img" aria-label="Document indexing states from queued through extraction, image analysis barrier, embedding, storage, to done">
+  <defs>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/>
+    </marker>
+  </defs>
+
+  <rect x="14" y="86" width="130" height="52" rx="8" fill="var(--data-bg)" stroke="var(--data)"/>
+  <text x="79" y="110" class="n-label" fill="var(--fg)" text-anchor="middle">queued</text>
+  <text x="79" y="126" class="n-sub" fill="var(--muted)" text-anchor="middle">discovered</text>
+
+  <rect x="176" y="86" width="130" height="52" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="241" y="110" class="n-label" fill="var(--fg)" text-anchor="middle">extracting</text>
+  <text x="241" y="126" class="n-sub" fill="var(--muted)" text-anchor="middle">text + images out</text>
+
+  <rect x="338" y="70" width="170" height="84" rx="8" fill="var(--llm-bg)" stroke="var(--llm)" stroke-width="2"/>
+  <text x="423" y="96" class="n-label" fill="var(--fg)" text-anchor="middle">analyzing_images</text>
+  <text x="423" y="114" class="n-sub" fill="var(--muted)" text-anchor="middle">BARRIER — waits for</text>
+  <text x="423" y="130" class="n-sub" fill="var(--muted)" text-anchor="middle">every image to finish</text>
+
+  <rect x="540" y="86" width="130" height="52" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="605" y="110" class="n-label" fill="var(--fg)" text-anchor="middle">embedding</text>
+  <text x="605" y="126" class="n-sub" fill="var(--muted)" text-anchor="middle">batches of 32</text>
+
+  <rect x="702" y="86" width="130" height="52" rx="8" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="767" y="110" class="n-label" fill="var(--fg)" text-anchor="middle">storing</text>
+
+  <rect x="864" y="86" width="122" height="52" rx="8" fill="var(--ok-bg)" stroke="var(--ok)"/>
+  <text x="925" y="117" class="n-label" fill="var(--fg)" text-anchor="middle">done</text>
+
+  <line x1="144" y1="112" x2="170" y2="112" stroke="var(--muted)" marker-end="url(#b)"/>
+  <line x1="306" y1="112" x2="332" y2="112" stroke="var(--muted)" marker-end="url(#b)"/>
+  <line x1="508" y1="112" x2="534" y2="112" stroke="var(--muted)" marker-end="url(#b)"/>
+  <line x1="670" y1="112" x2="696" y2="112" stroke="var(--muted)" marker-end="url(#b)"/>
+  <line x1="832" y1="112" x2="858" y2="112" stroke="var(--muted)" marker-end="url(#b)"/>
+
+  <path d="M241 86 L241 44 L605 44 L605 80" fill="none" stroke="var(--muted)" stroke-dasharray="4 3" marker-end="url(#b)"/>
+  <text x="423" y="36" class="n-tiny" fill="var(--muted)" text-anchor="middle">text-only documents skip the barrier</text>
+
+  <path d="M241 138 L241 196 L400 196" fill="none" stroke="var(--write)" marker-end="url(#b)"/>
+  <rect x="406" y="176" width="120" height="40" rx="8" fill="var(--write-bg)" stroke="var(--write)"/>
+  <text x="466" y="201" class="n-label" fill="var(--fg)" text-anchor="middle">failed</text>
+  <text x="600" y="201" class="n-tiny" fill="var(--muted)">a stage that hangs is detected by timeout and recovered</text>
+</svg>
+<figcaption>The barrier keeps a document’s text and image chunks atomic — never half-searchable.</figcaption>
+</figure>
+
+<div class="callout">
+<p><strong>Why images matter.</strong> A slide deck is mostly pictures. Each embedded
+image goes to a vision model that returns a caption plus a verbatim transcription
+of any text inside it. That description is chunked and embedded like any other
+text — so <strong>a diagram becomes searchable</strong>.</p>
+</div>
+
+<h2>4. Hybrid retrieval — the key technical decision</h2>
+
+<p>Two searches, not one, because they fail in <em>opposite</em> directions.</p>
+
+<figure>
+<svg viewBox="0 0 1000 330" role="img" aria-label="Dense and sparse retrieval covering each other's blind spots, fused by reciprocal rank fusion">
+  <defs>
+    <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/>
+    </marker>
+  </defs>
+
+  <rect x="20" y="132" width="120" height="56" rx="8" fill="var(--data-bg)" stroke="var(--data)"/>
+  <text x="80" y="165" class="n-label" fill="var(--fg)" text-anchor="middle">Question</text>
+
+  <rect x="186" y="40" width="290" height="106" rx="10" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="204" y="66" class="n-label" fill="var(--fg)">DENSE — vector similarity</text>
+  <text x="204" y="88" class="n-sub" fill="var(--ok)">✓ “revenue” finds “income”</text>
+  <text x="204" y="108" class="n-sub" fill="var(--write)">✗ blind to INV-2024-00917</text>
+  <text x="204" y="130" class="n-tiny" fill="var(--muted)">understands meaning, not literal strings</text>
+
+  <rect x="186" y="174" width="290" height="106" rx="10" fill="var(--proc-bg)" stroke="var(--proc)"/>
+  <text x="204" y="200" class="n-label" fill="var(--fg)">SPARSE — BM25 keyword</text>
+  <text x="204" y="222" class="n-sub" fill="var(--ok)">✓ finds INV-2024-00917 exactly</text>
+  <text x="204" y="242" class="n-sub" fill="var(--write)">✗ “revenue” misses “income”</text>
+  <text x="204" y="264" class="n-tiny" fill="var(--muted)">stemmed + stopword-filtered tokens</text>
+
+  <line x1="140" y1="150" x2="180" y2="105" stroke="var(--muted)" marker-end="url(#c)"/>
+  <line x1="140" y1="170" x2="180" y2="215" stroke="var(--muted)" marker-end="url(#c)"/>
+
+  <rect x="520" y="112" width="180" height="96" rx="10" fill="var(--proc-bg)" stroke="var(--proc)" stroke-width="2"/>
+  <text x="610" y="140" class="n-label" fill="var(--fg)" text-anchor="middle">Reciprocal Rank Fusion</text>
+  <text x="610" y="164" class="n-tiny" fill="var(--fg)" text-anchor="middle">score = Σ weight / (k + rank)</text>
+  <text x="610" y="186" class="n-sub" fill="var(--muted)" text-anchor="middle">fuses positions, not scores</text>
+
+  <line x1="476" y1="105" x2="514" y2="145" stroke="var(--muted)" marker-end="url(#c)"/>
+  <line x1="476" y1="215" x2="514" y2="176" stroke="var(--muted)" marker-end="url(#c)"/>
+
+  <rect x="744" y="112" width="120" height="44" rx="8" fill="var(--panel)" stroke="var(--line)" stroke-dasharray="4 3"/>
+  <text x="804" y="133" class="n-label" fill="var(--muted)" text-anchor="middle">Rerank</text>
+  <text x="804" y="148" class="n-tiny" fill="var(--muted)" text-anchor="middle">optional · off by default</text>
+
+  <rect x="744" y="168" width="120" height="44" rx="8" fill="var(--ok-bg)" stroke="var(--ok)"/>
+  <text x="804" y="196" class="n-label" fill="var(--fg)" text-anchor="middle">Top K passages</text>
+
+  <line x1="700" y1="146" x2="738" y2="134" stroke="var(--muted)" marker-end="url(#c)"/>
+  <line x1="700" y1="174" x2="738" y2="186" stroke="var(--muted)" marker-end="url(#c)"/>
+
+  <text x="500" y="312" class="n-sub" fill="var(--muted)" text-anchor="middle">Each retriever fetches top_k × 4 candidates, so a passage just outside one retriever’s cut still reaches fusion.</text>
+</svg>
+<figcaption>Cosine similarity and BM25 scores are not on the same scale — so fusion works on rank position, which is comparable by construction.</figcaption>
+</figure>
+
+<h2>5. Grounding — three layers, not one prompt</h2>
+
+<p>A prompt is a request, not a guarantee. Two enforcement layers sit around it.</p>
+
+<figure>
+<svg viewBox="0 0 1000 300" role="img" aria-label="Three layers preventing invented answers: refusal when nothing is retrieved, the grounding prompt, and citation resolution">
+  <rect x="30" y="40" width="290" height="200" rx="12" fill="var(--proc-bg)" stroke="var(--proc)" stroke-width="2"/>
+  <circle cx="66" cy="76" r="16" fill="var(--proc)"/>
+  <text x="66" y="81" class="n-label" fill="#fff" text-anchor="middle">1</text>
+  <text x="94" y="82" class="n-label" fill="var(--fg)">Nothing retrieved</text>
+  <text x="52" y="118" class="n-sub" fill="var(--fg)">The model is never called at all.</text>
+  <text x="52" y="140" class="n-sub" fill="var(--fg)">The system refuses directly.</text>
+  <text x="52" y="176" class="n-tiny" fill="var(--muted)">finish_reason = "no_context"</text>
+  <text x="52" y="210" class="n-sub" fill="var(--ok)">→ cannot answer from</text>
+  <text x="52" y="228" class="n-sub" fill="var(--ok)">general knowledge</text>
+
+  <rect x="352" y="40" width="290" height="200" rx="12" fill="var(--llm-bg)" stroke="var(--llm)" stroke-width="2"/>
+  <circle cx="388" cy="76" r="16" fill="var(--llm)"/>
+  <text x="388" y="81" class="n-label" fill="#fff" text-anchor="middle">2</text>
+  <text x="416" y="82" class="n-label" fill="var(--fg)">The grounding prompt</text>
+  <text x="374" y="118" class="n-sub" fill="var(--fg)">“Answer using ONLY the numbered</text>
+  <text x="374" y="138" class="n-sub" fill="var(--fg)">passages. Cite every claim. If the</text>
+  <text x="374" y="158" class="n-sub" fill="var(--fg)">context does not contain it, say you</text>
+  <text x="374" y="178" class="n-sub" fill="var(--fg)">don’t know — do not answer from</text>
+  <text x="374" y="198" class="n-sub" fill="var(--fg)">general knowledge.”</text>
+  <text x="374" y="228" class="n-tiny" fill="var(--muted)">an instruction — necessary, not sufficient</text>
+
+  <rect x="674" y="40" width="296" height="200" rx="12" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="2"/>
+  <circle cx="710" cy="76" r="16" fill="var(--ok)"/>
+  <text x="710" y="81" class="n-label" fill="#fff" text-anchor="middle">3</text>
+  <text x="738" y="82" class="n-label" fill="var(--fg)">Citations verified</text>
+  <text x="696" y="118" class="n-sub" fill="var(--fg)">Every [n] the model emits is mapped</text>
+  <text x="696" y="138" class="n-sub" fill="var(--fg)">back to a real retrieved passage.</text>
+  <text x="696" y="172" class="n-sub" fill="var(--fg)">A marker it invented resolves to</text>
+  <text x="696" y="192" class="n-sub" fill="var(--fg)">nothing and is dropped.</text>
+  <text x="696" y="226" class="n-tiny" fill="var(--muted)">a fabricated citation cannot reach the user</text>
+
+  <text x="500" y="276" class="n-sub" fill="var(--muted)" text-anchor="middle">Layer 3 exists because open models follow citation instructions less reliably than frontier models — so layer 2 must not be load-bearing.</text>
+</svg>
+<figcaption>The guarantee is structural. Only layer 2 depends on the model behaving.</figcaption>
+</figure>
+
+<h2>6. Citations that go somewhere</h2>
+
+<p>Each citation carries the document path, page number and job id, so clicking
+it renders that page with the cited passage highlighted. Two real bugs fixed
+here are worth knowing — they’re the difference between a demo and a system:</p>
+
+<div class="tablewrap">
+<table>
+  <tr><th>Bug</th><th>Cause</th><th>Fix</th></tr>
+  <tr>
+    <td>Highlight silently missing</td>
+    <td>Chunk ids are 64-bit; JavaScript rounds past 2<sup>53</sup>. <code>6633491387699310345</code> arrived as <code>…311000</code> and matched nothing.</td>
+    <td>Resolve through the string job id instead.</td>
+  </tr>
+  <tr>
+    <td>Opened an unrelated slide</td>
+    <td>A 75-slide PPTX indexes as pages 1–248 — the extractor paginates on its own scale.</td>
+    <td>The stored page is a <em>hint</em>; if the passage isn’t there, search the document for it.</td>
+  </tr>
+</table>
+</div>
+
+<h2>7. Honest limits</h2>
+
+<div class="tablewrap">
+<table>
+  <tr><th>Limit</th><th>Detail</th><th>Mitigation</th></tr>
+  <tr><td>Quality is capped by retrieval</td><td>If the right passage isn’t retrieved, no model can answer well</td><td>Hybrid search, chunk overlap, optional reranker</td></tr>
+  <tr><td>Vision calls dominate indexing cost</td><td>A 343-image deck needs 343 model calls; hosted rate limits bite first</td><td>Key rotation; move to a local vision model</td></tr>
+  <tr><td>Scanned documents need OCR</td><td>No text layer means nothing to extract</td><td>The vision model transcribes text inside images — partial cover</td></tr>
+  <tr><td>No cross-document reasoning</td><td>Good at “what does this contract say”, not “compare all 40”</td><td>Out of scope by design</td></tr>
+  <tr><td>Small embedding model</td><td>MiniLM-L6 is fast and cheap, not the most accurate</td><td>One config line; dimension read from the table</td></tr>
+</table>
+</div>
+
+<h2>8. Questions you should expect</h2>
+
+<h3>“How is this different from just using ChatGPT?”</h3>
+<p>ChatGPT answers from what it learned in training. This answers from
+<em>your</em> documents, refuses when they don’t cover the question, and shows a
+source for every claim.</p>
+
+<h3>“How do you know it isn’t making things up?”</h3>
+<p>Three mechanisms, not one — see §5. If retrieval finds nothing, no model call
+happens. The prompt forbids outside knowledge. And citations are verified against
+the real passages, so an invented one is dropped rather than shown.</p>
+
+<h3>“Do our documents leave the building?”</h3>
+<p>Extraction, chunking, embedding and both retrieval paths run locally. The
+answering and vision models are currently hosted APIs, so retrieved passages go
+there. Both are configured as <code>base_url</code> + model + key — pointing them
+at our own hardware is configuration, not a rebuild. That was designed in from
+the start.</p>
+
+<h3>“Why two search methods?”</h3>
+<p>Ask for invoice <code>INV-2024-00917</code>: semantic search finds documents
+<em>about invoices</em> and misses it; keyword search finds it instantly. Ask about
+“revenue” when the text says “income”: the reverse. Each covers the other’s blind
+spot.</p>
+
+<h3>“Why not a dedicated vector database?”</h3>
+<p>It’s a second system to deploy, secure, back up and keep consistent.
+<code>pgvector</code> keeps vectors beside the metadata, so retrieval and
+resolution are one query in one database. The vector store sits behind an
+interface, so it can be replaced if scale ever demands it.</p>
+
+<h3>“How fast is it, and what does it cost?”</h3>
+<p>Answering is roughly a second and doesn’t grow meaningfully with library size.
+Indexing is the slow half, in the background, and its cost is dominated by vision
+calls on image-heavy files. Embedding, retrieval and storage are local compute —
+free. Moving both models on-premise removes the per-call cost entirely.</p>
+
+<h3>“What would you improve first?”</h3>
+<p>Turn the reranker on and measure it; add a real OCR stage; move the vision
+model on-premise, since it is both the cost driver and the rate-limit bottleneck.</p>
+
+</div>
+</body>
+</html>

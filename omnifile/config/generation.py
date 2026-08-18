@@ -18,11 +18,19 @@ class GenerationConfig:
 
     # OpenAI-compatible endpoint. Groq: https://api.groq.com/openai/v1
     base_url: str = "https://api.groq.com/openai/v1"
-    # Was "llama-3.3-70b-versatile", which Groq has since decommissioned: every
-    # call returned 404 model_not_found, so Ask fell back to an error and
-    # Organization silently fell back to grouping by file extension. Verified
-    # against the live /models list before changing.
-    model: str = "openai/gpt-oss-120b"
+    # llama-3.3-70b-versatile was retired from Groq's production catalog
+    # (calls started 404ing with model_not_found) -- openai/gpt-oss-20b is
+    # Groq's current default-tier production text model. See
+    # docs/CHANGELOG.md, "Groq default LLM model retired (404 on
+    # llama-3.3-70b-versatile)".
+    #
+    # Note for anyone reading the Organization hardening numbers: those were
+    # measured against gpt-oss-120b. Both are reasoning models, so the finding
+    # that matters -- chain-of-thought consuming a 1024-token output budget
+    # before any JSON is emitted -- applies to this one too, which is why
+    # Organization now sets its own output budget rather than sharing this
+    # config's max_tokens.
+    model: str = "openai/gpt-oss-20b"
 
     # No key in source. Read from GROQ_API_KEYS (comma-separated) -- the same
     # single source every Groq-backed stage rotates across, see

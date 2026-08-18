@@ -13,10 +13,12 @@ from fastapi import Request
 
 if TYPE_CHECKING:
     from omnifile.config.generation import GenerationConfig
+    from omnifile.config.omni import OmniPricingConfig
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.buffer.contracts.buffer import IImageJobQueue, IJobQueue
     from omnifile.modules.conversation.contracts.chat_store import ChatStore
     from omnifile.modules.generation.application.answer_service import AnswerService
+    from omnifile.modules.licensing.contracts.license_store import LicenseStore
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.retrieval.contracts.search_interface import ISearchService
@@ -74,3 +76,11 @@ def get_generation_config(request: Request) -> "GenerationConfig":
     effect on Organization and no way to find out.
     """
     return request.app.state.generation_config
+
+
+def get_license_store(request: Request) -> "LicenseStore":
+    return request.app.state.license_store
+
+
+def get_omni_pricing(request: Request) -> "OmniPricingConfig":
+    return request.app.state.omni_pricing

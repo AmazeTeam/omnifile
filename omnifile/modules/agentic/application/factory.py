@@ -73,6 +73,13 @@ def build_organization_agent(
     agent_config: "Optional[AgentConfig]" = None,
     *,
     llm_client: "Any" = None,
+    # The provider config the agent should classify with. Added upstream to
+    # stop the factory constructing a fresh GenerationConfig() default, which
+    # meant a user on local/Ollama still had filenames sent to Groq. Kept as a
+    # parameter (rather than replaced by the route passing a built client)
+    # because callers with no route context -- the worker CLI, tests -- need it
+    # too.
+    generation_config=None,
     metadata_db: "Any" = None,
     chunk_store: "Any" = None,
     file_ops: "Optional[IFileOps]" = None,
@@ -123,7 +130,7 @@ def build_organization_agent(
 
         # No key -> no client; propose_scheme then uses its deterministic
         # fallback and says so in a warning.
-        gen = GenerationConfig()
+        gen = generation_config or GenerationConfig()
         return OpenAICompatibleClient(gen) if gen.api_keys else None
 
     def _history():

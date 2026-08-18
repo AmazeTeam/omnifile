@@ -248,4 +248,4 @@ python -c "import omnifile.apps.api.main as m; import sys; print('api_cloud load
 | Evaluation | `benchmarks/README.md` |
 | Docker | `docs/DOCKER.md` |
 | Cloud | `omnifile/apps/api_cloud/HANDOFF.md`, `docs/DESKTOP_CLOUD_INTEGRATION.md` |
-| Security (prompt injection, prompt leakage) | `docs/security/` |
+| Security — start here | `docs/security/HANDOFF.md`, then the per-area docs in `docs/security/` |

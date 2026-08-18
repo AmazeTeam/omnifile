@@ -21,6 +21,7 @@ import pytest
 from omnifile.config.worker import WorkerConfig
 from omnifile.modules.discoverer.domain.hashing import normalize_path
 from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
+from omnifile.modules.licensing.infrastructure.null_license_store import NullLicenseStore
 from omnifile.modules.buffer.infrastructure.buffer import JobsBuffer
 from omnifile.modules.shared.schemas import ImageAnalysis, JobStatus
 from omnifile.modules.embedding.infrastructure.local_embedding import LocalEmbeddingService
@@ -84,6 +85,10 @@ def _build_pipeline(embedder: LocalEmbeddingService, metadata_db, vision_client=
         config, embedder=embedder, metadata_db=metadata_db,
         chunk_store=chunk_store, vector_store=vector_store,
         vision_client=vision_client or _NoVisionClient(),
+        # Not testing Omni licensing here -- see test_text_pipeline.py's
+        # _build_pipeline for why this must be an explicit no-op adapter,
+        # not license_store=None (which means "use the real default").
+        license_store=NullLicenseStore(),
         **({"image_config": image_config} if image_config is not None else {}),
     )
     return {

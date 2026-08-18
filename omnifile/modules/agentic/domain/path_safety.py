@@ -25,7 +25,16 @@ from pathlib import Path
 # forward/backslashes are in here deliberately: sanitize_segment() is only ever
 # handed ONE component, so a separator arriving inside it means the splitting in
 # sanitize_folder_path() has already happened and this one is a smuggled extra.
-_INVALID_SEGMENT_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+#
+# The control range covers C0 *and* C1 (\x7f-\x9f), which matter for a different
+# reason than the path characters: a folder name is chosen by the model and
+# reaches two interpreting sinks -- the filesystem, and the log line
+# execute_moves writes for every move. A newline there forges a second log
+# entry, ESC sequences recolour or retitle an operator's terminal, and NUL is
+# rejected outright by PostgreSQL text columns (a hazard this codebase has hit
+# before). None are legitimate in a folder name, so they are removed once here
+# rather than escaped again at every sink.
+_INVALID_SEGMENT_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f]')
 
 # Device names Windows reserves at every directory level, with or without an
 # extension: "CON", "con.txt" and "NUL" are all unopenable. A model asked for a

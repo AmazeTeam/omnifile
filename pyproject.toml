@@ -76,6 +76,13 @@ dependencies = [
     # stdlib `platform` alone can't get total RAM portably across
     # macOS/Windows/Linux; psutil is the standard cross-platform answer.
     "psutil",
+
+    # License key verification (Ed25519 signatures, modules/licensing) -- core,
+    # used by both apps/api and apps/api_cloud, not cloud-only. Also backs
+    # apps/api_cloud/drive_store.py's Fernet encryption of stored Drive
+    # refresh tokens, which is why this used to live under the `cloud` extra
+    # alone; promoted to a base dependency now that licensing needs it too.
+    "cryptography",
 ]
 
 [project.optional-dependencies]
@@ -103,7 +110,6 @@ cloud = [
     "authlib",
     "itsdangerous",  # required by starlette.middleware.sessions.SessionMiddleware
     "httpx",
-    "cryptography",  # Fernet encryption for stored Drive refresh tokens (drive_store.py)
 ]
 # omnifile.modules.agentic's organization agent (StateGraph workflow) --
 # currently only exercised by e2e/ (Streamlit) and tests/unit/test_organization_agent*.py.

@@ -534,7 +534,7 @@ def _content_excerpt(p: FileProfile, deps: "AgentDeps") -> str | None:
 
 def _listing_entry(index: int, p: FileProfile, deps: "AgentDeps") -> dict:
     """One file's entry for the LLM prompt: always the basics, plus whatever
-    stored metadata (title/summary/language/author/page count) is available.
+    stored metadata (title/summary/language) is available.
     Fields with nothing to say are simply omitted, so an unindexed file still
     gets a usable (if thinner) entry instead of a wall of nulls.
 
@@ -550,7 +550,7 @@ def _listing_entry(index: int, p: FileProfile, deps: "AgentDeps") -> dict:
        attacker's vocabulary rather than just checking what they said.
 
     Key order roughly follows the signal-strength ranking the prompt asks the
-    model to weight by (summary, title, filename, author, ... extension last).
+    model to weight by (content, title, filename, ... extension last).
 
     Content width is bounded by ``AgentConfig.content_chars_per_file`` rather
     than by the summary field's own length. The measured problem: the same
@@ -575,10 +575,13 @@ def _listing_entry(index: int, p: FileProfile, deps: "AgentDeps") -> dict:
     # written to prevent.
     if p.parent_folder:
         entry["current_folder"] = p.parent_folder
-    extra = {k: v for k, v in {"author": p.author, "language": p.language,
-                                "page_count": p.page_count}.items() if v}
-    if extra:
-        entry["metadata"] = extra
+    # author and page_count are deliberately NOT sent. Neither groups files by
+    # topic -- the prompt weights content/title/filename far above them -- and
+    # author is a person's name, so sending it to a hosted provider is a
+    # privacy cost with no matching benefit. language is kept: it genuinely
+    # separates otherwise-similar documents.
+    if p.language:
+        entry["metadata"] = {"language": p.language}
     entry["ext"] = p.extension
     entry["kind"] = p.source_kind
     return entry
@@ -594,10 +597,10 @@ _SYSTEM_PROMPT = (
     "You are an expert digital librarian organising a user's files by MEANING, "
     "not by file type. You receive a JSON object with a list of files; each "
     "entry has a numeric id and a filename, and — when available from a prior "
-    "indexing step — a summary, title, the folder it currently sits in, and "
-    "other metadata. Weigh the signals in this order, strongest first: "
-    "(1) summary, (2) title, (3) filename, (4) current_folder, (5) author, "
-    "(6) extension — the summary should dominate your decision whenever it is "
+    "indexing step — a content excerpt, a title, the folder it currently sits "
+    "in, and its language. Weigh the signals in this order, strongest first: "
+    "(1) content, (2) title, (3) filename, (4) current_folder, (5) extension "
+    "— the content excerpt should dominate your decision whenever it is "
     "present, since it best captures what the file is actually about. "
     "Extension is a last-resort fallback, never a first choice.\n\n"
     "For each file, briefly reason to yourself about its semantic topic, its "

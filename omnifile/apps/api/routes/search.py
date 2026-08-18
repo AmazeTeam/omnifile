@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Optional
 
 from fastapi import APIRouter, Depends, Request, Query as QueryParam
 
+from omnifile.modules.retrieval.domain.relevance import relevance_of
 from omnifile.apps.api.dependencies import get_metadata_db, get_search_service
 from omnifile.apps.api_shared.wire import SearchResultOut
 from omnifile.modules.shared.schemas import Query, SearchStrategy
@@ -75,6 +76,7 @@ def _to_out(result: "SearchResult", metadata_db: "MetadataDB") -> Optional[Searc
         chunkIndex=result.chunk_index,
         text=result.text,
         score=result.score,
+        relevance=relevance_of(result),
         rank=result.rank,
         sources=result.sources,
         pageNumber=result.page_number,

@@ -127,7 +127,7 @@ would be the "fake parity" this project explicitly avoids (see
 Two screens render different bodies depending on `cloudModeEnabled`:
 
 - **Settings** (`features/settings/routes/SettingsPage.tsx`): General
-  (theme) and Cloud/Connections always render; AI/Advanced (LLM provider
+  (theme) and Connections always render; LLM/Advanced (LLM provider
   settings) render **only** in desktop mode — `apps/api_cloud` has no
   `/settings` route. See `SETTINGS_ARCHITECTURE.md`.
 - **Library** (`features/library/routes/LibraryPage.tsx`): desktop mode

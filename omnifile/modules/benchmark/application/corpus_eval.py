@@ -302,7 +302,17 @@ class CorpusEvalService:
             embed_workers=8,
             store_workers=1,
         )
-        engine = build_text_indexing_engine(config, embedder=self._embedder)
+        # Corpus-eval indexing is not real user work -- never gated by the
+        # Omni balance, same reasoning as modules/benchmark/service.py (an
+        # explicit no-op adapter, since license_store=None means "use the
+        # real default" instead).
+        from omnifile.modules.licensing.infrastructure.null_license_store import (
+            NullLicenseStore,
+        )
+
+        engine = build_text_indexing_engine(
+            config, embedder=self._embedder, license_store=NullLicenseStore()
+        )
 
         started = time.perf_counter()
         indexed = 0

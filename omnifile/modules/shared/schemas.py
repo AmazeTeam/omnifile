@@ -145,6 +145,12 @@ class Query:
     # in the API/UI, "text" is the internal name source_kind already used
     # before this filter existed. None means unfiltered.
     source_type: str | None = None
+    # Ask sets this; Search deliberately does not. Search is keyword
+    # browsing -- someone typing "security" wants to see what matches, and
+    # a relevance gate there just makes the app look broken. Ask is where an
+    # irrelevant passage costs tokens and widens the injection surface, so
+    # that is where filtering earns its keep.
+    apply_relevance_gate: bool = False
 
     def __post_init__(self) -> None:
         if not self.text or not self.text.strip():
@@ -266,6 +272,16 @@ class Citation:
     source_kind: str = "text"
     image_index: int = -1
     score: float = 0.0
+    # Calibrated relevance in 0..1, or None when nothing calibrated it.
+    #
+    # ``score`` alone cannot carry this: with hybrid search it is an RRF fusion
+    # score (~0.016 for the best hit), so any UI showing it has to normalise
+    # against the result set's own maximum -- which makes the top hit "100%"
+    # even when every passage is irrelevant. That is exactly what put an
+    # unrelated PDF at 100% above the document that answered the question.
+    # Set only when a cross-encoder actually judged the pair; absent means
+    # "not measured", and the UI shows no figure rather than inventing one.
+    relevance: float | None = None
 
 
 @dataclass

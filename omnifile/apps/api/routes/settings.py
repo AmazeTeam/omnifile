@@ -42,7 +42,9 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from omnifile.apps.api_shared.concurrency import ASK_LIMITER
 from omnifile.apps.api_shared.errors import client_safe_message
+from omnifile.config.ai_provider import ExternalEgressInLocalMode, is_local_endpoint
 from omnifile.apps.api_shared.wire import Provider, SettingsIn, SettingsOut, TestConnectionResult
 from omnifile.modules.settings_storage.contracts.settings_store import PersistedSettings
 
@@ -123,6 +125,21 @@ def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
                 payload.promptHardening,
             )
 
+    # Enforce the local-mode promise before anything is stored or applied: a
+    # role selected as local whose base_url points somewhere hosted would
+    # silently ship document content off the machine, and payload.baseUrl /
+    # payload.vlmBaseUrl make exactly that reachable.
+    #
+    # Checked per role rather than through configs_for's single-provider
+    # AIConfigs: LLM and VLM are chosen independently now, so llm=ollama with
+    # vlm=groq is legitimate and collapsing them would reject it -- while a
+    # hosted VLM endpoint under vlm=ollama would slip past a check driven by
+    # the LLM provider alone.
+    try:
+        _verify_local_roles(provider, new_gen, vlm_provider, new_img)
+    except ExternalEgressInLocalMode as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     request.app.state.generation_config = new_gen
     request.app.state.provider = provider
     request.app.state.image_config = new_img
@@ -135,6 +152,9 @@ def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
     )
     _persist_current_settings(request)
 
+    # No engine rebuild here any more: update_vision_client above reaches the
+    # already-running engine directly, which is what the rebuild existed to
+    # achieve and does it without churning worker threads.
     logger.info(
         "Settings updated: provider=%s model=%s vlmProvider=%s vlmModel=%s",
         provider, new_gen.model, vlm_provider, new_img.model,
@@ -168,6 +188,22 @@ def test_connection(
 
     client = OpenAICompatibleClient(cfg)
     start = time.monotonic()
+    # Shares Ask's limiter: this makes a real model call, so a "test" that
+    # bypassed the cap would be the obvious way around Ask's concurrency limit.
+    with ASK_LIMITER.slot():
+        return _run_test_connection(client, label, target, start)
+
+
+def _run_test_connection(client, label, target, start) -> TestConnectionResult:
+    """Perform the round-trip inside the caller's concurrency slot.
+
+    ``label``/``target`` and the schema imports are threaded in or re-imported
+    rather than read from the caller: this helper was split out when the
+    limiter was added, and everything it inherited by closure became a
+    NameError on the first real call.
+    """
+    from omnifile.modules.shared.schemas import Message, Role, TextContent
+
     try:
         client.generate(
             [Message(role=Role.USER, content=[TextContent(text="Reply with just 'ok'.")])]
@@ -215,6 +251,7 @@ def update_embedding_settings(
     from omnifile.config.embedding import EmbeddingConfig
     from omnifile.modules.embedding.application.factory import build_embedder
     from omnifile.modules.retrieval.application.factory import build_search_service
+    from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
 
     metadata_db = request.app.state.metadata_db
     if metadata_db.count_files() > 0:
@@ -236,6 +273,26 @@ def update_embedding_settings(
 
     request.app.state.embedding_config = new_config
     request.app.state.embedder = build_embedder(new_config)
+
+    # A NEW PgVectorStore, not just a new embedder -- the old instance still
+    # has the OLD dimension cached in self._dimension even once its own
+    # table's column gets widened, so every collaborator that writes/reads
+    # vectors needs to be handed this new instance explicitly. Built once
+    # here and threaded through, rather than left to search_service's own
+    # default construction, so app.state.vector_store and the indexing
+    # engine's StorageWorker end up pointing at the exact same object the
+    # search path uses -- not three different PgVectorStore instances all
+    # claiming to own the same table.
+    dimension = len(
+        request.app.state.embedder.embed([{"chunk_id": "probe", "text": "probe"}], "probe")[0].vector
+    )
+    new_vector_store = PgVectorStore(
+        dimension=dimension,
+        database_url=request.app.state.worker_config.metadata_database_url,
+        embedding_model=new_config.model,
+    )
+    request.app.state.vector_store = new_vector_store
+
     # search_service rebuilt (embedding-model reload IS expected here, unlike
     # LLM/VLM changes -- this is the one settings change that's allowed to be
     # a little slower, since it only happens against an empty index).
@@ -243,14 +300,20 @@ def update_embedding_settings(
         request.app.state.worker_config,
         request.app.state.retrieval_config,
         embedder=request.app.state.embedder,
+        vector_store=new_vector_store,
     )
-    # Reaches the already-running indexing engine's EmbeddingWorker, not just
-    # the next backend start -- see TextIndexingEngine.update_embedder's
-    # docstring. Safe here specifically because the guard above already
-    # requires an empty index: no in-flight job holds a chunk embedded under
-    # the old model, and the vector store has no rows whose dimension could
-    # now mismatch.
+    # Reaches the already-running indexing engine's EmbeddingWorker AND
+    # StorageWorker, not just the next backend start -- see
+    # TextIndexingEngine.update_embedder/update_vector_store's docstrings.
+    # Both calls are required together: update_embedder alone leaves
+    # StorageWorker writing new-dimension vectors through the OLD
+    # PgVectorStore instance, which fails with a dimension mismatch on the
+    # very next file indexed. Safe here specifically because the guard
+    # above already requires an empty index: no in-flight job holds a chunk
+    # embedded under the old model, and the vector store has no rows whose
+    # dimension could now mismatch.
     request.app.state.indexing_engine.update_embedder(request.app.state.embedder)
+    request.app.state.indexing_engine.update_vector_store(new_vector_store)
     _persist_current_settings(request)
 
     logger.info(
@@ -268,6 +331,29 @@ def _embedding_settings_out(request: Request) -> EmbeddingSettingsOut:
         ollamaBaseUrl=emb.ollama_base_url,
         indexedFileCount=request.app.state.metadata_db.count_files(),
     )
+
+
+def _verify_local_roles(llm_provider, generation_config, vlm_provider, image_config) -> None:
+    """Reject a settings change that would egress from a role marked local.
+
+    Mirrors the startup check in apps/api/main.py deliberately: startup guards
+    what was persisted earlier, this guards what is being persisted now, and a
+    gap in either one is enough to leak. Raises rather than silently coercing
+    the URL -- a user who typed a hosted base_url while choosing Ollama should
+    be told, not quietly overridden.
+    """
+    offenders = {}
+    if llm_provider == "ollama" and not is_local_endpoint(generation_config.base_url):
+        offenders["ask"] = generation_config.base_url
+    if vlm_provider == "ollama" and not is_local_endpoint(image_config.base_url):
+        offenders["image_analysis"] = image_config.base_url
+
+    if offenders:
+        detail = ", ".join(f"{role}={url}" for role, url in sorted(offenders.items()))
+        raise ExternalEgressInLocalMode(
+            f"Local provider selected but these endpoints are not local: {detail}. "
+            "Refusing to save rather than send document content off this machine."
+        )
 
 
 def _rebuild_answer_service(request: Request) -> None:

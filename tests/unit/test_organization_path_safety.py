@@ -98,6 +98,27 @@ def test_strips_characters_windows_cannot_store(raw, expected):
     assert sanitize_segment(raw) == expected
 
 
+@pytest.mark.parametrize("raw", [
+    "Reports\nINFO fake log line",   # forges a second log entry
+    "Reports\x1b[31m",               # recolours an operator's terminal
+    "Reports\x9b0m",                 # C1 CSI -- the same attack, one byte
+    "Reports\x00",                   # PostgreSQL text columns reject NUL
+])
+def test_control_characters_never_survive_into_a_folder_name(raw):
+    """A folder name reaches two interpreting sinks: the filesystem and the log
+    line execute_moves writes for every move. Neither C0 nor C1 controls are
+    legitimate in a folder name, and both are removed here rather than escaped
+    again at each sink."""
+    cleaned = sanitize_segment(raw)
+    assert cleaned is not None
+    assert all(ord(c) >= 0x20 and not (0x7f <= ord(c) <= 0x9f) for c in cleaned)
+    assert cleaned.startswith("Reports")
+
+
+def test_a_name_of_only_control_characters_is_refused():
+    assert sanitize_segment("\x1b\x9b\x00") is None
+
+
 def test_depth_is_truncated_not_rejected():
     """Too-deep is a preference violation, not an attack: keep the useful head."""
     deep = "A/B/C/D/E/F"

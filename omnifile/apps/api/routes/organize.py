@@ -26,10 +26,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from omnifile.apps.api.dependencies import get_generation_config, get_worker_config
+from omnifile.apps.api_shared.concurrency import ORGANIZE_LIMITER
 from omnifile.apps.api_shared.wire import OrganizeResponse
 
 if TYPE_CHECKING:
@@ -213,6 +214,7 @@ def _moves_out(moves) -> list[MoveOut]:
 @router.post("/organize", response_model=DesktopOrganizeResponse)
 def analyze_organization(
     payload: OrganizeRequest,
+    request: Request,
     worker_config: "WorkerConfig" = Depends(get_worker_config),
     generation_config: "GenerationConfig" = Depends(get_generation_config),
 ) -> DesktopOrganizeResponse:
@@ -226,11 +228,11 @@ def analyze_organization(
     # new LangGraph thread and pauses it at the approval interrupt. The agent
     # is then held in _plans only until it is applied or evicted.
     #
-    # The LLM client is built from app.state's generation_config, NOT from the
-    # factory's own GenerationConfig() default -- the factory falls back to the
-    # dataclass defaults, so Organization was silently ignoring the provider and
-    # model the user had chosen in Settings (including a switch to a local
-    # Ollama model) with no way to tell.
+    # The client is built from app.state's generation_config, never from the
+    # factory's GenerationConfig() default: that default is Groq, so a user on
+    # local/Ollama still had every filename and summary sent to a hosted API.
+    # _llm_client also pins temperature to 0 and gives classification its own
+    # output budget, neither of which the answering config should carry.
     from omnifile.config.agent import AgentConfig
 
     agent_config = AgentConfig()
@@ -238,7 +240,10 @@ def analyze_organization(
         worker_config, agent_config,
         llm_client=_llm_client(generation_config, agent_config),
     )
-    plan = agent.plan(folder, recursive=payload.recursive)
+    # plan() runs the LLM step synchronously and returns when it is done, so
+    # a plain slot is enough here -- unlike Ask, nothing outlives the handler.
+    with ORGANIZE_LIMITER.slot():
+        plan = agent.plan(folder, recursive=payload.recursive)
     plan_id = _remember(agent, plan)
 
     logger.info(
