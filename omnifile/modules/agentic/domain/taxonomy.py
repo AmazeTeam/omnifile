@@ -194,11 +194,22 @@ def canonicalise(proposed: str, taxonomy) -> tuple[str, str]:
             return leaf_keys[leaf_key], "exact"
 
     proposed_tokens = _tokens(proposed)
+    proposed_leaf = _tokens(segments[-1]) if segments else frozenset()
     if proposed_tokens:
         best, best_score = None, 0.0
         for category in taxonomy.categories:
             overlap = proposed_tokens & _tokens(category)
             if not overlap:
+                continue
+            # The LEAF must contribute. A category's identity is its last
+            # segment; the parent is context. Without this, "Personal/
+            # Illustrations" matched "Personal/Identity Documents" on the word
+            # "Personal" alone -- scoring 0.5 against the shorter side and
+            # sailing past the threshold -- which filed an illustration into
+            # identity documents. Sharing a parent is not evidence of sharing a
+            # category, and for a folder like Identity Documents the cost of
+            # that mistake is not symmetric with the benefit.
+            if proposed_leaf and not (proposed_leaf & _tokens(category.split("/")[-1])):
                 continue
             # Scored against the SHORTER side so a two-word proposal matching
             # both words of a two-word leaf scores 1.0 even when the canonical

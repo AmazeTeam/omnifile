@@ -284,6 +284,35 @@ def test_exact_and_case_variants_map_to_the_same_category():
         assert canonicalise(variant, tax)[0] == "Finance/Invoices"
 
 
+def test_a_shared_parent_alone_is_not_a_category_match():
+    """Found in live use: "Personal/Illustrations" resolved to
+    "Personal/Identity Documents".
+
+    The fuzzy score was computed against the shorter side, so the single shared
+    word "Personal" reached the threshold on its own. A category's identity is
+    its LEAF -- the parent is context -- and for a folder like Identity
+    Documents the cost of a wrong match is not symmetric with the benefit.
+    """
+    tax = CanonicalTaxonomy()
+    for proposed in ("Personal/Random Junk", "Legal/Something Odd",
+                     "Finance/Nonsense Category"):
+        name, how = canonicalise(proposed, tax)
+        assert how == "fallback", f"{proposed} matched {name} on its parent alone"
+        assert name == tax.fallback_category
+
+
+@pytest.mark.parametrize("proposed", [
+    "Illustrations", "Artwork", "Drawings", "Personal/Illustrations",
+])
+def test_image_vocabulary_resolves_instead_of_falling_back(proposed):
+    """The VLM describes standalone images as "an anime-style illustration
+    of...", so the model proposes categories in that vocabulary. Without these
+    aliases, real personal images were sent to the fallback -- correct
+    behaviour given an incomplete taxonomy, but the taxonomy was the gap."""
+    name, how = canonicalise(proposed, CanonicalTaxonomy())
+    assert name == "Personal/Photos" and how == "alias"
+
+
 def test_an_unrecognised_category_goes_to_the_fallback_not_the_nearest_guess():
     """Filing a document confidently in the wrong place is worse than filing it
     somewhere honestly named."""

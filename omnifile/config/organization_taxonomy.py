@@ -202,6 +202,25 @@ _DEFAULT_ALIASES: dict[str, str] = {
     "qualifications": "Personal/Certificates",
     "images": "Personal/Photos",
     "pictures": "Personal/Photos",
+    # Standalone image files are described by the VLM at index time, and it
+    # describes what it sees: "an anime-style illustration of...", "a
+    # comic-style illustration of...". The model then proposes a category in
+    # that vocabulary, which matched nothing and sent real, clearly personal
+    # images to the fallback. Photos is the personal-image bucket, so these
+    # belong to it -- an illustration of a person is not a different filing
+    # problem from a photograph of one.
+    "illustrations": "Personal/Photos",
+    "illustration": "Personal/Photos",
+    "artwork": "Personal/Photos",
+    "art": "Personal/Photos",
+    "drawings": "Personal/Photos",
+    "graphics": "Personal/Photos",
+    "screenshots": "Personal/Photos",
+    "media": "Personal/Photos",
+    # Diagrams and infographics are usually explaining a subject rather than
+    # being personal, so they go to documentation rather than to Photos.
+    "diagrams": "Engineering/Technical Documentation",
+    "infographics": "Engineering/Technical Documentation",
 }
 
 # Names the model reaches for when it has nothing to say. They are not
