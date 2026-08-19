@@ -131,6 +131,22 @@ class PostgresMetadataDB(MetadataDB):
             return None
         return row_to_record(job_id, row)
 
+    def get_many_by_job_ids(self, job_ids: list[str]) -> list[MetadataRecord]:
+        """Every requested record in ONE query (see the port's docstring).
+
+        ``= ANY(%s)`` rather than a generated ``IN (...)`` list: the parameter
+        stays a single bound array however many ids there are, so there is no
+        statement-per-batch-size to re-plan and no interpolation to get wrong.
+        """
+        if not job_ids:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM metadata WHERE job_id = ANY(%s)",
+                (list(job_ids),),
+            ).fetchall()
+        return [row_to_record(row["job_id"], row) for row in rows]
+
     def delete_by_job_id(self, job_id: str) -> bool:
         with self._connect() as conn:
             cursor = conn.execute(

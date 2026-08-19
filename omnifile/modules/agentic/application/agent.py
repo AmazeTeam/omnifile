@@ -36,12 +36,20 @@ class OrganizationAgent(IOrganizationAgent):
         self._checkpointer = checkpointer
         self._graph = build_graph(deps, checkpointer)
 
-    def plan(self, folder: Path, goal: str | None = None, recursive: bool = False) -> Plan:
+    def plan(
+        self, folder: Path, goal: str | None = None, recursive: bool | None = None
+    ) -> Plan:
         thread_id = uuid4().hex
         config = {"configurable": {"thread_id": thread_id}}
+        # None (not False) is the "unspecified" signal, so the node falls through
+        # to AgentConfig.recursive. A plain False default here would have made
+        # the config value unreachable from every caller that omits the argument
+        # -- which is how recursion ended up dead in the previous version.
+        initial = {"folder_path": str(folder), "goal": goal}
+        if recursive is not None:
+            initial["recursive"] = recursive
         self._graph.invoke(
-            {"folder_path": str(folder), "goal": goal, "recursive": recursive},
-            config=config,
+            initial, config=config
         )  # runs scan -> ... -> plan_moves and pauses at human_approval
         values = self._graph.get_state(config).values
         return Plan(
@@ -50,7 +58,9 @@ class OrganizationAgent(IOrganizationAgent):
             profiles=values.get("file_profiles", []),
             scheme=values.get("scheme", []),
             moves=values.get("moves", []),
+            review=values.get("review", []),
             warnings=values.get("warnings", []),
+            metrics=values.get("llm_metrics", {}),
             thread_id=thread_id,
         )
 
@@ -72,8 +82,21 @@ class OrganizationAgent(IOrganizationAgent):
             )
 
         moves = values.get("moves", [])
+        performed = [m for m in moves if m.status == "done"]
+        run_id = uuid4().hex
+        if self._deps.history is not None and performed:
+            try:
+                self._deps.history.record_run(
+                    run_id, str(plan.folder), performed
+                )
+            except Exception:  # noqa: BLE001 - the files already moved successfully
+                logger.warning(
+                    "Could not record organization history; undo will be "
+                    "in-process only for this run.", exc_info=True,
+                )
         return ExecutionReport(
-            moved=[m for m in moves if m.status == "done"],
+            run_id=run_id,
+            moved=performed,
             skipped=[m for m in moves if m.status == "skipped"],
             failed=[m for m in moves if m.status == "failed"],
             undo_journal=values.get("undo_journal", []),
@@ -81,10 +104,26 @@ class OrganizationAgent(IOrganizationAgent):
         )
 
     def undo(self, report: ExecutionReport) -> ExecutionReport:
-        """Replay the (already-reversed) journal to restore the original layout."""
+        """Replay the (already-reversed) journal to restore the original layout.
+
+        Falls back to the persisted history when the in-process journal is
+        empty, which is what makes a run undoable after a restart: the moves
+        really happened, so losing the ability to reverse them because the
+        backend was restarted would be a data-loss-shaped bug even though
+        nothing was deleted.
+        """
+        journal = report.undo_journal
+        if not journal and report.run_id and self._deps.history is not None:
+            # Recorded forward (old -> new); undo replays them reversed.
+            journal = [
+                Move(src=m.dst, dst=m.src, reason="undo", job_id=m.job_id,
+                     category=m.category, confidence=m.confidence)
+                for m in self._deps.history.get_run(report.run_id)
+            ]
+
         restored: list[Move] = []
         failed: list[Move] = []
-        for move in report.undo_journal:
+        for move in journal:
             try:
                 self._deps.file_ops.ensure_dir(move.dst.parent)
                 self._deps.file_ops.move(move.src, move.dst)
@@ -107,14 +146,24 @@ class OrganizationAgent(IOrganizationAgent):
         # declines anything still holding a file -- including one the user put
         # there after the move. Deepest first, so a nested folder is gone
         # before its parent is tried.
-        candidates = {move.src.parent for move in report.undo_journal}
+        candidates = {move.src.parent for move in journal}
         for directory in sorted(candidates, key=lambda p: len(p.parts), reverse=True):
             try:
                 self._deps.file_ops.remove_empty_dir(directory)
             except Exception:  # noqa: BLE001 - tidying must never fail an undo
                 logger.warning("Could not remove empty folder %s", directory, exc_info=True)
 
+        # Marked undone only after the replay, and regardless of individual
+        # failures: the run has been reversed as far as it can be, and offering
+        # to reverse it again would re-move whatever did succeed.
+        if report.run_id and self._deps.history is not None:
+            try:
+                self._deps.history.mark_undone(report.run_id)
+            except Exception:  # noqa: BLE001 - the files are already back
+                logger.warning("Could not mark run %s undone.", report.run_id, exc_info=True)
+
         return ExecutionReport(
+            run_id=report.run_id,
             moved=restored, failed=failed,
             summary=f"Undo: {len(restored)} restored, {len(failed)} failed.",
         )

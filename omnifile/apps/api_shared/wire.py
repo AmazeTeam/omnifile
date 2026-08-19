@@ -218,9 +218,24 @@ class OrganizeFileOut(BaseModel):
 
 
 class OrganizeFolderOut(BaseModel):
+    """One node of the proposed taxonomy.
+
+    ``name`` is the node's own label ("Computer Vision"); ``path`` is its full
+    relative location ("AI/Computer Vision"). Both are sent because the tree UI
+    needs the short one to render a row and the long one as a stable key --
+    deriving either from the other in the client would put the taxonomy's
+    separator convention in two places.
+    """
+
     name: str
+    path: str = ""
     rationale: str
+    confidence: str = "high"
     files: list[OrganizeFileOut]
+    children: list["OrganizeFolderOut"] = []
+    # Files here plus everything below, so a collapsed parent can show a
+    # meaningful count without the client walking the subtree.
+    totalFiles: int = 0
 
 
 class OrganizeResponse(BaseModel):
@@ -238,17 +253,31 @@ class OrganizeResponse(BaseModel):
     def from_scheme(
         cls, scheme: list["SchemeFolder"], warnings: list[str]
     ) -> "OrganizeResponse":
+        """Expand the flat scheme into the nested tree the UI renders.
+
+        The scheme stays flat (one entry per full path) because that is what
+        plan_moves validates one destination at a time against; the tree is a
+        view built here, at the wire boundary, so there is never a second
+        in-memory structure that could disagree with the moves.
+        """
+        from omnifile.modules.agentic.domain.taxonomy import build_tree
+
+        def to_out(node) -> OrganizeFolderOut:
+            return OrganizeFolderOut(
+                name=node.name,
+                path=node.path,
+                rationale=node.rationale,
+                confidence=node.confidence,
+                files=[
+                    OrganizeFileOut(path=str(p), name=Path(p).name)
+                    for p in node.file_paths
+                ],
+                children=[to_out(child) for child in node.children],
+                totalFiles=node.total_files,
+            )
+
         return cls(
-            folders=[
-                OrganizeFolderOut(
-                    name=sf.name,
-                    rationale=sf.rationale,
-                    files=[
-                        OrganizeFileOut(path=str(p), name=Path(p).name) for p in sf.file_paths
-                    ],
-                )
-                for sf in scheme
-            ],
+            folders=[to_out(node) for node in build_tree(scheme)],
             warnings=warnings,
         )
 

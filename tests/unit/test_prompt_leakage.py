@@ -110,7 +110,12 @@ def test_organization_prompt_never_receives_filesystem_paths():
         indexed=False,
         source_kind="text",
     )
-    entry = nodes._listing_entry(0, profile)
+    from omnifile.config.agent import AgentConfig
+    from omnifile.modules.agentic.application.deps import AgentDeps
+    from omnifile.modules.agentic.infrastructure.in_memory_file_ops import InMemoryFileOps
+
+    deps = AgentDeps(config=AgentConfig(), file_ops=InMemoryFileOps())
+    entry = nodes._listing_entry(0, profile, deps)
 
     assert entry["id"] == 0
     assert "path" not in entry

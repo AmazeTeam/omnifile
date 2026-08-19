@@ -47,6 +47,28 @@ class MetadataDB(ABC):
         """
         pass
 
+    def get_many_by_job_ids(self, job_ids: List[str]) -> List[MetadataRecord]:
+        """Records for many jobs in as few round trips as the backend allows.
+
+        Exists because the caller that needed it was doing
+        ``list_job_ids_by_path_prefix`` followed by ``get_by_job_id`` in a loop
+        -- one query per file, against a shared 10-connection pool. That N+1 is
+        the same shape as the one that previously exhausted the pool and took
+        the backend down (see CLAUDE.md); the organization agent now profiles
+        thousands of files at a time, which is where it stops being merely slow.
+
+        Concrete default loops over ``get_by_job_id``, matching ``update_path``
+        and friends, so existing fakes stay valid without implementing it -- at
+        the cost of being exactly the N+1 this replaces, which is fine for a
+        fake holding a dict.
+        """
+        records = []
+        for job_id in job_ids:
+            record = self.get_by_job_id(job_id)
+            if record is not None:
+                records.append(record)
+        return records
+
     def count_by_path_prefixes(self, prefixes: List[str]) -> dict:
         """How many indexed files sit under each prefix: ``{prefix: count}``.
 

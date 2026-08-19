@@ -18,10 +18,13 @@ class OrganizationState(TypedDict, total=False):
     recursive: bool
 
     discovered_files: list[str]         # scan_folder
+    existing_folders: list[str]         # scan_folder — the user's own structure
     file_profiles: list[FileProfile]    # profile_files
     scheme: list[SchemeFolder]          # propose_scheme
-    moves: list[Move]                   # plan_moves
+    moves: list[Move]                   # plan_moves — what will actually happen
+    review: list[Move]                  # plan_moves — deliberately NOT moved
     warnings: list[str]
+    llm_metrics: dict                   # propose_scheme — counts only, no content
 
     approval: dict                      # {status, feedback} — set on resume
     execution_log: list[str]

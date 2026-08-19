@@ -11,6 +11,7 @@ import json
 import pytest
 
 from omnifile.config.agent import AgentConfig
+from omnifile.config.organization_taxonomy import emergent_taxonomy
 from omnifile.config.worker import WorkerConfig
 from omnifile.modules.agentic.application.factory import build_organization_agent
 from omnifile.modules.agentic.domain.entities import ApprovalDecision
@@ -18,7 +19,14 @@ from omnifile.modules.shared.schemas import Answer
 
 
 class SchemeLLM:
-    """Fake LLMClient: proposes Documents/ for text and Images/ for images."""
+    """Fake LLMClient: proposes Reports/ for text and Photos/ for images.
+
+    Deliberately not "Documents"/"Images": both are on the generic-name reject
+    list (config/organization_taxonomy.GENERIC_NAMES), so a scheme using them
+    is routed to the review lane and correctly moves nothing. This test is
+    about the plan/approve/execute/undo lifecycle, not about that rule -- which
+    has its own tests.
+    """
 
     def generate(self, messages):
         payload = json.loads(messages[-1].content[0].text)
@@ -28,9 +36,9 @@ class SchemeLLM:
             (imgs if f["kind"] == "image" else docs).append(f["id"])
         folders = []
         if docs:
-            folders.append({"name": "Documents", "rationale": "text files", "files": docs})
+            folders.append({"name": "Reports", "rationale": "text files", "files": docs})
         if imgs:
-            folders.append({"name": "Images", "rationale": "image files", "files": imgs})
+            folders.append({"name": "Photos", "rationale": "image files", "files": imgs})
         return Answer(text=json.dumps({"folders": folders}), citations=[])
 
 
@@ -46,7 +54,12 @@ def folder(tmp_path):
 def agent(folder):
     return build_organization_agent(
         WorkerConfig(metadata_database_url=None),
-        AgentConfig(),
+        # Emergent naming: this test asserts the end-to-end plan/approve/execute
+        # /undo cycle over the fake LLM's own folder names ("Reports",
+        # "Photos"). Canonical naming is exercised separately in
+        # test_organization_resilience.py; pinning it here too would make an
+        # unrelated taxonomy change fail the lifecycle test.
+        AgentConfig(taxonomy=emergent_taxonomy()),
         llm_client=SchemeLLM(),
         metadata_db=None,          # un-indexed: profile from filesystem only
         # file_ops defaults to the REAL LocalFileOps
@@ -60,9 +73,9 @@ def test_plan_moves_nothing_and_proposes_folders(agent, folder):
     # Dry run: the files are all still where they were.
     assert (folder / "report.pdf").exists()
     assert (folder / "photo.png").exists()
-    # It proposed a Documents + Images split.
+    # It proposed a Reports + Photos split.
     names = {sf.name for sf in plan.scheme}
-    assert names == {"Documents", "Images"}
+    assert names == {"Reports", "Photos"}
     assert len(plan.moves) == 3  # all three files move into subfolders
 
 
@@ -72,9 +85,9 @@ def test_approved_execution_moves_files(agent, folder):
 
     assert len(report.moved) == 3
     assert not report.failed
-    assert (folder / "Documents" / "report.pdf").exists()
-    assert (folder / "Documents" / "notes.txt").exists()
-    assert (folder / "Images" / "photo.png").exists()
+    assert (folder / "Reports" / "report.pdf").exists()
+    assert (folder / "Reports" / "notes.txt").exists()
+    assert (folder / "Photos" / "photo.png").exists()
     # Originals are gone (moved, not copied).
     assert not (folder / "report.pdf").exists()
 
@@ -88,7 +101,7 @@ def test_undo_restores_original_layout(agent, folder):
     assert len(undo.moved) == 3
     assert (folder / "report.pdf").exists()
     assert (folder / "photo.png").exists()
-    assert not (folder / "Documents").exists() or not any((folder / "Documents").iterdir())
+    assert not (folder / "Reports").exists() or not any((folder / "Reports").iterdir())
 
 
 def test_rejected_execution_moves_nothing(agent, folder):
@@ -97,7 +110,7 @@ def test_rejected_execution_moves_nothing(agent, folder):
 
     assert not report.moved
     assert (folder / "report.pdf").exists()  # untouched
-    assert not (folder / "Documents").exists()
+    assert not (folder / "Reports").exists()
 
 
 def test_the_approval_gate_is_not_skippable(agent, folder):

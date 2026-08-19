@@ -200,17 +200,26 @@ def _organization_payload(profiles: list[FileProfile]) -> str:
             )
             return Answer(text=json.dumps({"folders": []}), citations=[])
 
-    class _Cfg:
-        image_extensions = frozenset({".png"})
-        max_files = 200
-        recursive = False
+    # The REAL config and deps, not a hand-rolled stub. This test asserts what
+    # actually leaves the machine, so it has to run through the same
+    # construction the product does -- a stub only carrying the fields the
+    # payload happened to need at the time silently stops exercising the real
+    # path the moment the config grows (which is exactly what happened when
+    # Organization gained provider limits and a canonical taxonomy).
+    from omnifile.config.agent import AgentConfig
+    from omnifile.modules.agentic.application.deps import AgentDeps
+    from omnifile.modules.agentic.infrastructure.in_memory_file_ops import (
+        InMemoryFileOps,
+    )
 
-    class _Deps:
-        llm_client = SpyLLM()
-        config = _Cfg()
-        metadata_db = None
-
-    nodes.propose_scheme(_Deps())({"file_profiles": profiles})
+    deps = AgentDeps(
+        config=AgentConfig(),
+        file_ops=InMemoryFileOps(),
+        llm_client=SpyLLM(),
+        metadata_db=None,
+        chunk_store=None,
+    )
+    nodes.propose_scheme(deps)({"file_profiles": profiles})
     return captured["payload"]
 
 

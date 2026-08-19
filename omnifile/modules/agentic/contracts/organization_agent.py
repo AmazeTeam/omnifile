@@ -19,8 +19,15 @@ class IOrganizationAgent(ABC):
     """Dry-run a folder organization, then execute an approved plan (undoable)."""
 
     @abstractmethod
-    def plan(self, folder: Path, goal: str | None = None, recursive: bool = False) -> Plan:
-        """Scan → profile → propose → concrete moves. Moves NOTHING."""
+    def plan(
+        self, folder: Path, goal: str | None = None, recursive: bool | None = None
+    ) -> Plan:
+        """Scan → profile → propose → concrete moves. Moves NOTHING.
+
+        ``recursive=None`` defers to AgentConfig rather than forcing a value,
+        so a caller that has no opinion gets the configured default instead of
+        silently overriding it with False.
+        """
 
     @abstractmethod
     def execute(self, plan: Plan, decision: ApprovalDecision) -> ExecutionReport:
