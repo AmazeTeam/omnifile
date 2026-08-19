@@ -1,11 +1,7 @@
 import { useState } from "react";
 import { ChevronDownIcon, FileIcon, FolderIcon } from "lucide-react";
 
-import type {
-  OrganizeConfidence,
-  OrganizeFile,
-  OrganizeFolder,
-} from "@/lib/api/real-organize";
+import type { OrganizeConfidence, OrganizeFile, OrganizeFolder } from "@/lib/api/real-organize";
 import { cn } from "@/lib/utils";
 
 interface OrganizationTreeProps {
@@ -95,12 +91,7 @@ function FolderNode({ folder, depth, onOpenFile }: FolderNodeProps) {
           aria-hidden="true"
         />
         <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span
-          className={cn(
-            "truncate text-sm",
-            depth === 0 ? "font-semibold" : "font-medium"
-          )}
-        >
+        <span className={cn("truncate text-sm", depth === 0 ? "font-semibold" : "font-medium")}>
           {folder.name}
         </span>
         <ConfidenceBadge confidence={folder.confidence} />

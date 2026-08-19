@@ -227,9 +227,7 @@ function OrganizeFolderPicker({
                   aria-hidden="true"
                   className={cn(
                     "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors duration-fast ease-standard",
-                    checked
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-input"
+                    checked ? "border-primary bg-primary text-primary-foreground" : "border-input"
                   )}
                 >
                   {checked && <CheckIcon className="size-3" />}
@@ -354,7 +352,8 @@ export function LibraryPage() {
                 batchSplits:
                   (total.metrics?.batchSplits ?? 0) + (result.summary?.metrics?.batchSplits ?? 0),
                 failedBatches:
-                  (total.metrics?.failedBatches ?? 0) + (result.summary?.metrics?.failedBatches ?? 0),
+                  (total.metrics?.failedBatches ?? 0) +
+                  (result.summary?.metrics?.failedBatches ?? 0),
                 promptTokens:
                   (total.metrics?.promptTokens ?? 0) + (result.summary?.metrics?.promptTokens ?? 0),
                 completionTokens:
@@ -363,8 +362,13 @@ export function LibraryPage() {
               },
             }),
             {
-              filesScanned: 0, foldersProposed: 0, moves: 0,
-              highConfidence: 0, needsReview: 0, alreadyFiled: 0, metrics: {},
+              filesScanned: 0,
+              foldersProposed: 0,
+              moves: 0,
+              highConfidence: 0,
+              needsReview: 0,
+              alreadyFiled: 0,
+              metrics: {},
             }
           )
         );

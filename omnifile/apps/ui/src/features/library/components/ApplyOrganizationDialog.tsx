@@ -53,8 +53,7 @@ export function ApplyOrganizationDialog({
   // Falls back to the tree total only when the server sent no summary (cloud,
   // or an older backend) -- an overcount is better than showing nothing, but
   // the server's number is the one that matches what will happen.
-  const fileCount =
-    summary?.moves ?? folders?.reduce((total, f) => total + f.totalFiles, 0) ?? 0;
+  const fileCount = summary?.moves ?? folders?.reduce((total, f) => total + f.totalFiles, 0) ?? 0;
   const untouched = (summary?.alreadyFiled ?? 0) + (summary?.needsReview ?? 0);
 
   return (
