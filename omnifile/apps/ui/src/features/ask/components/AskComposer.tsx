@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { FolderUpIcon, PaperclipIcon, SquareIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -23,6 +22,11 @@ interface AskComposerProps {
   onRecallLast: () => void;
   isStreaming: boolean;
   disabled?: boolean;
+  /** A drag is currently over the window (see useFileDropZone, owned by
+   * AskPage -- passed down rather than subscribed to here again, so a drop
+   * is only ever handled once). Highlights the composer's own border to
+   * reinforce AskDropOverlay's "drop here" affordance. */
+  isDragOver?: boolean;
 }
 
 /**
@@ -44,33 +48,12 @@ export function AskComposer({
   onRecallLast,
   isStreaming,
   disabled,
+  isDragOver,
 }: AskComposerProps) {
   const attachments = useAttachmentsStore((s) => s.attachments);
   const addPaths = useAttachmentsStore((s) => s.addPaths);
   const removeAttachment = useAttachmentsStore((s) => s.remove);
   const canAttach = platform.getPlatformCapabilities().canSelectFolder;
-
-  // Files/folders dropped anywhere on the window while Ask is the active
-  // page -- registered once, not per-render, since it's a global window
-  // listener (see PlatformAdapter.onFilesDropped's docstring). The web
-  // adapter's implementation never actually calls this handler.
-  useEffect(() => {
-    if (!canAttach) return;
-    let cancelled = false;
-    let unlisten: (() => void) | null = null;
-
-    void platform.onFilesDropped((paths) => {
-      void addPaths(paths);
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlisten = fn;
-    });
-
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, [canAttach, addPaths]);
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     // isComposing guards IME composition (Arabic, CJK, ...) -- Enter there
@@ -131,7 +114,8 @@ export function AskComposer({
         className={cn(
           "flex w-full items-end gap-2 rounded-2xl border border-border bg-card p-2.5 shadow-[var(--shadow-md)]",
           "transition-[box-shadow,border-color] duration-base ease-standard",
-          "has-[textarea:focus-visible]:border-ring has-[textarea:focus-visible]:ring-3 has-[textarea:focus-visible]:ring-ring/20"
+          "has-[textarea:focus-visible]:border-ring has-[textarea:focus-visible]:ring-3 has-[textarea:focus-visible]:ring-ring/20",
+          isDragOver && "border-accent ring-3 ring-accent/20"
         )}
       >
         {canAttach && (

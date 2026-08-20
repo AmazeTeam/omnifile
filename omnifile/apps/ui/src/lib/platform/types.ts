@@ -36,6 +36,20 @@ export interface PlatformCapabilities {
   canDropFiles: boolean;
 }
 
+/**
+ * One step of an OS-level drag-and-drop gesture over the app window.
+ * `paths` is only present on `"enter"` and `"drop"` -- the platform reports
+ * what's being dragged as soon as it crosses into the window, which is what
+ * lets a drop-zone overlay appear on enter rather than waiting for the drop
+ * itself. Deliberately excludes a continuous "over" step: the OS reports that
+ * on every pointer move while hovering, and nothing here needs it -- `enter`
+ * already has everything a caller wants to react to.
+ */
+export interface FileDropEvent {
+  type: "enter" | "leave" | "drop";
+  paths?: string[];
+}
+
 /** An OS notification for work that finished while the user was elsewhere. */
 export interface NotificationRequest {
   title: string;
@@ -85,15 +99,15 @@ export interface PlatformAdapter {
    */
   saveFile(request: SaveFileRequest): Promise<boolean>;
   /**
-   * Subscribes to files/folders dropped anywhere on the app window, as
-   * absolute paths -- the drag-and-drop half of Ask's "attach files"
-   * feature (selectFiles/selectFolder cover the Browse-button half). Resolves
-   * once the listener is registered; call the returned function to
-   * unsubscribe. The web adapter never invokes `handler` (see
-   * PlatformCapabilities.canDropFiles) but still returns a valid no-op
-   * unsubscribe so callers don't need an environment check to use this safely.
+   * Subscribes to the drag-and-drop lifecycle over the app window -- the
+   * drag-and-drop half of Ask's "attach files" feature (selectFiles/
+   * selectFolder cover the Browse-button half). Resolves once the listener
+   * is registered; call the returned function to unsubscribe. The web
+   * adapter never invokes `handler` (see PlatformCapabilities.canDropFiles)
+   * but still returns a valid no-op unsubscribe so callers don't need an
+   * environment check to use this safely.
    */
-  onFilesDropped(handler: (paths: string[]) => void): Promise<() => void>;
+  onFilesDropped(handler: (event: FileDropEvent) => void): Promise<() => void>;
   getPlatformCapabilities(): PlatformCapabilities;
 }
 

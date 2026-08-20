@@ -69,10 +69,22 @@ deployment.
 **Frontend:** `useAttachmentsStore` (not persisted, not keyed by chat id — a transient scope for
 whatever's about to be asked next, same lifetime as the draft question text) backs a chip row
 above `AskComposer` with a live "Asking about: N items" indicator, a Browse dropdown
-(`platform.selectFiles()`/`selectFolder()`, already existed), and drag-and-drop via a new
+(`platform.selectFiles()`/`selectFolder()`, already existed), and drag-and-drop via
 `PlatformAdapter.onFilesDropped()` (Tauri's `getCurrentWebview().onDragDropEvent`, since
 `dragDropEnabled` intercepts the OS drop before any DOM `drop` event fires; a no-op on the web
 adapter — `PlatformCapabilities.canDropFiles` gates the UI).
+
+**Drop-zone polish (ChatGPT-style):** `onFilesDropped` reports the full drag lifecycle now
+(`FileDropEvent`: `"enter" | "leave" | "drop"`, not just the final drop — Tauri's own event
+already carries this, "over" is the one step deliberately not forwarded, since it fires
+continuously on every pointer move and nothing here needs it). A single subscription
+(`useFileDropZone`, owned by `AskPage` — subscribing twice would add a dropped file twice) drives
+a dimmed/blurred full-pane overlay (`AskDropOverlay`) the instant a drag enters the window, not
+just on drop, plus a subtle accent-ring highlight on the composer itself. Two motion layers, both
+using the shared calm-motion tokens (`lib/motion.ts` — no bounce/overshoot, same character as
+every other overlay in the app): the backdrop is a plain fade (scaling a full-pane element would
+read as the page itself moving), the drop-zone card uses the existing (previously unused)
+`scaleIn` variant so it reads as a distinct object arriving.
 
 **Verified:** new unit tests for pre-fusion scope filtering in dense/sparse/hybrid, the hard-refusal
 path (LLM never called), the scoped prompt variant, and unscoped-behavior-unchanged regressions

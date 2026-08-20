@@ -3,9 +3,11 @@ import { motion } from "motion/react";
 
 import { AskComposer } from "@/features/ask/components/AskComposer";
 import { AskComposerTransitionOverlay } from "@/features/ask/components/AskComposerTransitionOverlay";
+import { AskDropOverlay } from "@/features/ask/components/AskDropOverlay";
 import { AskTranscript } from "@/features/ask/components/AskTranscript";
 import { ChatTray } from "@/features/ask/components/ChatTray";
 import { useAsk } from "@/features/ask/hooks/use-ask";
+import { useFileDropZone } from "@/features/ask/hooks/use-file-drop-zone";
 import { useAskTransitionStore } from "@/features/ask/state/ask-transition-store";
 import { NoIndexedContentEmptyState } from "@/features/library/components/NoIndexedContentEmptyState";
 import { useHasIndexedContent } from "@/features/library/hooks/use-has-indexed-content";
@@ -26,6 +28,7 @@ export function AskPage() {
   const health = useBackendHealth();
   const { turns, isStreaming, submit, cancel } = useAsk();
   const { hasContent, isLoading: contentLoading } = useHasIndexedContent();
+  const { isDragOver } = useFileDropZone();
   useSlashFocus("ask-input");
 
   // Home-to-Ask handoff (see AskComposerTransitionOverlay's docstring for
@@ -138,6 +141,7 @@ export function AskPage() {
                 onRecallLast={handleRecallLast}
                 isStreaming={isStreaming}
                 disabled={backendDown}
+                isDragOver={isDragOver}
               />
             </div>
           </div>
@@ -151,6 +155,8 @@ export function AskPage() {
             onDone={clearTransition}
           />
         )}
+
+        <AskDropOverlay active={isDragOver} />
       </div>
 
       <ChatTray />

@@ -1,4 +1,5 @@
 import type {
+  FileDropEvent,
   FileReference,
   NotificationRequest,
   PlatformAdapter,
@@ -87,7 +88,7 @@ export const webPlatform: PlatformAdapter = {
     }
   },
 
-  async onFilesDropped(_handler: (paths: string[]) => void): Promise<() => void> {
+  async onFilesDropped(_handler: (event: FileDropEvent) => void): Promise<() => void> {
     // A browser drop event hands over File objects, never an absolute
     // filesystem path -- nothing this feature could act on. Registering
     // nothing (rather than throwing) matches getAssetUrl's "gracefully
