@@ -565,6 +565,11 @@ def _settings_request(demo_enabled: bool):
         search_service=None,
         metadata_db=None,
         answer_service=None,
+        # _persist_current_settings reads .dimension off the current
+        # vector_store to record it alongside the embedding provider/model
+        # (see PersistedSettings.embedding_dimension) -- this gate test isn't
+        # about that, so a stand-in with a fixed dimension is enough.
+        vector_store=SimpleNamespace(dimension=384),
         # Stand-in for the real TextIndexingEngine -- update_settings calls
         # update_vision_client on it unconditionally; this gate test isn't
         # about that seam, so a no-op is enough (matches the port's own

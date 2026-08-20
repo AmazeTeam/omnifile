@@ -220,6 +220,18 @@ def test_prompt_builder_with_no_history_is_unchanged():
     assert PromptBuilder().build("q", blocks) == PromptBuilder().build("q", blocks, history=[])
 
 
+def test_prompt_builder_scoped_names_the_attached_files():
+    blocks = [TextContent(text="[1] some passage")]
+    system_text = PromptBuilder().build("q", blocks, scoped=True)[0].content[0].text
+    assert "attached files" in system_text
+
+
+def test_prompt_builder_unscoped_does_not_mention_attachments():
+    blocks = [TextContent(text="[1] some passage")]
+    system_text = PromptBuilder().build("q", blocks, scoped=False)[0].content[0].text
+    assert "attached files" not in system_text
+
+
 # ── AnswerService: citations ──────────────────────────────────────────────
 
 
@@ -321,6 +333,111 @@ def test_empty_retrieval_refuses_without_calling_the_llm():
     assert "don't know" in answer.text
     assert answer.citations == []
     assert llm.seen_messages is None  # the LLM was never called
+
+
+# ── AnswerService: scoped chats (attached files/folders) ──────────────────
+
+
+def test_scope_job_ids_is_forwarded_to_the_search_query():
+    search = FakeSearch(CORPUS)
+    service = AnswerService(search, FakeLLM("[1]"), FakeMetadataDB({"job-a": "/x"}))
+    service.answer("q", scope_job_ids=["job-a", "job-b"])
+    assert search.last_query.job_ids == ["job-a", "job-b"]
+
+
+def test_unscoped_answer_passes_no_job_ids():
+    search = FakeSearch(CORPUS)
+    service = AnswerService(search, FakeLLM("[1]"), FakeMetadataDB({"job-a": "/x"}))
+    service.answer("q")
+    assert search.last_query.job_ids is None
+
+
+def test_scoped_search_with_results_uses_the_scoped_prompt():
+    service, llm = _service("Answer from the attached files [1].")
+    service.answer("q", scope_job_ids=["job-a"])
+    system_text = llm.seen_messages[0].content[0].text
+    assert "attached files" in system_text
+
+
+def test_scoped_search_with_zero_results_names_the_attachment_count():
+    # Empty retrieval already refuses unconditionally (see
+    # test_empty_retrieval_refuses_without_calling_the_llm) -- scope just
+    # changes the refusal's wording so the user knows it's their attachment
+    # that came up short, not the whole index.
+    llm = FakeLLM("this should never be seen")
+    service = AnswerService(
+        search_service=FakeSearch([]),
+        llm_client=llm,
+        metadata_db=FakeMetadataDB({}),
+    )
+    answer = service.answer("anything", scope_job_ids=["job-a", "job-b"])
+
+    assert llm.seen_messages is None  # the LLM was never called
+    assert "2" in answer.text
+    assert "attached" in answer.text
+    assert answer.finish_reason == "no_context"
+    assert answer.citations == []
+
+
+def test_scoped_refusal_is_persisted_to_chat_history():
+    chat_store = FakeChatStore()
+    service = AnswerService(
+        search_service=FakeSearch([]),
+        llm_client=FakeLLM("unused"),
+        metadata_db=FakeMetadataDB({}),
+        chat_store=chat_store,
+    )
+    service.answer("anything", chat_id="chat-1", scope_job_ids=["job-a"])
+    assert len(chat_store.appended) == 1
+    assert "attached" in chat_store.appended[0][2]  # answer_text
+
+
+def test_unscoped_empty_retrieval_refusal_is_unaffected_by_scoping_support():
+    # Regression guard: adding the scoped-refusal wording path must not
+    # change the existing unscoped refusal.
+    llm = FakeLLM("this should never be seen")
+    service = AnswerService(
+        search_service=FakeSearch([]),
+        llm_client=llm,
+        metadata_db=FakeMetadataDB({}),
+    )
+    answer = service.answer("anything")
+    assert llm.seen_messages is None
+    assert answer.finish_reason == "no_context"
+    assert "don't know" in answer.text
+    assert "attached" not in answer.text
+
+
+def test_stream_scoped_with_zero_results_never_calls_the_llm():
+    llm = FakeLLM("this should never be seen")
+    service = AnswerService(
+        search_service=FakeSearch([]),
+        llm_client=llm,
+        metadata_db=FakeMetadataDB({}),
+    )
+    streamed = service.stream("anything", scope_job_ids=["job-a"])
+    text = "".join(d.text for d in streamed)
+
+    assert llm.seen_messages is None
+    assert "1" in text
+    assert streamed.answer is not None
+    assert streamed.answer.finish_reason == "no_context"
+
+
+def test_stream_scoped_refusal_is_persisted():
+    # A deterministic refusal is known in full before any streaming starts
+    # (unlike a real LLM answer), so it's persisted immediately rather than
+    # deferred until the caller drains the delta iterator.
+    chat_store = FakeChatStore()
+    service = AnswerService(
+        search_service=FakeSearch([]),
+        llm_client=FakeLLM("unused"),
+        metadata_db=FakeMetadataDB({}),
+        chat_store=chat_store,
+    )
+    service.stream("anything", chat_id="chat-1", scope_job_ids=["job-a"])
+    assert len(chat_store.appended) == 1
+    assert "attached" in chat_store.appended[0][2]
 
 
 # ── AnswerService: streaming ──────────────────────────────────────────────

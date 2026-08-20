@@ -3,6 +3,7 @@ import { deleteChat, getChatMessages, listChats } from "./real-chats";
 import { createMockClient } from "./mock-client";
 import { realAsk } from "./real-ask";
 import { realGetBackendHealth } from "./real-health";
+import { realResolveScope } from "./real-scope";
 import { realSearch } from "./real-search";
 
 export * from "./types";
@@ -23,6 +24,7 @@ export * from "./fixtures";
 export const apiClient: OmniFileApiClient = {
   ...createMockClient({ search: realSearch }),
   ask: realAsk,
+  resolveScope: realResolveScope,
   getBackendHealth: realGetBackendHealth,
   listChats,
   getChatMessages,

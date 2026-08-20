@@ -116,6 +116,10 @@ class AskRequest(BaseModel):
     # it to fold prior turns from the same chat into the prompt and to
     # persist this exchange once it completes.
     chatId: str
+    # job_ids of files/folders the user attached to this chat (folders
+    # already expanded client-side via /ask/scope/resolve). None/empty ->
+    # unscoped, searches the whole index -- unchanged existing behaviour.
+    scopeJobIds: Optional[list[str]] = None
 
 
 class CitationOut(BaseModel):

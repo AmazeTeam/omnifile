@@ -33,7 +33,9 @@ class FakeRetriever:
     def __init__(self, ids: list[int]) -> None:
         self._ids = ids
 
-    def retrieve(self, text: str, top_k: int) -> list[RetrievalCandidate]:
+    def retrieve(
+        self, text: str, top_k: int, allowed_vector_ids: set[int] | None = None
+    ) -> list[RetrievalCandidate]:
         return [
             RetrievalCandidate(vector_id=i, score=1.0 / (r + 1), rank=r + 1, source="fake")
             for r, i in enumerate(self._ids[:top_k])

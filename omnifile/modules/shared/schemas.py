@@ -151,6 +151,17 @@ class Query:
     # irrelevant passage costs tokens and widens the injection surface, so
     # that is where filtering earns its keep.
     apply_relevance_gate: bool = False
+    # job_ids of files/folders a chat is scoped to (Ask's "attach files/
+    # folders" feature) -- a folder is already expanded to its member
+    # job_ids by the caller (apps/api/routes/ask.py's /ask/scope/resolve)
+    # before this is constructed. Resolved to concrete vector ids and
+    # applied INSIDE HybridSearchService, BEFORE fusion (see
+    # search_services.py._resolve_scope) -- unlike source_type above, which
+    # is applied post-fusion, a narrow scope can be smaller than the
+    # candidate pool and a post-hoc filter would starve out real matches.
+    # None (the default) means unscoped: search the whole index, today's
+    # unchanged behaviour.
+    job_ids: list[str] | None = None
 
     def __post_init__(self) -> None:
         if not self.text or not self.text.strip():
@@ -159,6 +170,8 @@ class Query:
             raise ValueError("top_k must be greater than zero.")
         if self.source_type not in (None, "document", "image"):
             raise ValueError('source_type must be "document", "image", or None.')
+        if self.job_ids is not None and not self.job_ids:
+            raise ValueError("job_ids must be None or a non-empty list.")
 
 
 @dataclass

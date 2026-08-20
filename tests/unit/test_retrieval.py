@@ -295,7 +295,9 @@ def test_empty_query_is_rejected():
 
 def test_failing_retriever_degrades_instead_of_raising(service):
     class Broken(IRetriever):
-        def retrieve(self, query: str, top_k: int) -> list[RetrievalCandidate]:
+        def retrieve(
+            self, query: str, top_k: int, allowed_vector_ids: set[int] | None = None
+        ) -> list[RetrievalCandidate]:
             raise RuntimeError("index unavailable")
 
     service._dense = Broken()
@@ -321,6 +323,87 @@ def test_refresh_rebuilds_sparse_and_is_safe_for_dense(service, chunk_store):
 
     results = service.search(Query(text="kubernetes", top_k=3, strategy="sparse"))
     assert results[0].vector_id == 99
+
+
+# ── File/folder-scoped search (Query.job_ids) ─────────────────────────────
+
+
+def test_dense_retrieve_respects_allowed_vector_ids(vector_store):
+    """job-a owns vector_ids 1-2; scoping to job-a must exclude job-b's
+    invoice chunk (vector_id 3) even though it would otherwise win."""
+    hits = DenseRetriever(KeywordEmbedder(), vector_store).retrieve(
+        "invoice", top_k=5, allowed_vector_ids={1, 2}
+    )
+    assert all(h.vector_id in {1, 2} for h in hits)
+
+
+def test_sparse_retrieve_respects_allowed_vector_ids(chunk_store):
+    hits = BM25Retriever(chunk_store).retrieve(
+        "INV-2024-00917", top_k=5, allowed_vector_ids={1, 2}
+    )
+    assert hits == []  # the only matching chunk (vector_id 3) is out of scope
+
+
+def test_hybrid_search_scoped_to_job_excludes_other_jobs(service):
+    """Scoping to job-a's own vector_ids (1, 2) must never surface job-b's
+    content, even for a query that unscoped hybrid search resolves to job-b."""
+    unscoped = service.search(Query(text="invoice", top_k=3))
+    assert unscoped[0].job_id == "job-b"
+
+    scoped = service.search(Query(text="invoice", top_k=3, job_ids=["job-a"]))
+    assert all(r.job_id == "job-a" for r in scoped)
+
+
+def test_hybrid_search_scoped_to_matching_job_still_finds_it(service):
+    scoped = service.search(Query(text="invoice", top_k=3, job_ids=["job-b"]))
+    assert scoped
+    assert scoped[0].vector_id == 3
+
+
+def test_hybrid_search_scope_with_no_indexed_content_returns_empty(service):
+    """A scope that resolves to zero vector_ids (e.g. an attached file with no
+    chunks) must return [] -- never silently fall back to the full index."""
+    results = service.search(Query(text="invoice", top_k=3, job_ids=["job-nonexistent"]))
+    assert results == []
+
+
+def test_hybrid_search_scope_filters_before_fusion_not_after(service, chunk_store):
+    """The bug this feature deliberately avoids: a post-hoc filter (applied
+    after RRF fusion, like the existing source_type filter) can starve out a
+    real in-scope match that ranked outside the unfiltered candidate pool.
+    Verified by inspecting what each retriever actually received: both must
+    see allowed_vector_ids BEFORE they produce candidates, not after."""
+
+    class SpyRetriever(IRetriever):
+        def __init__(self, wrapped: IRetriever) -> None:
+            self._wrapped = wrapped
+            self.seen_allowed_vector_ids: "object" = "not called"
+
+        def retrieve(self, query, top_k, allowed_vector_ids=None):
+            self.seen_allowed_vector_ids = allowed_vector_ids
+            return self._wrapped.retrieve(query, top_k, allowed_vector_ids)
+
+        def refresh(self) -> None:
+            self._wrapped.refresh()
+
+    dense_spy = SpyRetriever(service._dense)
+    sparse_spy = SpyRetriever(service._sparse)
+    service._dense = dense_spy
+    service._sparse = sparse_spy
+
+    service.search(Query(text="retrieval search", top_k=3, job_ids=["job-a"]))
+
+    expected = set(chunk_store.get_vector_ids_by_job("job-a"))
+    assert dense_spy.seen_allowed_vector_ids == expected
+    assert sparse_spy.seen_allowed_vector_ids == expected
+
+
+def test_unscoped_search_is_unaffected_by_job_ids_field_existing(service):
+    """Regression guard: adding Query.job_ids must not change behaviour when
+    it's left at its default (None)."""
+    results = service.search(Query(text="retrieval search", top_k=3))
+    assert results
+    assert results[0].job_id == "job-a"
 
 
 # ── Reranker integration (real model, no mocks) ───────────────────────────

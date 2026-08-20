@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   ChatSummary,
   LibrarySource,
+  ScopeItem,
   SearchResult,
   SearchStrategy,
 } from "./types";
@@ -26,6 +27,9 @@ export interface AskOptions {
    * persist this exchange under it. Always required: use-ask.ts mints one
    * before the first message of a new chat. */
   chatId: string;
+  /** job_ids of files/folders attached to this chat (see attachments-store.ts).
+   * Omitted/undefined for the unscoped default: search the whole index. */
+  scopeJobIds?: string[];
 }
 
 /** Mirrors AnswerService.stream()'s shape in generation/application/answer_service.py. */
@@ -51,6 +55,9 @@ export interface OmniFileApiClient {
   indexFolder(path: string): Promise<LibrarySource>;
   search(query: string, opts?: SearchOptions): Promise<SearchResult[]>;
   ask(question: string, opts: AskOptions): Promise<StreamedAnswer>;
+  /** Resolves raw filesystem paths (a file/folder picker selection or a
+   * drag-and-drop) to their indexed job_ids -- desktop-only, see ScopeItem. */
+  resolveScope(paths: string[]): Promise<ScopeItem[]>;
   listChats(): Promise<ChatSummary[]>;
   getChatMessages(chatId: string): Promise<ChatMessage[]>;
   deleteChat(chatId: string): Promise<void>;

@@ -35,6 +35,20 @@ class ChunkStore(ABC):
         """Exact vector ids a job owns -- what cleanup needs to purge it from the vector store."""
         pass
 
+    def get_vector_ids_by_jobs(self, job_ids: list[str]) -> list[int]:
+        """Vector ids owned by any of ``job_ids`` -- how a scoped chat's
+        attached files/folders (Query.job_ids) resolve to the concrete
+        vector ids HybridSearchService restricts retrieval to.
+
+        Concrete default loops get_vector_ids_by_job -- correct for any
+        implementation, just not batched. PostgresChunkStore overrides this
+        with a single query.
+        """
+        ids: list[int] = []
+        for job_id in job_ids:
+            ids.extend(self.get_vector_ids_by_job(job_id))
+        return ids
+
     @abstractmethod
     def delete_by_job_id(self, job_id: str) -> None:
         """Delete every chunk belonging to a job."""

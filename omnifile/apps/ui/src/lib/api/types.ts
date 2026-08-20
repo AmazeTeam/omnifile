@@ -132,6 +132,21 @@ export interface AnswerDelta {
 }
 
 // ---------------------------------------------------------------------------
+// Ask scope -- REAL SHAPE (apps/api/routes/ask.py: ScopeItemOut, ScopeResolveResponse)
+// Desktop-only: resolving a raw filesystem path to job_ids needs a local
+// filesystem, which a cloud/Drive deployment doesn't have.
+// ---------------------------------------------------------------------------
+
+/** One raw path (file or folder) resolved to the indexed documents under it. */
+export interface ScopeItem {
+  path: string;
+  name: string;
+  isFolder: boolean;
+  jobIds: string[];
+  docCount: number;
+}
+
+// ---------------------------------------------------------------------------
 // Chats -- REAL SHAPE (apps/api_shared/wire.py: ChatSummaryOut, ChatMessageOut;
 // apps/api/routes/chats.py, apps/api_cloud/routes/chats.py)
 // ---------------------------------------------------------------------------

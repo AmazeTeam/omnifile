@@ -3,6 +3,7 @@ import { useRef } from "react";
 import { apiClient } from "@/lib/api";
 
 import { useAskSessionStore } from "@/features/ask/state/ask-store";
+import { useAttachmentsStore } from "@/features/ask/state/attachments-store";
 import { useChatsStore } from "@/features/ask/state/chats-store";
 import { deriveChatTitle } from "@/features/ask/lib/derive-title";
 
@@ -37,6 +38,14 @@ export function useAsk() {
     const trimmed = question.trim();
     if (!trimmed || isStreaming) return;
 
+    // Only fully-resolved attachments with real indexed content contribute
+    // to the scope -- a still-resolving or failed/empty chip must never
+    // silently narrow (or silently fail to narrow) what gets searched.
+    const attachments = useAttachmentsStore.getState().attachments;
+    const scopeJobIds = attachments
+      .filter((a) => a.status === "resolved" && a.docCount > 0)
+      .flatMap((a) => a.jobIds);
+
     // No active chat yet -- this question starts a brand-new one. Minted
     // client-side (crypto.randomUUID(), same convention turn ids already
     // use) so there's no round-trip before the user can type; the backend
@@ -65,7 +74,11 @@ export function useAsk() {
     controllerRef.current = controller;
 
     try {
-      const streamed = await apiClient.ask(trimmed, { signal: controller.signal, chatId });
+      const streamed = await apiClient.ask(trimmed, {
+        signal: controller.signal,
+        chatId,
+        scopeJobIds: scopeJobIds.length > 0 ? scopeJobIds : undefined,
+      });
       for await (const delta of streamed.deltas) {
         appendDelta(chatId, id, delta.text);
       }

@@ -100,5 +100,12 @@ export function createMockClient(overrides: MockClientOverrides = {}): OmniFileA
     async deleteChat() {
       await wait();
     },
+
+    // Always overridden by the real implementation in index.ts -- desktop
+    // only, needs a real filesystem/backend to resolve anything meaningful.
+    async resolveScope() {
+      await wait();
+      return [];
+    },
   };
 }

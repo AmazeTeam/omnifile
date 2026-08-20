@@ -7,6 +7,84 @@ commit for the full diff and reasoning.
 
 ---
 
+## Ask/Search split on an embedding-settings change: two root causes, one boot-time guard
+
+**Symptom:** `GET /search` returned correct, relevant results for a query, but the identical
+question through `POST /ask` answered "I don't know" / hallucinated — reproduced live: search
+found `OmniFile_SRS.pdf` at 99%+ relevance for "what is omnifile", Ask returned nothing.
+
+**Root cause #1:** `update_embedding_settings` (`apps/api/routes/settings.py`) rebuilds
+`app.state.search_service` after a live embedding-model change, but never rebuilt
+`app.state.answer_service` — which captures its `search_service` collaborator once, by reference,
+at construction (`AnswerService.__init__`). `GET /search` reads `app.state.search_service` fresh
+every request; `POST /ask` uses the orphaned old `AnswerService`, still holding the pre-change
+`HybridSearchService` (wrong embedder dimension against the now-current `vectors` table — silently
+swallowed by `_run()`'s broad except — and a BM25 corpus frozen from before the switch). Fixed by
+adding the same `_rebuild_answer_service(request)` call the LLM/VLM handler already makes.
+
+**Root cause #2 (the actual mechanism behind this specific occurrence):** boot-time dimension
+resolution (`main.py::_resolve_vector_dimension`) trusted whichever dimension the live `vectors`
+table physically was, with no way to notice it had drifted from the persisted embedding
+provider/model — so a process that started after the table and the persisted settings had gone
+out of sync (e.g. a settings write that updated the row without the table ever being resized)
+silently built a mismatched embedder/vector_store pair from the very first request, no live
+settings change required. **Fix:** `PersistedSettings` gained `embedding_dimension` (new column,
+`ALTER TABLE ADD COLUMN IF NOT EXISTS` — `CREATE TABLE IF NOT EXISTS` cannot add it to an existing
+table), written by `_persist_current_settings` from `app.state.vector_store.dimension` on every
+settings save. Boot now compares this against the table's real column width: matching is a no-op;
+drift on an **empty** table self-heals (the same `ALTER TABLE ... TYPE vector(N)` the live
+`/settings/embedding` path already performs); drift on a **non-empty** table refuses to start
+(`EmbeddingDimensionDrift`) with an actionable message, rather than silently serving `POST /ask`
+with a pipeline that can never find anything.
+
+**Verification:** `tests/unit/test_vector_dimension_reconciliation.py` (new) — no-table, matching,
+empty-table-heals, non-empty-table-refuses. Live: killed and restarted the backend after fixing
+the underlying drift, confirmed no `EmbeddingDimensionDrift` at boot, then re-ran the exact
+reported query end-to-end — real, correctly-cited answer.
+
+---
+
+## Ask about specific files or folders (scoped chat)
+
+**Ask:** let the user attach specific files/folders to a chat (Browse button or drag-and-drop)
+and restrict that chat's answers to only those documents, instead of the whole index.
+
+**Design:** reused existing identity/metadata end to end rather than adding a second
+file-tracking concept — `MetadataDB.get_by_path`/`list_job_ids_by_path_prefix` resolve a raw
+picked/dropped path to job_ids (new `POST /ask/scope/resolve`), and `ChunkStore.
+get_vector_ids_by_jobs` (new, batched) resolves those job_ids to vector ids. `Query.job_ids`
+carries the scope into `HybridSearchService`, which resolves it to `allowed_vector_ids` and pushes
+that into **both** `DenseRetriever` (SQL `WHERE vector_id = ANY(...)`) and `BM25Retriever`
+(pre-sort candidate filtering) — filtered before RRF fusion, not after, unlike the existing
+`source_type` filter's post-fusion pattern. A scope that resolves to zero results returns `[]`
+with no fallback to the unscoped index, which lets `AnswerService`'s existing unconditional
+empty-retrieval refusal (see `docs/CHANGELOG.md`'s grounding-hardening entry) give scope-specific
+wording ("the N attached files don't contain enough information...") instead of the generic
+"don't know" — still never calling the LLM. When the scope does return something, a scoped prompt
+variant (`PromptBuilder`'s `_SCOPED_SYSTEM_PROMPT`) names the attachment explicitly so a refusal
+reads as "these files don't answer this" rather than "nothing is indexed at all". Desktop-only —
+`apps/api_cloud` untouched, since there's no local filesystem to browse/drop from on a Drive-backed
+deployment.
+
+**Frontend:** `useAttachmentsStore` (not persisted, not keyed by chat id — a transient scope for
+whatever's about to be asked next, same lifetime as the draft question text) backs a chip row
+above `AskComposer` with a live "Asking about: N items" indicator, a Browse dropdown
+(`platform.selectFiles()`/`selectFolder()`, already existed), and drag-and-drop via a new
+`PlatformAdapter.onFilesDropped()` (Tauri's `getCurrentWebview().onDragDropEvent`, since
+`dragDropEnabled` intercepts the OS drop before any DOM `drop` event fires; a no-op on the web
+adapter — `PlatformCapabilities.canDropFiles` gates the UI).
+
+**Verified:** new unit tests for pre-fusion scope filtering in dense/sparse/hybrid, the hard-refusal
+path (LLM never called), the scoped prompt variant, and unscoped-behavior-unchanged regressions
+(`tests/unit/test_retrieval.py`, `tests/unit/test_generation.py`, all passing against a clean
+database). Live-checked against the real backend: `POST /ask/scope/resolve` correctly resolves an
+exact file, a folder, and a nonexistent path; `POST /ask` scoped to a file that doesn't contain the
+answer hard-refuses without an LLM call; scoped to the *wrong* file for a query a *different*
+indexed file could have answered also correctly refuses rather than leaking that other file's
+content; unscoped `/search` and `/ask` unaffected.
+
+---
+
 ## Organization hardened: token-aware batching, explicit retry, canonical taxonomy
 
 **Ask:** production-harden Organization against the defects a diagnostic

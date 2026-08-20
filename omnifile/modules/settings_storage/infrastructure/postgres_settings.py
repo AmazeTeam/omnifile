@@ -28,6 +28,15 @@ class PostgresSettingsStore(ISettingsStore):
     def _ensure_schema(self) -> None:
         with self._pool.connection() as conn:
             conn.execute(SETTINGS_TABLE)
+            # CREATE TABLE IF NOT EXISTS cannot add a column to an
+            # already-existing table (see CLAUDE.md's documented gotcha) --
+            # embedding_dimension was added after this table shipped, so an
+            # existing install needs this explicit migration or `load()`
+            # below fails with "column does not exist".
+            conn.execute(
+                "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS "
+                "embedding_dimension INTEGER"
+            )
             conn.commit()
 
     def load(self) -> PersistedSettings | None:
@@ -47,6 +56,7 @@ class PostgresSettingsStore(ISettingsStore):
             vlm_base_url=row["vlm_base_url"],
             embedding_provider=row["embedding_provider"],
             embedding_model=row["embedding_model"],
+            embedding_dimension=row["embedding_dimension"],
             ollama_base_url=row["ollama_base_url"],
             default_top_k=row["default_top_k"],
         )
@@ -59,15 +69,15 @@ class PostgresSettingsStore(ISettingsStore):
                     id, llm_provider, llm_model, llm_base_url, llm_temperature,
                     llm_max_tokens, llm_context_tokens,
                     vlm_provider, vlm_model, vlm_base_url,
-                    embedding_provider, embedding_model, ollama_base_url,
-                    default_top_k, updated_at
+                    embedding_provider, embedding_model, embedding_dimension,
+                    ollama_base_url, default_top_k, updated_at
                 )
                 VALUES (
                     1, %(llm_provider)s, %(llm_model)s, %(llm_base_url)s, %(llm_temperature)s,
                     %(llm_max_tokens)s, %(llm_context_tokens)s,
                     %(vlm_provider)s, %(vlm_model)s, %(vlm_base_url)s,
-                    %(embedding_provider)s, %(embedding_model)s, %(ollama_base_url)s,
-                    %(default_top_k)s, %(updated_at)s
+                    %(embedding_provider)s, %(embedding_model)s, %(embedding_dimension)s,
+                    %(ollama_base_url)s, %(default_top_k)s, %(updated_at)s
                 )
                 ON CONFLICT (id) DO UPDATE SET
                     llm_provider = EXCLUDED.llm_provider,
@@ -81,6 +91,7 @@ class PostgresSettingsStore(ISettingsStore):
                     vlm_base_url = EXCLUDED.vlm_base_url,
                     embedding_provider = EXCLUDED.embedding_provider,
                     embedding_model = EXCLUDED.embedding_model,
+                    embedding_dimension = EXCLUDED.embedding_dimension,
                     ollama_base_url = EXCLUDED.ollama_base_url,
                     default_top_k = EXCLUDED.default_top_k,
                     updated_at = EXCLUDED.updated_at
@@ -97,6 +108,7 @@ class PostgresSettingsStore(ISettingsStore):
                     "vlm_base_url": settings.vlm_base_url,
                     "embedding_provider": settings.embedding_provider,
                     "embedding_model": settings.embedding_model,
+                    "embedding_dimension": settings.embedding_dimension,
                     "ollama_base_url": settings.ollama_base_url,
                     "default_top_k": settings.default_top_k,
                     "updated_at": _utc_now(),

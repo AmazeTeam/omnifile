@@ -64,24 +64,20 @@ _DEV_ORIGINS = [
 ]
 
 
-def _resolve_vector_dimension(
-    database_url: str, embedding_model_name: str, embedder=None
-) -> int:
-    """The vectors table's real column width if it already exists (cheap,
-    no model load); only falls back to probing the embedder for a database
-    nothing has indexed into yet -- a fresh install with no vectors table.
+class EmbeddingDimensionDrift(RuntimeError):
+    """Raised at startup when the persisted embedding_dimension disagrees
+    with the live `vectors` table's actual column width AND real vectors
+    already exist -- see _resolve_vector_dimension's docstring for the
+    failure this prevents. Refuses to start rather than silently building a
+    mismatched embedder/vector_store pair: that failure mode is invisible
+    until Ask (not Search -- see docs/CHANGELOG.md) is asked a question,
+    by which point the symptom ("I don't know") gives no hint the real
+    cause is a dimension mismatch three layers down."""
 
-    ``embedder`` lets the caller pass the one shared, already-(background-)
-    loading instance instead of this constructing its own: LocalEmbeddingService
-    now loads its weights on a background thread and blocks inside .embed()
-    until ready (see local_embedding.py), so probing a *second*, independent
-    instance here would mean loading the whole model twice into RAM for no
-    reason. Passing the actual configured embedder also makes the probe
-    provider-agnostic -- without it, a fresh, nothing-indexed-yet install
-    configured for Ollama would get the *local* model's dimension instead of
-    Ollama's, since the fallback below always constructs a
-    LocalEmbeddingService. Only reached when the caller has no shared
-    instance to hand in (e.g. a standalone script)."""
+
+def _existing_vectors_dimension(database_url: str) -> int | None:
+    """The `vectors` table's real column width, or None if the table
+    doesn't exist yet (a fresh install)."""
     import psycopg
 
     try:
@@ -92,8 +88,81 @@ def _resolve_vector_dimension(
             ).fetchone()
         if row and row[0] and "(" in row[0]:
             return int(row[0].split("(")[1].rstrip(")"))
-    except Exception:  # noqa: BLE001 - table doesn't exist yet; fall through to probing
+    except Exception:  # noqa: BLE001 - table doesn't exist yet
         pass
+    return None
+
+
+def _resolve_vector_dimension(
+    database_url: str,
+    embedding_model_name: str,
+    embedder=None,
+    persisted_dimension: int | None = None,
+) -> int:
+    """The dimension every collaborator built this boot should agree on.
+
+    The vectors table's real column width wins when it exists (cheap, no
+    model load) -- UNLESS ``persisted_dimension`` (PersistedSettings.
+    embedding_dimension, the dimension the CURRENT persisted embedding
+    provider/model was last confirmed to produce) disagrees with it. That
+    disagreement is exactly the failure this closes: a prior settings write
+    that updated the persisted provider/model without the table ever being
+    resized to match (confirmed live -- GET /search worked, POST /ask
+    silently found nothing, both reading the same "current" config but one
+    of them via a table stuck at the old width). An empty table can be
+    healed by resizing to the persisted value; a non-empty one can't be
+    silently reinterpreted without either corrupting reads or discarding
+    real data, so that case refuses to start instead (see
+    EmbeddingDimensionDrift).
+
+    Falls back to probing the embedder only for a database nothing has
+    indexed into yet -- a fresh install with no vectors table. ``embedder``
+    lets the caller pass the one shared, already-(background-)loading
+    instance instead of this constructing its own: LocalEmbeddingService
+    now loads its weights on a background thread and blocks inside .embed()
+    until ready (see local_embedding.py), so probing a *second*, independent
+    instance here would mean loading the whole model twice into RAM for no
+    reason. Passing the actual configured embedder also makes the probe
+    provider-agnostic -- without it, a fresh, nothing-indexed-yet install
+    configured for Ollama would get the *local* model's dimension instead of
+    Ollama's, since the fallback below always constructs a
+    LocalEmbeddingService. Only reached when the caller has no shared
+    instance to hand in (e.g. a standalone script)."""
+    existing = _existing_vectors_dimension(database_url)
+
+    if existing is not None and persisted_dimension is not None and existing != persisted_dimension:
+        import psycopg
+
+        with psycopg.connect(database_url) as conn:
+            count = conn.execute("SELECT COUNT(*) AS n FROM vectors").fetchone()[0]
+
+        if count == 0:
+            # Nothing to lose -- heal by resizing to what the persisted
+            # config actually intends, the same ALTER TABLE the live
+            # /settings/embedding path performs.
+            logger.warning(
+                "vectors table is dimension %d but persisted settings expect %d, "
+                "and the table is empty -- resizing to match.",
+                existing, persisted_dimension,
+            )
+            with psycopg.connect(database_url) as conn:
+                conn.execute(
+                    f"ALTER TABLE vectors ALTER COLUMN embedding TYPE vector({persisted_dimension})"
+                )
+                conn.commit()
+            return persisted_dimension
+
+        raise EmbeddingDimensionDrift(
+            f"The vectors table is dimension {existing} with {count} row(s) stored, "
+            f"but the persisted embedding settings (provider={embedding_model_name!r}) "
+            f"were last confirmed to produce dimension {persisted_dimension}. Refusing "
+            "to start rather than silently mix the two -- POST /settings/embedding "
+            "with the provider/model that actually matches the indexed data, or "
+            "remove the affected folders and re-index under the current settings."
+        )
+
+    if existing is not None:
+        return existing
 
     if embedder is None:
         from omnifile.modules.embedding.infrastructure.local_embedding import (
@@ -276,6 +345,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             worker_config.metadata_database_url,
             embedding_config.model,
             embedder=app.state.embedder,
+            persisted_dimension=persisted.embedding_dimension if persisted else None,
         ),
         database_url=worker_config.metadata_database_url,
         embedding_model=embedding_config.model,

@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
 import {
@@ -97,6 +98,17 @@ export const tauriPlatform: PlatformAdapter = {
     return true;
   },
 
+  async onFilesDropped(handler: (paths: string[]) => void): Promise<() => void> {
+    // Tauri's window intercepts the OS-level drop before the DOM ever sees a
+    // native `drop` event (dragDropEnabled defaults to true) -- this is the
+    // only way to get the dropped paths, not a browser dragover/drop listener.
+    return getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type === "drop") {
+        handler(event.payload.paths);
+      }
+    });
+  },
+
   getPlatformCapabilities(): PlatformCapabilities {
     return {
       environment: "tauri",
@@ -104,6 +116,7 @@ export const tauriPlatform: PlatformAdapter = {
       canOpenFile: true,
       canRevealFile: true,
       canNotify: true,
+      canDropFiles: true,
     };
   },
 };
