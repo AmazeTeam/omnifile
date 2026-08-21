@@ -32,7 +32,7 @@ from omnifile.modules.agentic.application.llm_policy import (
     retry_after_seconds,
     run_batch,
 )
-from omnifile.modules.agentic.domain.entities import FileProfile, SchemeFolder
+from omnifile.modules.agentic.domain.entities import FileProfile, Move, SchemeFolder
 from omnifile.modules.agentic.domain.taxonomy import canonicalise, is_generic
 from omnifile.modules.agentic.infrastructure.in_memory_file_ops import InMemoryFileOps
 from omnifile.modules.shared.schemas import Answer
@@ -303,6 +303,10 @@ def test_a_shared_parent_alone_is_not_a_category_match():
 
 @pytest.mark.parametrize("proposed", [
     "Illustrations", "Artwork", "Drawings", "Personal/Illustrations",
+    # The photo vocabulary must keep resolving too: the category is no longer
+    # literally named "Photos", so without an alias the commonest word for it
+    # would be the one that stopped working.
+    "Photos", "Personal/Photos", "Pictures", "Images",
 ])
 def test_image_vocabulary_resolves_instead_of_falling_back(proposed):
     """The VLM describes standalone images as "an anime-style illustration
@@ -310,7 +314,16 @@ def test_image_vocabulary_resolves_instead_of_falling_back(proposed):
     aliases, real personal images were sent to the fallback -- correct
     behaviour given an incomplete taxonomy, but the taxonomy was the gap."""
     name, how = canonicalise(proposed, CanonicalTaxonomy())
-    assert name == "Personal/Photos" and how == "alias"
+    assert name == "Personal/Images & Artwork" and how == "alias"
+
+
+def test_no_alias_points_at_a_category_that_does_not_exist():
+    """A rename that misses an alias turns it into a silent fallback: the
+    proposal resolves to a path outside `categories`, matches nothing, and the
+    file is quietly left unfiled. Cheap to assert, easy to break."""
+    tax = CanonicalTaxonomy()
+    dangling = {k: v for k, v in tax.aliases.items() if v not in tax.categories}
+    assert not dangling, f"aliases point at non-existent categories: {dangling}"
 
 
 def test_an_unrecognised_category_goes_to_the_fallback_not_the_nearest_guess():
@@ -451,6 +464,85 @@ def test_content_excerpt_survives_a_failing_chunk_store():
 
 
 # ── File completeness ──────────────────────────────────────────────────────
+
+
+def test_undo_removes_every_level_it_created(tmp_path):
+    """Undo must restore the LAYOUT, not just the files.
+
+    Found in live use: undoing a move into "HR/Employee Records" removed that
+    folder but left "HR" standing empty. The cleanup only ever considered the
+    file's immediate parent, which was complete when the taxonomy was flat and
+    silently incomplete the moment it gained a second level.
+    """
+    from omnifile.config.worker import WorkerConfig
+    from omnifile.modules.agentic.application.factory import (
+        DISABLED,
+        build_organization_agent,
+    )
+    from omnifile.modules.agentic.domain.entities import ApprovalDecision, ExecutionReport
+
+    src = tmp_path / "report.pdf"
+    src.write_text("Employee record for a fictional person.", encoding="utf-8")
+    pre_existing = tmp_path / "Keep Me"
+    pre_existing.mkdir()
+    (pre_existing / "untouched.txt").write_text("x", encoding="utf-8")
+
+    agent = build_organization_agent(
+        WorkerConfig(metadata_database_url=None),
+        AgentConfig(),
+        llm_client=DISABLED, metadata_db=DISABLED,
+        chunk_store=DISABLED, history=DISABLED,
+    )
+    # Drive execution directly with a nested destination, so the test pins the
+    # cleanup rather than whatever a model happens to propose.
+    deps = agent._deps
+    dst = tmp_path / "HR" / "Employee Records" / "report.pdf"
+    moves = [Move(src=src, dst=dst, reason="test", job_id=None,
+                  category="HR/Employee Records", confidence="high")]
+    out = nodes.execute_moves(deps)({
+        "folder_path": str(tmp_path), "moves": moves,
+        "discovered_files": [str(src)],
+    })
+    assert dst.exists(), "precondition: the move must have happened"
+
+    agent.undo(ExecutionReport(undo_journal=out["undo_journal"]))
+
+    assert src.exists(), "the file must be back"
+    assert not (tmp_path / "HR" / "Employee Records").exists()
+    assert not (tmp_path / "HR").exists(), "the parent level must go too"
+    # A folder organization did not create is never touched.
+    assert (pre_existing / "untouched.txt").exists()
+
+
+def test_undo_leaves_a_folder_that_still_holds_something(tmp_path):
+    """The cleanup walks up levels, so it must still stop at anything occupied."""
+    from omnifile.config.worker import WorkerConfig
+    from omnifile.modules.agentic.application.factory import (
+        DISABLED,
+        build_organization_agent,
+    )
+    from omnifile.modules.agentic.domain.entities import ApprovalDecision, ExecutionReport
+
+    src = tmp_path / "a.pdf"
+    src.write_text("x", encoding="utf-8")
+    agent = build_organization_agent(
+        WorkerConfig(metadata_database_url=None), AgentConfig(),
+        llm_client=DISABLED, metadata_db=DISABLED,
+        chunk_store=DISABLED, history=DISABLED,
+    )
+    dst = tmp_path / "HR" / "Employee Records" / "a.pdf"
+    out = nodes.execute_moves(agent._deps)({
+        "folder_path": str(tmp_path),
+        "moves": [Move(src=src, dst=dst, reason="t", job_id=None, confidence="high")],
+        "discovered_files": [str(src)],
+    })
+    # The user drops something into the parent after the move.
+    (tmp_path / "HR" / "mine.txt").write_text("mine", encoding="utf-8")
+
+    agent.undo(ExecutionReport(undo_journal=out["undo_journal"]))
+
+    assert not (tmp_path / "HR" / "Employee Records").exists(), "empty level goes"
+    assert (tmp_path / "HR" / "mine.txt").exists(), "occupied level stays, with its contents"
 
 
 def test_every_scanned_file_reaches_a_terminal_state(tmp_path):

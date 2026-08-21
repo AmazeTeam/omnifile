@@ -7,6 +7,7 @@ between them is the un-skippable approval gate (design §5).
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -141,12 +142,32 @@ class OrganizationAgent(IOrganizationAgent):
                 logger.warning("Undo move failed: %s -> %s (%s)", move.src, move.dst, exc)
 
         # Restoring the files leaves the folders execution created standing
-        # empty, so "undo" would hand back the files but not the layout. Only
-        # folders the moves emptied are considered, and remove_empty_dir
-        # declines anything still holding a file -- including one the user put
-        # there after the move. Deepest first, so a nested folder is gone
-        # before its parent is tried.
-        candidates = {move.src.parent for move in journal}
+        # empty, so "undo" would hand back the files but not the layout.
+        #
+        # EVERY level created has to be considered, not just the file's own
+        # folder. The taxonomy is nested ("HR/Employee Records"), so undoing a
+        # move into it emptied two directories; clearing only the immediate
+        # parent left "HR" behind, and undo silently stopped restoring the
+        # original layout the moment the taxonomy gained a second level.
+        #
+        # Bounded by the common ancestor of where the file went and where it
+        # came from: that is exactly the subtree organization created, so the
+        # walk can never climb into folders that existed beforehand.
+        # remove_empty_dir still declines anything holding a file -- including
+        # one the user put there after the move -- and deepest-first ordering
+        # means a child is gone before its parent is tried.
+        candidates: set[Path] = set()
+        for move in journal:
+            try:
+                boundary = Path(os.path.commonpath([str(move.src), str(move.dst)]))
+            except ValueError:  # different drives -- no shared ancestor to bound the walk
+                candidates.add(move.src.parent)
+                continue
+            directory = move.src.parent
+            while directory != boundary and boundary in directory.parents:
+                candidates.add(directory)
+                directory = directory.parent
+
         for directory in sorted(candidates, key=lambda p: len(p.parts), reverse=True):
             try:
                 self._deps.file_ops.remove_empty_dir(directory)
