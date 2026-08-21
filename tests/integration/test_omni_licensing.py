@@ -21,6 +21,7 @@ from omnifile.modules.buffer.infrastructure.buffer import (
     MetadataBuffer,
     VectorBuffer,
 )
+from omnifile.modules.licensing.contracts.license_store import LicenseAlreadyRedeemedError
 from omnifile.modules.licensing.infrastructure.postgres_license_store import (
     PostgresLicenseStore,
 )
@@ -158,7 +159,7 @@ def test_redeem_credits_the_balance(store, clean_balance):
     assert balance.remaining == 100
 
 
-def test_redeeming_the_same_key_twice_is_idempotent(store, clean_balance):
+def test_redeeming_the_same_key_twice_is_rejected_and_not_double_credited(store, clean_balance):
     # license_redemptions is keyed by license_id and NEVER cleaned up (a
     # key, once redeemed, must never be redeemable again -- see
     # PostgresLicenseStore.redeem's docstring), so this must be unique per
@@ -166,8 +167,11 @@ def test_redeeming_the_same_key_twice_is_idempotent(store, clean_balance):
     # the same database would find it already redeemed.
     license_id = f"lic-{uuid.uuid4()}"
     store.redeem(license_id, 100)
-    balance = store.redeem(license_id, 100)
-    assert balance.omni_limit == 100  # not 200
+
+    with pytest.raises(LicenseAlreadyRedeemedError):
+        store.redeem(license_id, 100)
+
+    assert store.get_balance().omni_limit == 100  # not 200
 
 
 # ── Reservation ───────────────────────────────────────────────────────────
@@ -358,3 +362,80 @@ def test_failed_then_retried_then_succeeded_charges_once(
     assert jobs.get_by_job_id(job_id)[0]["status"] == JobStatus.DONE.value
     assert store.get_balance().omnis_consumed == 2
     assert len(store.get_usage_by_jobs([job_id])) == 1
+
+
+# ── API route (POST /license/activate) ──────────────────────────────────
+# Exercises the actual HTTP layer, not just the store -- this is where the
+# real bug was: the route returned 200 with an unchanged balance on a
+# repeat redemption, which the frontend rendered as a second "success"
+# toast instead of the error it actually was.
+
+
+@pytest.fixture
+def signed_test_key():
+    """A freshly-signed, freshly-generated-keypair license key, so this test
+    never depends on whatever OMNI_LICENSE_PUBLIC_KEY happens to be
+    configured in the environment it runs in."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+        PublicFormat,
+    )
+
+    from omnifile.modules.licensing.domain.license_key import sign_license_key
+
+    private_key = Ed25519PrivateKey.generate()
+    private_pem = private_key.private_bytes(
+        Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+    ).decode("utf-8")
+    public_pem = private_key.public_key().public_bytes(
+        Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
+    ).decode("utf-8")
+
+    license_id = f"lic-route-{uuid.uuid4()}"
+    key = sign_license_key(license_id, 500, private_pem)
+    return {"key": key, "public_pem": public_pem, "license_id": license_id}
+
+
+def test_activate_route_rejects_a_second_redemption_of_the_same_key(
+    store, clean_balance, signed_test_key
+):
+    """Route-only test: mounts JUST the licensing router on a bare FastAPI
+    app, with app.state wired directly to this file's own `store`/pricing --
+    deliberately NOT `omnifile.apps.api.main.app`. That app's lifespan
+    builds a real, always-polling TextIndexingEngine against
+    METADATA_DATABASE_URL; a TestClient around it starts those worker
+    threads for real and they are never torn down after the `with` block
+    (main.py's lifespan has no shutdown code), so they keep claiming jobs
+    other tests in this same run enqueue afterwards -- confirmed live: this
+    caused ERR_INSUFFICIENT_OMNI_ALLOWANCE failures across unrelated
+    pipeline tests two files over. Exercising the route only needs the
+    router + Depends(get_license_store)/Depends(get_omni_pricing), both of
+    which just read request.app.state -- no lifespan required at all.
+    """
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from omnifile.apps.api.routes.licensing import router as licensing_router
+
+    app = FastAPI()
+    app.include_router(licensing_router)
+    app.state.license_store = store
+    app.state.omni_pricing = OmniPricingConfig(license_public_key=signed_test_key["public_pem"])
+
+    with TestClient(app) as client:
+        first = client.post("/license/activate", json={"key": signed_test_key["key"]})
+        assert first.status_code == 200
+        assert first.json()["omniLimit"] == 500
+
+        second = client.post("/license/activate", json={"key": signed_test_key["key"]})
+        assert second.status_code == 409
+        assert "already" in second.json()["detail"].lower()
+
+        # Balance must still reflect exactly one redemption, not zero (a
+        # naive "reject and roll back nothing" bug could still have left it
+        # at 500 -- this pins the actual number, not just the status code).
+        status = client.get("/license/status")
+        assert status.json()["omniLimit"] == 500

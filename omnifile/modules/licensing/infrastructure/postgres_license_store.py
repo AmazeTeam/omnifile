@@ -30,6 +30,7 @@ import os
 from datetime import datetime, timezone
 
 from omnifile.modules.licensing.contracts.license_store import (
+    LicenseAlreadyRedeemedError,
     LicenseStore,
     OmniBalance,
     OmniUsageRecord,
@@ -87,12 +88,18 @@ class PostgresLicenseStore(LicenseStore):
                    RETURNING license_id""",
                 (license_id, omni_amount, now),
             ).fetchone()
-            if redeemed is not None:
-                conn.execute(
-                    """UPDATE omni_balance SET omni_limit = omni_limit + %s, updated_at = %s
-                       WHERE id = 'singleton'""",
-                    (omni_amount, now),
-                )
+            if redeemed is None:
+                # Someone already redeemed this exact license_id -- nothing
+                # to roll back (the INSERT never happened), just tell the
+                # caller "no" instead of a silent, indistinguishable success.
+                conn.commit()
+                raise LicenseAlreadyRedeemedError(license_id)
+
+            conn.execute(
+                """UPDATE omni_balance SET omni_limit = omni_limit + %s, updated_at = %s
+                   WHERE id = 'singleton'""",
+                (omni_amount, now),
+            )
             row = conn.execute(
                 "SELECT omni_limit, omnis_consumed FROM omni_balance WHERE id = 'singleton'"
             ).fetchone()
