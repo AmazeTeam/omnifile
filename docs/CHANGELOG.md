@@ -7,6 +7,97 @@ commit for the full diff and reasoning.
 
 ---
 
+## Image-caption content gated out of Ask despite being the right passage
+
+**Symptom:** asking about an indexed image ("what about the kittens", following up on "the cat
+image") got "I don't know based on the indexed documents", even though `GET /search` for the same
+text ranked the image's caption ("Five kittens sitting in a wicker basket") #1.
+
+**Root cause:** the passage *was* retrieved — the relevance gate (`docs/security/
+RETRIEVAL_RELEVANCE.md`) rejected it. `ms-marco-MiniLM-L-6-v2` scores a short, single-sentence VLM
+caption noticeably lower than it scores prose, even when it's the correct answer: measured live,
+the caption scored -6.48 against the actual condensed follow-up query text ("What about the image
+of kittens mentioned in the context?"), under the shared `min_relevance = -4.0` floor, while a
+genuinely unrelated passage in the same candidate pool scored -7.34.
+
+**Fix:** `min_relevance` stays at -4.0 (verified load-bearing: raising the global floor to -6.5
+first was tried and reverted — it let previously-and-correctly-excluded text passages, `-4.10` /
+`-4.55` from `test_keyword_queries_are_not_wiped_out`'s own measured data, back in). Instead, a
+**second, image-specific floor** (`RetrievalConfig.image_min_relevance = -7.0`) applies only to
+`SearchResult.source_kind == "image"` results (`HybridSearchService._floor_for`) — the same kind of
+per-content-shape calibration the existing keyword-vs-question floor already established, just
+keyed on source kind instead of query phrasing. Text passages are completely unaffected.
+
+**Also switched the desktop embedding model** to `BAAI/bge-small-en-v1.5` (via the download-with-
+progress feature above) — same size class as the previous `all-MiniLM-L6-v2` default, better
+retrieval quality. Confirmed live: `all-MiniLM-L6-v2` never surfaced the kittens caption at all
+(outside the top 10) for "tell me about the cat image" — the caption's caption text never says
+"cat", only "kittens". `bge-small-en-v1.5` ranks the caption #1 for "cat", "kittens", and "what
+about the kittens" asked directly (cosine 0.58/0.76/0.74). The exact condensed multi-turn phrasing
+("tell me about the cat image") still doesn't surface it within the fused candidate pool in this
+specific 3-file corpus — a separate, deeper limitation (a lone one-sentence caption competing
+against two much larger structured PDFs whose prose literally contains the word "image" many
+times, in RRF fusion over a small candidate pool) than either fix here addresses; widening
+`RetrievalConfig.rerank_candidates` is the natural next lever if this recurs, not attempted here
+since it wasn't part of what was asked.
+
+**Verified:** `tests/unit/test_relevance_gate.py` gained
+`test_image_captions_get_their_own_more_permissive_floor` (the caption passes, a text passage at
+the identical score doesn't) and `test_a_text_passage_at_an_image_caption_score_is_still_gated`;
+all 16 tests in that file pass, including the two that caught the reverted global-floor attempt.
+Live: replayed the exact failing conversation — the "dog image" follow-up (already working)
+unaffected; "the kittens" follow-up now passes 2 citations through the gate instead of 0 (still
+not the exactly-right one for this corpus, see above, but a measured improvement, not a regression).
+
+---
+
+## Download-with-progress for local (sentence-transformers) embedding models
+
+**Ask:** type a Hugging Face model name into Settings' embedding "Model" field with the "local"
+provider selected, and see it download with a real progress bar — the same experience already
+built for Ollama models, but the local embedding provider had nothing: no way to tell if a typed
+model was already cached, and no way to fetch it except letting the next indexing run block on a
+silent first-use download.
+
+**Design:** `IModelRegistry` (list/pull a registry's models) already existed for exactly this,
+with Ollama as its one adapter — this adds a second, `HuggingFaceModelClient`
+(`modules/model_management/infrastructure/huggingface_model_client.py`), so nothing about the
+port, the routes' shape, or the frontend polling pattern is new, just a different backend. Pull
+progress reuses `app.state.model_pull_status` (the same dict Ollama pulls already populate — HF
+repo ids always contain a `/`, Ollama tags never do, so the two key spaces can't collide).
+
+Getting real byte progress without fighting `huggingface_hub` internals: `snapshot_download`'s own
+docs say its `tqdm_class` override isn't propagated to each individual file's download, so a
+single "0% → 100%" jump was the honest alternative there. Instead, `HfApi.model_info(...,
+files_metadata=True)` lists every file and its size up front, and each is pulled individually via
+`hf_hub_download`, reporting cumulative `completed_bytes` after every file finishes — coarser than
+true byte-level progress but real, not synthetic.
+
+**Not downloading everything in the repo, on purpose:** a repo's total size is often mostly
+alternate-runtime export formats (ONNX/OpenVINO/TensorFlow/TorchScript/CoreML) a plain PyTorch
+sentence-transformers load never touches — confirmed live, `all-MiniLM-L6-v2` is a ~977MB repo but
+only ~92MB of it is ever actually loaded. `_wanted_files` filters those out (plus preferring
+`model.safetensors` over a duplicate `pytorch_model.bin` when both exist), so a click here doesn't
+silently pull several hundred extra MB nothing will load. Downloads land in `huggingface_hub`'s own
+shared cache — the same one `LocalEmbeddingService`'s `SentenceTransformer(model_name)` reads from
+— so a model pulled through this UI is found already-cached, not re-fetched, the first time it's
+actually used for embedding.
+
+**Frontend:** `LocalModelPicker` mirrors `OllamaModelPicker` exactly (installed badge / download
+button / live progress bar / failed-with-retry), rendered next to the embedding Model field when
+`provider === "local"`, the same place the Ollama version already renders for `provider ===
+"ollama"`.
+
+**Verified:** unit tests for the file-filtering logic and the registry client (`list_installed`,
+`model_exists`, `pull` — success, unknown-repo, and mid-download-failure paths — all against a
+mocked `huggingface_hub`, no real network in CI). Live: listed real cached models, pulled a
+not-yet-cached model over the actual running backend and polled it to completion (progress climbed
+monotonically to 100%), confirmed a bad/nonexistent repo name fails cleanly with `done: true` and a
+readable error rather than hanging, and confirmed the pulled model loads correctly through
+`LocalEmbeddingService` afterward with no re-download.
+
+---
+
 ## Ask/Search split on an embedding-settings change: two root causes, one boot-time guard
 
 **Symptom:** `GET /search` returned correct, relevant results for a query, but the identical

@@ -19,6 +19,7 @@ from omnifile.apps.api.routes.ask import router as ask_router
 from omnifile.apps.api.routes.chats import router as chats_router
 from omnifile.apps.api.routes.indexing import router as indexing_router
 from omnifile.apps.api.routes.licensing import router as licensing_router
+from omnifile.apps.api.routes.local_models import router as local_models_router
 from omnifile.apps.api.routes.ollama import router as ollama_router
 from omnifile.apps.api.routes.organize import router as organize_router
 from omnifile.apps.api.routes.preview import router as preview_router
@@ -471,6 +472,7 @@ app.include_router(settings_router)
 app.include_router(organize_router)
 app.include_router(preview_router)
 app.include_router(ollama_router)
+app.include_router(local_models_router)
 
 # Retrieval-evaluation endpoints are TEST-MODE ONLY: registered solely when
 # OMNIFILE_ENABLE_BENCHMARK=1, so a normal backend never exposes them. This is

@@ -127,14 +127,27 @@ class HybridSearchService(ISearchService):
         # discards correct keyword results, and a margin alone keeps five
         # equally-irrelevant passages whenever nothing good exists.
         best = max(r.score for r in reranked)
-        cutoff = max(self._config.min_relevance, best - self._config.relevance_margin)
-        kept = [r for r in reranked if r.score >= cutoff]
+        margin_cutoff = best - self._config.relevance_margin
+        kept = [r for r in reranked if r.score >= max(self._floor_for(r), margin_cutoff)]
         if len(kept) != len(reranked):
             logger.info(
-                "Relevance gate kept %d of %d passage(s) (cutoff=%.2f, best=%.2f).",
-                len(kept), len(reranked), cutoff, best,
+                "Relevance gate kept %d of %d passage(s) (margin_cutoff=%.2f, best=%.2f).",
+                len(kept), len(reranked), margin_cutoff, best,
             )
         return [replace(r, rank=i + 1) for i, r in enumerate(kept)]
+
+    def _floor_for(self, result: SearchResult) -> float:
+        """The absolute floor is per source_kind, not global -- see
+        RetrievalConfig.image_min_relevance's docstring. A short,
+        single-sentence VLM image caption scores lower against the
+        cross-encoder than a prose passage does even when it is the correct
+        answer, the same kind of scale difference min_relevance's own
+        docstring already documents between a bare keyword and a full
+        question. The shared margin_cutoff above still applies to every
+        result the same way; only the absolute floor differs by kind."""
+        if result.source_kind == "image":
+            return self._config.image_min_relevance
+        return self._config.min_relevance
 
     @staticmethod
     def _filter_by_source_type(

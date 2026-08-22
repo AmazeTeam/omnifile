@@ -78,6 +78,21 @@ class PostgresLicenseStore(LicenseStore):
         )
 
     def redeem(self, license_id: str, omni_amount: int) -> OmniBalance:
+        """Top up the balance, idempotent per ``license_id`` (the same key
+        redeemed twice credits once -- see LICENSE_REDEMPTIONS_TABLE).
+
+        The top-up itself is an UPSERT, not a plain UPDATE: _ensure_schema's
+        OMNI_BALANCE_SEED only runs at construction time (this store is a
+        long-lived singleton, built once in apps/api/main.py's lifespan), so
+        if the singleton row is ever missing when this actually runs --
+        confirmed live, after something had deleted every row from
+        omni_balance out from under an already-running backend -- a plain
+        `UPDATE ... WHERE id = 'singleton'` matches nothing, and the SELECT
+        right after it then finds no row either, crashing this with a bare
+        `NoneType` subscript error instead of a real balance. The UPSERT
+        recreates the row if needed and always leaves one behind for the
+        SELECT to find.
+        """
         now = _utc_now()
         with self._conn() as conn:
             redeemed = conn.execute(
@@ -89,9 +104,12 @@ class PostgresLicenseStore(LicenseStore):
             ).fetchone()
             if redeemed is not None:
                 conn.execute(
-                    """UPDATE omni_balance SET omni_limit = omni_limit + %s, updated_at = %s
-                       WHERE id = 'singleton'""",
-                    (omni_amount, now),
+                    """INSERT INTO omni_balance (id, omni_limit, omnis_consumed, updated_at)
+                       VALUES ('singleton', %(amount)s, 0, %(now)s)
+                       ON CONFLICT (id) DO UPDATE SET
+                           omni_limit = omni_balance.omni_limit + %(amount)s,
+                           updated_at = %(now)s""",
+                    {"amount": omni_amount, "now": now},
                 )
             row = conn.execute(
                 "SELECT omni_limit, omnis_consumed FROM omni_balance WHERE id = 'singleton'"
