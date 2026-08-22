@@ -59,7 +59,12 @@ export async function realAsk(question: string, opts: AskOptions): Promise<Strea
     // separate real cases ranking at #22 and #26). Raising how many
     // candidates reach the LLM is a request-shape change, not a retrieval-
     // algorithm one -- the underlying ranking is untouched.
-    body: JSON.stringify({ question, topK: opts.topK ?? 30, chatId: opts.chatId }),
+    body: JSON.stringify({
+      question,
+      topK: opts.topK ?? 30,
+      chatId: opts.chatId,
+      scopeJobIds: opts.scopeJobIds,
+    }),
     signal: opts.signal,
     // See getFetchCredentials: cloud needs the session cookie, desktop must
     // not request credentials (apps/api sets no allow_credentials, so an

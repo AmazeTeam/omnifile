@@ -114,6 +114,41 @@ retriever is logged and that retriever contributes nothing.
 **Resolution is one batched query**, and only for the final page of results — never for the full
 candidate set.
 
+### File/folder-scoped search (Ask attachments)
+
+`Query.job_ids` (optional, `None` by default) restricts a search to a specific set of
+already-indexed files/folders — the backing mechanism for Ask's "attach files/folders" feature.
+A folder is expanded to its member job_ids by the caller (`POST /ask/scope/resolve`, via
+`MetadataDB.list_job_ids_by_path_prefix` — no new file-tracking concept).
+
+```
+Query(text, top_k, job_ids=["job-a", "job-b"])
+        │
+  HybridSearchService._resolve_scope(job_ids)
+        │  ChunkStore.get_vector_ids_by_jobs(job_ids) -> allowed_vector_ids
+        │
+        ├── DenseRetriever.retrieve(..., allowed_vector_ids)   SQL WHERE vector_id = ANY(...)
+        └── BM25Retriever.retrieve(..., allowed_vector_ids)    filters candidates pre-sort
+                    │
+              reciprocal_rank_fusion(...)
+```
+
+**Filtered before fusion, not after.** `source_type` filtering (above) resolves the whole
+over-fetched candidate pool and filters post-fusion, which is fine for a filter that only ever
+narrows a large pool. Scope filtering doesn't reuse that pattern: a narrow scope (one or two
+files) can be smaller than `candidate_k`, and filtering after RRF would let out-of-scope chunks
+occupy ranking slots a real in-scope match needed to survive the `top_k` cut. Both retrievers
+apply `allowed_vector_ids` themselves, before their own top-k slice, so a scoped search sees only
+in-scope candidates from the start.
+
+**Scope + zero results never falls back to the unscoped index.** `HybridSearchService.search`
+returns `[]` immediately once `job_ids` is set and resolves to no vector ids (or retrieval itself
+returns nothing) — this is what lets `AnswerService` tell "the attached files don't answer this"
+apart from "nothing is indexed at all". `AnswerService`'s empty-retrieval refusal is unconditional
+regardless of scope (see `docs/CHANGELOG.md`'s grounding-hardening entry); a scope just changes the
+refusal's wording, and — when the scope does return something — selects `PromptBuilder`'s scoped
+system-prompt variant, which names the attachment explicitly.
+
 ### Reciprocal Rank Fusion
 
 `score = Σ weight / (k + rank)`, default `k = 60`.

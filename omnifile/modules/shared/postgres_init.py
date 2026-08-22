@@ -116,6 +116,7 @@ SETTINGS_TABLE = """
         vlm_base_url TEXT,
         embedding_provider TEXT NOT NULL DEFAULT 'local',
         embedding_model TEXT,
+        embedding_dimension INTEGER,
         ollama_base_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
         default_top_k INTEGER,
         updated_at TIMESTAMPTZ NOT NULL

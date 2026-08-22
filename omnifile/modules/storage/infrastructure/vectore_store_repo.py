@@ -242,7 +242,9 @@ class PgVectorStore(IVectorStore):
 
         logger.info("Added %d embeddings. Total vectors=%d", len(ids), self.size)
 
-    def search(self, query_embedding: np.ndarray, top_k: int = 5) -> tuple[np.ndarray, np.ndarray]:
+    def search(
+        self, query_embedding: np.ndarray, top_k: int = 5, allowed_ids: set[int] | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
         """
         Search for the nearest neighbours of ``query_embedding``.
 
@@ -252,6 +254,12 @@ class PgVectorStore(IVectorStore):
             A 1-D or 2-D float array. If 2-D it is flattened.
         top_k:
             Maximum number of results to return.
+        allowed_ids:
+            When given, restricts the search to only these vector ids -- a
+            WHERE clause ahead of the ORDER BY, so a narrow scope (e.g. a
+            chat attached to one file) never gets starved by unfiltered
+            candidates crowding out the LIMIT before filtering. None means
+            unfiltered.
 
         Returns
         -------
@@ -263,7 +271,7 @@ class PgVectorStore(IVectorStore):
         Raises
         ------
         EmptyIndexError
-            If the store contains no vectors.
+            If the store contains no vectors, or ``allowed_ids`` matched none.
         ValueError
             If ``top_k`` is not positive.
         InvalidEmbeddingError
@@ -281,11 +289,18 @@ class PgVectorStore(IVectorStore):
         query = _l2_normalize(query.reshape(1, -1))[0]
 
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT vector_id, 1 - (embedding <=> %s) AS score FROM vectors "
-                "ORDER BY embedding <=> %s LIMIT %s",
-                (query, query, top_k),
-            ).fetchall()
+            if allowed_ids is not None:
+                rows = conn.execute(
+                    "SELECT vector_id, 1 - (embedding <=> %s) AS score FROM vectors "
+                    "WHERE vector_id = ANY(%s) ORDER BY embedding <=> %s LIMIT %s",
+                    (query, [int(i) for i in allowed_ids], query, top_k),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT vector_id, 1 - (embedding <=> %s) AS score FROM vectors "
+                    "ORDER BY embedding <=> %s LIMIT %s",
+                    (query, query, top_k),
+                ).fetchall()
 
         if not rows:
             raise EmptyIndexError("Cannot search an empty vector store.")

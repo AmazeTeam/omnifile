@@ -29,16 +29,26 @@ class DenseRetriever(IRetriever):
         self._embedder = embedder
         self._vector_store = vector_store
 
-    def retrieve(self, query: str, top_k: int) -> list[RetrievalCandidate]:
+    def retrieve(
+        self, query: str, top_k: int, allowed_vector_ids: set[int] | None = None
+    ) -> list[RetrievalCandidate]:
         vector = np.array(
             self._embedder.embed([{"chunk_id": 0, "text": query}], _QUERY_JOB_ID)[0].vector,
             dtype=np.float32,
         )
 
         try:
-            ids, scores = self._vector_store.search(vector, top_k=top_k)
+            ids, scores = self._vector_store.search(
+                vector, top_k=top_k, allowed_ids=allowed_vector_ids
+            )
         except EmptyIndexError:
-            logger.debug("Dense retrieval skipped: vector store is empty.")
+            # Raised both for a genuinely empty store and for a scoped search
+            # whose allowed_vector_ids matched nothing -- either way, no
+            # candidates, degrade to empty rather than raising.
+            logger.debug(
+                "Dense retrieval skipped: %s.",
+                "no results in scope" if allowed_vector_ids is not None else "vector store is empty",
+            )
             return []
 
         return [

@@ -33,7 +33,9 @@ class FakeRetriever:
     def __init__(self, ids: list[int]) -> None:
         self._ids = ids
 
-    def retrieve(self, text: str, top_k: int) -> list[RetrievalCandidate]:
+    def retrieve(
+        self, text: str, top_k: int, allowed_vector_ids: set[int] | None = None
+    ) -> list[RetrievalCandidate]:
         return [
             RetrievalCandidate(vector_id=i, score=1.0 / (r + 1), rank=r + 1, source="fake")
             for r, i in enumerate(self._ids[:top_k])
@@ -44,15 +46,17 @@ class FakeRetriever:
 
 
 class FakeChunkStore:
-    def __init__(self, texts: dict[int, str]) -> None:
+    def __init__(self, texts: dict[int, str], kinds: dict[int, str] | None = None) -> None:
         self._texts = texts
+        self._kinds = kinds or {}
 
     def get_by_vector_ids(self, vector_ids):
         from omnifile.modules.shared.schemas import ChunkRecord
 
         return [
             ChunkRecord(
-                vector_id=v, job_id=f"job-{v}", chunk_index=0, text=self._texts[v]
+                vector_id=v, job_id=f"job-{v}", chunk_index=0, text=self._texts[v],
+                source_kind=self._kinds.get(v, "text"),
             )
             for v in vector_ids
             if v in self._texts
@@ -81,13 +85,15 @@ class ScriptedReranker:
         ]
 
 
-def _service(scores: dict[int, float], **config_kwargs) -> HybridSearchService:
+def _service(
+    scores: dict[int, float], kinds: dict[int, str] | None = None, **config_kwargs
+) -> HybridSearchService:
     ids = list(scores)
     texts = {i: f"passage {i}" for i in ids}
     return HybridSearchService(
         dense=FakeRetriever(ids),
         sparse=FakeRetriever(ids),
-        chunk_store=FakeChunkStore(texts),
+        chunk_store=FakeChunkStore(texts, kinds),
         config=RetrievalConfig(use_reranker=True, **config_kwargs),
         reranker=ScriptedReranker(scores),
     )
@@ -151,6 +157,33 @@ def test_keyword_queries_are_not_wiped_out():
     assert [r.vector_id for r in results] == [1], (
         "the best keyword match must survive even though it scores below zero"
     )
+
+
+def test_image_captions_get_their_own_more_permissive_floor():
+    """Real failure, measured live: a chat asking about "the kittens" (an
+    image caption: "Five kittens sitting in a wicker basket") was condensed
+    by AnswerService's follow-up rewriter into "What about the image of
+    kittens mentioned in the context?" -- against that text, the caption
+    scored -6.48 on the real cross-encoder, under the shared -4.0 floor,
+    while a genuinely unrelated text passage in the same pool scored -7.34.
+    The image-specific floor (image_min_relevance) must let the caption
+    through while a text passage at the identical score still gets caught by
+    the shared min_relevance floor.
+    """
+    results = _search(
+        _service(
+            {1: -6.48, 2: -7.34},
+            kinds={1: "image", 2: "text"},
+        )
+    )
+    assert [r.vector_id for r in results] == [1]
+
+
+def test_a_text_passage_at_an_image_caption_score_is_still_gated():
+    """The floor split must not accidentally loosen text filtering -- a text
+    passage scoring the same as the kept caption above is still excluded."""
+    results = _search(_service({1: -6.48}, kinds={1: "text"}))
+    assert results == []
 
 
 def test_search_is_never_gated():

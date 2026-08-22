@@ -25,6 +25,18 @@ class PersistedSettings:
 
     embedding_provider: str = "local"
     embedding_model: Optional[str] = None
+    # The vector dimension the embedding_provider/embedding_model above were
+    # last confirmed to produce, recorded whenever /settings/embedding
+    # successfully applies a change (see apps/api/routes/settings.py). Lets
+    # a later boot detect drift between this row and the live `vectors`
+    # table's actual physical column width -- a real, confirmed failure mode:
+    # main.py's dimension resolution otherwise trusts whichever the table
+    # already is, silently building a mismatched embedder/vector_store pair
+    # if the two ever disagree (e.g. a settings write that updated this row
+    # without ever resizing the table). None for a row written before this
+    # field existed, or an install that has never changed embedding settings
+    # live -- boot falls back to today's trust-the-table behaviour then.
+    embedding_dimension: Optional[int] = None
 
     ollama_base_url: str = "http://localhost:11434"
 

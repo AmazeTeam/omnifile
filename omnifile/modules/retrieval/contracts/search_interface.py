@@ -10,8 +10,15 @@ class IRetriever(ABC):
     """A single retrieval strategy returning ranked, unresolved candidates."""
 
     @abstractmethod
-    def retrieve(self, query: str, top_k: int) -> list[RetrievalCandidate]:
-        """Return up to top_k candidates ordered best-first."""
+    def retrieve(
+        self, query: str, top_k: int, allowed_vector_ids: set[int] | None = None
+    ) -> list[RetrievalCandidate]:
+        """Return up to top_k candidates ordered best-first.
+
+        ``allowed_vector_ids``, when given, restricts candidates to that set
+        -- applied by the retriever itself, before its own top_k slice (see
+        Query.job_ids). None means unfiltered.
+        """
 
     # Deliberately NOT abstract: a retriever that reads live from its store
     # (dense) is always current and correctly does nothing here. Only a

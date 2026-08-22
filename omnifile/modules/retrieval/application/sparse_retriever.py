@@ -70,7 +70,9 @@ class BM25Retriever(IRetriever):
         self._bm25 = BM25Okapi(corpus) if corpus else None
         logger.info("BM25 index built over %d chunks.", len(corpus))
 
-    def retrieve(self, query: str, top_k: int) -> list[RetrievalCandidate]:
+    def retrieve(
+        self, query: str, top_k: int, allowed_vector_ids: set[int] | None = None
+    ) -> list[RetrievalCandidate]:
         if self._bm25 is None:
             logger.debug("Sparse retrieval skipped: BM25 corpus is empty.")
             return []
@@ -79,9 +81,21 @@ class BM25Retriever(IRetriever):
         if not tokens:
             return []
 
+        # BM25 scoring itself still runs against the full corpus -- its IDF
+        # statistics are a property of the whole index, not something to
+        # recompute per query -- but candidates are restricted to
+        # allowed_vector_ids BEFORE the sort/top_k slice, same point in the
+        # pipeline the dense retriever applies its own filter. This is what
+        # keeps a narrow scope from being starved by chunks outside it
+        # crowding the top_k window.
         scores = self._bm25.get_scores(tokens)
+        candidates = enumerate(scores)
+        if allowed_vector_ids is not None:
+            candidates = (
+                (i, s) for i, s in candidates if self._vector_ids[i] in allowed_vector_ids
+            )
         ordered = sorted(
-            ((i, s) for i, s in enumerate(scores) if s > 0),
+            ((i, s) for i, s in candidates if s > 0),
             key=lambda pair: -pair[1],
         )[:top_k]
 

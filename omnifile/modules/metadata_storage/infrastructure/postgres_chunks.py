@@ -113,6 +113,16 @@ class PostgresChunkStore(ChunkStore):
             ).fetchall()
         return [row["vector_id"] for row in rows]
 
+    def get_vector_ids_by_jobs(self, job_ids: list[str]) -> list[int]:
+        if not job_ids:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT vector_id FROM chunks WHERE job_id = ANY(%s)",
+                (job_ids,),
+            ).fetchall()
+        return [row["vector_id"] for row in rows]
+
     def delete_by_job_id(self, job_id: str) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM chunks WHERE job_id = %s", (job_id,))

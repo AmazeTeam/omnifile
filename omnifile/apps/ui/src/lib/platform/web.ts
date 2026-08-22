@@ -1,4 +1,5 @@
 import type {
+  FileDropEvent,
   FileReference,
   NotificationRequest,
   PlatformAdapter,
@@ -87,6 +88,15 @@ export const webPlatform: PlatformAdapter = {
     }
   },
 
+  async onFilesDropped(_handler: (event: FileDropEvent) => void): Promise<() => void> {
+    // A browser drop event hands over File objects, never an absolute
+    // filesystem path -- nothing this feature could act on. Registering
+    // nothing (rather than throwing) matches getAssetUrl's "gracefully
+    // degrade" treatment: callers gate the drop-zone UI on canDropFiles
+    // instead of needing a try/catch around this.
+    return () => {};
+  },
+
   getPlatformCapabilities(): PlatformCapabilities {
     return {
       environment: "web",
@@ -94,6 +104,7 @@ export const webPlatform: PlatformAdapter = {
       canOpenFile: false,
       canRevealFile: false,
       canNotify: typeof Notification !== "undefined",
+      canDropFiles: false,
     };
   },
 };

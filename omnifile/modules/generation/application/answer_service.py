@@ -108,8 +108,20 @@ class AnswerService:
 
     # -- public ------------------------------------------------------------
 
-    def answer(self, question: str, top_k: int = 5, chat_id: str | None = None) -> Answer:
-        prep = self._prepare(question, top_k, chat_id)
+    def answer(
+        self,
+        question: str,
+        top_k: int = 5,
+        chat_id: str | None = None,
+        scope_job_ids: list[str] | None = None,
+    ) -> Answer:
+        """``scope_job_ids``, when given, restricts this to only those job_ids
+        (a chat's attached files/folders -- a folder is already expanded to
+        its member job_ids by the caller, see apps/api/routes/ask.py). Empty
+        retrieval already refuses unconditionally (see _prepare); a scope
+        just changes the refusal wording so the user knows it's their
+        attachment that came up short, not the whole index."""
+        prep = self._prepare(question, top_k, chat_id, scope_job_ids)
         if prep.refusal is not None:
             self._persist_exchange(chat_id, question, prep.refusal)
             return prep.refusal
@@ -125,8 +137,15 @@ class AnswerService:
         self._persist_exchange(chat_id, question, result)
         return result
 
-    def stream(self, question: str, top_k: int = 5, chat_id: str | None = None) -> StreamedAnswer:
-        prep = self._prepare(question, top_k, chat_id)
+    def stream(
+        self,
+        question: str,
+        top_k: int = 5,
+        chat_id: str | None = None,
+        scope_job_ids: list[str] | None = None,
+    ) -> StreamedAnswer:
+        """``scope_job_ids``: see answer()'s docstring."""
+        prep = self._prepare(question, top_k, chat_id, scope_job_ids)
         if prep.refusal is not None:
             self._persist_exchange(chat_id, question, prep.refusal)
             return StreamedAnswer(
@@ -143,14 +162,25 @@ class AnswerService:
 
     # -- internals ---------------------------------------------------------
 
-    def _prepare(self, question: str, top_k: int, chat_id: str | None) -> "_Prepared":
+    def _prepare(
+        self,
+        question: str,
+        top_k: int,
+        chat_id: str | None,
+        scope_job_ids: list[str] | None = None,
+    ) -> "_Prepared":
         history = self._history_messages(chat_id)
         retrieval_query = self._condenser.condense(question, history)
         # apply_relevance_gate is OURS and must survive the rebase: main's line
         # dropped it, which silently reverts docs/security/RETRIEVAL_RELEVANCE.md
         # and hands Ask unrelated passages again. Ask opts in; Search does not.
         results = self._search.search(
-            Query(text=retrieval_query, top_k=top_k, apply_relevance_gate=True)
+            Query(
+                text=retrieval_query,
+                top_k=top_k,
+                apply_relevance_gate=True,
+                job_ids=scope_job_ids,
+            )
         )
         if not results:
             # Refuse before the LLM is called, not after. OmniFile answers about
@@ -159,12 +189,25 @@ class AnswerService:
             # one kind of answer this system must not serve -- a confident,
             # unsourced one. Main briefly allowed a labelled general-knowledge
             # fallback here; that was reverted deliberately (see prompt_builder).
+            #
+            # Scoped case gets its own wording (see _scope_refusal_text) rather
+            # than the generic _NO_CONTEXT message: "the attached files don't
+            # answer this" and "nothing is indexed at all" are different
+            # situations, and the whole point of a scope is that the user
+            # deliberately narrowed the search -- they should be told THAT
+            # narrowed set came up short, not left guessing whether the scope
+            # even applied.
+            refusal_text = (
+                self._scope_refusal_text(scope_job_ids) if scope_job_ids else _NO_CONTEXT
+            )
             return _Prepared(
-                refusal=Answer(text=_NO_CONTEXT, finish_reason="no_context")
+                refusal=Answer(text=refusal_text, finish_reason="no_context")
             )
 
         built = ContextBuilder(self._llm.capabilities, hardened=self._hardened).build(results)
-        messages = self._prompt_builder.build(question, built.blocks, history=history)
+        messages = self._prompt_builder.build(
+            question, built.blocks, history=history, scoped=bool(scope_job_ids)
+        )
         return _Prepared(
             messages=messages,
             sources=built.sources,
@@ -245,6 +288,12 @@ class AnswerService:
         if assess(repaired, valid).ok:
             return repaired, False
         return UNGROUNDED_REFUSAL, True
+
+    @staticmethod
+    def _scope_refusal_text(scope_job_ids: list[str]) -> str:
+        count = len(scope_job_ids)
+        noun, verb = ("file", "doesn't") if count == 1 else ("files", "don't")
+        return f"The {count} attached {noun} {verb} contain enough information to answer this question."
 
     @staticmethod
     def _is_refusal(text: str) -> bool:

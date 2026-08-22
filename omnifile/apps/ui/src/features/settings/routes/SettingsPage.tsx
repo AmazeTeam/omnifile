@@ -31,6 +31,7 @@ import { AccountStatus } from "@/features/settings/components/AccountStatus";
 import { CloudModeToggle } from "@/features/settings/components/CloudModeToggle";
 import { DriveConnectionCard } from "@/features/settings/components/DriveConnectionCard";
 import { MachineRecommendations } from "@/features/settings/components/MachineRecommendations";
+import { LocalModelPicker } from "@/features/settings/components/LocalModelPicker";
 import { ModelCombobox } from "@/features/settings/components/ModelCombobox";
 import { OllamaModelPicker } from "@/features/settings/components/OllamaModelPicker";
 import { listOllamaModels } from "@/lib/api/real-ollama";
@@ -952,6 +953,12 @@ export function SettingsPage() {
                           modelRole="embedding"
                           onPick={(model) => setEmbeddingDraft({ ...embeddingDraft, model })}
                         />
+                      </div>
+                    )}
+
+                    {embeddingDraft.provider === "local" && (
+                      <div className="flex flex-col gap-2 pl-[152px]">
+                        <LocalModelPicker model={embeddingDraft.model} />
                       </div>
                     )}
 

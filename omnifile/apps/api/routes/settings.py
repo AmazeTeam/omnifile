@@ -314,11 +314,22 @@ def update_embedding_settings(
     # dimension could now mismatch.
     request.app.state.indexing_engine.update_embedder(request.app.state.embedder)
     request.app.state.indexing_engine.update_vector_store(new_vector_store)
+    # AnswerService captures its `search_service` collaborator once, by
+    # reference, at construction (see build_answer_service) -- it never
+    # re-reads app.state.search_service on its own. Without this,
+    # app.state.answer_service stays pointed at the ORPHANED old
+    # HybridSearchService (old embedder dimension, and a BM25 corpus frozen
+    # since whenever that orphan was last built) even though the rebuild
+    # above already fixed app.state.search_service -- so GET /search would
+    # work while POST /ask silently found nothing. Confirmed live: exactly
+    # that split was observed after this call was missing. Same fix the
+    # LLM/VLM handler above already applies for its own config change.
+    _rebuild_answer_service(request)
     _persist_current_settings(request)
 
     logger.info(
-        "Embedding settings updated: provider=%s model=%s",
-        new_config.provider, new_config.model,
+        "Embedding settings updated: provider=%s model=%s dimension=%d",
+        new_config.provider, new_config.model, dimension,
     )
     return _embedding_settings_out(request)
 
@@ -399,6 +410,14 @@ def _persist_current_settings(request: Request) -> None:
             vlm_base_url=img.base_url,
             embedding_provider=emb.provider,
             embedding_model=emb.model,
+            # The *current* vector_store's own dimension, not a fresh probe --
+            # app.state.vector_store is always the object every collaborator
+            # (search_service, the indexing engine's StorageWorker) actually
+            # writes/reads through right now, so this is what boot needs to
+            # detect drift against later (see main.py's dimension
+            # reconciliation and PersistedSettings.embedding_dimension's
+            # docstring for the failure this closes).
+            embedding_dimension=request.app.state.vector_store.dimension,
             ollama_base_url=emb.ollama_base_url,
             default_top_k=request.app.state.retrieval_config.default_top_k,
         )
