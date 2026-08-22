@@ -30,6 +30,7 @@ import os
 from datetime import datetime, timezone
 
 from omnifile.modules.licensing.contracts.license_store import (
+    LicenseAlreadyRedeemedError,
     LicenseStore,
     OmniBalance,
     OmniUsageRecord,
@@ -78,8 +79,11 @@ class PostgresLicenseStore(LicenseStore):
         )
 
     def redeem(self, license_id: str, omni_amount: int) -> OmniBalance:
-        """Top up the balance, idempotent per ``license_id`` (the same key
-        redeemed twice credits once -- see LICENSE_REDEMPTIONS_TABLE).
+        """Top up the balance. Raises ``LicenseAlreadyRedeemedError`` if
+        ``license_id`` was redeemed before -- the INSERT into
+        ``license_redemptions`` never happened, so there is nothing to roll
+        back; the caller just needs telling "no" instead of a silent,
+        indistinguishable success.
 
         The top-up itself is an UPSERT, not a plain UPDATE: _ensure_schema's
         OMNI_BALANCE_SEED only runs at construction time (this store is a
@@ -102,15 +106,21 @@ class PostgresLicenseStore(LicenseStore):
                    RETURNING license_id""",
                 (license_id, omni_amount, now),
             ).fetchone()
-            if redeemed is not None:
-                conn.execute(
-                    """INSERT INTO omni_balance (id, omni_limit, omnis_consumed, updated_at)
-                       VALUES ('singleton', %(amount)s, 0, %(now)s)
-                       ON CONFLICT (id) DO UPDATE SET
-                           omni_limit = omni_balance.omni_limit + %(amount)s,
-                           updated_at = %(now)s""",
-                    {"amount": omni_amount, "now": now},
-                )
+            if redeemed is None:
+                # Someone already redeemed this exact license_id -- nothing
+                # to roll back (the INSERT never happened), just tell the
+                # caller "no" instead of a silent, indistinguishable success.
+                conn.commit()
+                raise LicenseAlreadyRedeemedError(license_id)
+
+            conn.execute(
+                """INSERT INTO omni_balance (id, omni_limit, omnis_consumed, updated_at)
+                   VALUES ('singleton', %(amount)s, 0, %(now)s)
+                   ON CONFLICT (id) DO UPDATE SET
+                       omni_limit = omni_balance.omni_limit + %(amount)s,
+                       updated_at = %(now)s""",
+                {"amount": omni_amount, "now": now},
+            )
             row = conn.execute(
                 "SELECT omni_limit, omnis_consumed FROM omni_balance WHERE id = 'singleton'"
             ).fetchone()

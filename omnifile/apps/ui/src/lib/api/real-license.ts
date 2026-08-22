@@ -33,10 +33,14 @@ export async function getLicenseStatus(): Promise<LicenseStatus> {
   return asJson<LicenseStatus>(response);
 }
 
-/** Redeems a signed license key, topping up the balance. Idempotent
- * server-side: redeeming the same key twice tops up once (see
- * modules/licensing.PostgresLicenseStore.redeem), so a retried request
- * after a dropped response is safe to resend. */
+/** Redeems a signed license key, topping up the balance. The balance can
+ * never be double-credited server-side (modules/licensing.
+ * PostgresLicenseStore.redeem), but a key already redeemed -- by this
+ * install earlier, or by someone else if it leaked -- rejects with a 409
+ * rather than silently succeeding again; asJson() throws on that, same as
+ * any other error response, so callers must handle it (see
+ * OmniBalanceCard.tsx's catch block: it's shown as an error toast, not a
+ * second "redeemed" success). */
 export async function activateLicense(key: string): Promise<LicenseStatus> {
   const response = await fetch(new URL("/license/activate", getApiBaseUrl()), {
     method: "POST",

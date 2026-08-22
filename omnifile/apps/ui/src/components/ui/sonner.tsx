@@ -17,6 +17,11 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <Sonner
       theme={theme as ToasterProps["theme"]}
       className="toaster group"
+      // Colors success/error/warning toasts (green/red/amber background +
+      // border), not just an icon -- sonner's own built-in mechanism for
+      // this, so it's consistent across every toast in the app rather than
+      // a one-off custom style on a single call site.
+      richColors
       icons={{
         success: <CircleCheckIcon className="size-4" />,
         info: <InfoIcon className="size-4" />,

@@ -21,6 +21,23 @@ from dataclasses import dataclass
 from datetime import datetime
 
 
+class LicenseAlreadyRedeemedError(Exception):
+    """Raised by ``LicenseStore.redeem`` when ``license_id`` was already
+    redeemed previously -- the balance is NOT credited again (redemption
+    stays exactly-once), but the caller is told so explicitly rather than
+    seeing a silent, indistinguishable-from-first-time success. See
+    ``redeem``'s own docstring for the reasoning."""
+
+    def __init__(self, license_id: str) -> None:
+        # Deliberately generic, no license_id in the message itself -- this
+        # string reaches the user as-is (route -> HTTPException detail ->
+        # frontend toast, see apps/api/routes/licensing.py), and a key is
+        # not something to echo back at whoever is holding it. license_id
+        # stays available as an attribute for server-side logging only.
+        super().__init__("This license key has already been redeemed.")
+        self.license_id = license_id
+
+
 @dataclass(frozen=True)
 class OmniBalance:
     """The running total: how many Omnis have ever been redeemed, and how
@@ -59,9 +76,15 @@ class LicenseStore(ABC):
 
     @abstractmethod
     def redeem(self, license_id: str, omni_amount: int) -> OmniBalance:
-        """Top up the balance by ``omni_amount``, crediting exactly once per
-        ``license_id`` no matter how many times this is called (idempotent
-        retry safety for the activation endpoint) -- see task §9/§13.
+        """Top up the balance by ``omni_amount``. Crediting is exactly-once
+        per ``license_id`` -- the balance itself can never be double-counted
+        no matter how many times this is called -- but only the FIRST call
+        for a given ``license_id`` succeeds; every call after that raises
+        ``LicenseAlreadyRedeemedError`` instead of silently returning the
+        unchanged balance. A previously-redeemed key is a real "no" (reused,
+        possibly by someone who isn't the original buyer, or shared/leaked),
+        not a benign network retry indistinguishable from a first success --
+        the caller must be able to tell the two apart. See task §9/§13.
         """
 
     @abstractmethod

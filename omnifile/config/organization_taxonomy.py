@@ -78,7 +78,14 @@ _DEFAULT_CATEGORIES: tuple[str, ...] = (
     # Personal
     "Personal/Identity Documents",
     "Personal/Certificates",
-    "Personal/Photos",
+    # Deliberately NOT called "Photos". Measured, not guessed: under that name
+    # the model refused to file three image files whose VLM descriptions began
+    # "an anime-style illustration of..." and sent them to the fallback
+    # instead -- correctly, since an illustration is plainly not a photo.
+    # Renaming this category and changing nothing else moved all three into it
+    # on the next run. The classifier reads a category name as a definition, so
+    # a name narrower than the bucket it represents silently costs coverage.
+    "Personal/Images & Artwork",
 )
 
 # Alternative spellings mapped onto a canonical path. Only the cases a stemmer
@@ -200,8 +207,8 @@ _DEFAULT_ALIASES: dict[str, str] = {
     "certificates": "Personal/Certificates",
     "diplomas": "Personal/Certificates",
     "qualifications": "Personal/Certificates",
-    "images": "Personal/Photos",
-    "pictures": "Personal/Photos",
+    "images": "Personal/Images & Artwork",
+    "pictures": "Personal/Images & Artwork",
     # Standalone image files are described by the VLM at index time, and it
     # describes what it sees: "an anime-style illustration of...", "a
     # comic-style illustration of...". The model then proposes a category in
@@ -209,14 +216,16 @@ _DEFAULT_ALIASES: dict[str, str] = {
     # images to the fallback. Photos is the personal-image bucket, so these
     # belong to it -- an illustration of a person is not a different filing
     # problem from a photograph of one.
-    "illustrations": "Personal/Photos",
-    "illustration": "Personal/Photos",
-    "artwork": "Personal/Photos",
-    "art": "Personal/Photos",
-    "drawings": "Personal/Photos",
-    "graphics": "Personal/Photos",
-    "screenshots": "Personal/Photos",
-    "media": "Personal/Photos",
+    "photos": "Personal/Images & Artwork",
+    "photographs": "Personal/Images & Artwork",
+    "illustrations": "Personal/Images & Artwork",
+    "illustration": "Personal/Images & Artwork",
+    "artwork": "Personal/Images & Artwork",
+    "art": "Personal/Images & Artwork",
+    "drawings": "Personal/Images & Artwork",
+    "graphics": "Personal/Images & Artwork",
+    "screenshots": "Personal/Images & Artwork",
+    "media": "Personal/Images & Artwork",
     # Diagrams and infographics are usually explaining a subject rather than
     # being personal, so they go to documentation rather than to Photos.
     "diagrams": "Engineering/Technical Documentation",

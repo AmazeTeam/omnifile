@@ -6,6 +6,7 @@ import os
 
 import pytest
 
+from omnifile.modules.licensing.contracts.license_store import LicenseAlreadyRedeemedError
 from omnifile.modules.licensing.infrastructure.postgres_license_store import (
     PostgresLicenseStore,
 )
@@ -52,10 +53,11 @@ def test_redeem_tops_up_an_existing_balance(store):
     assert balance.omni_limit == 1500
 
 
-def test_redeem_same_license_id_twice_credits_once(store):
+def test_redeem_same_license_id_twice_raises_and_does_not_double_credit(store):
     store.redeem("license-a", 1000)
-    balance = store.redeem("license-a", 1000)
-    assert balance.omni_limit == 1000  # not 2000
+    with pytest.raises(LicenseAlreadyRedeemedError):
+        store.redeem("license-a", 1000)
+    assert store.get_balance().omni_limit == 1000  # not 2000
 
 
 def test_get_balance_on_a_fresh_store_is_zero(store):

@@ -20,6 +20,7 @@ from omnifile.apps.api_shared.wire import (
 )
 from omnifile.modules.licensing.application.activation_service import (
     InvalidLicenseKeyError,
+    LicenseAlreadyRedeemedError,
     activate_license_key,
 )
 
@@ -44,6 +45,8 @@ def activate_license(
         )
     except InvalidLicenseKeyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LicenseAlreadyRedeemedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return LicenseStatusOut(
         omniLimit=balance.omni_limit,
         omnisConsumed=balance.omnis_consumed,

@@ -155,9 +155,12 @@ from its one local database, cloud from the signed-in tenant's own
 database (see `docs/task - omni accounting.md` for the accounting model
 itself — this page only displays and redeems, it never computes cost).
 
-Redeeming is idempotent server-side (`PostgresLicenseStore.redeem`), so the
-UI does not need its own retry/dedup logic — a key redeemed twice (e.g. a
-retried request) tops up once, not twice.
+The balance can never be double-credited server-side
+(`PostgresLicenseStore.redeem`), but redeeming an already-used key is a
+409, not a silent success — the UI shows it as an error ("already
+redeemed"), not a second "License redeemed" toast. See `docs/CHANGELOG.md`,
+"Redeeming an already-used license key silently showed a second 'success'
+toast".
 
 Gated the same as AI (`!backendDown && settingsAvailable`): cloud has no
 tenant database to answer from before sign-in, same reasoning as

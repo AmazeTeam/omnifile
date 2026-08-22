@@ -41,7 +41,6 @@ export function OmniBalanceCard() {
     setRedeeming(true);
     try {
       const next = await activateLicense(trimmed);
-      setKey("");
       await refresh();
       toast.success("License redeemed", {
         description: `Balance is now ${next.omniLimit.toLocaleString()} Omnis.`,
@@ -51,6 +50,11 @@ export function OmniBalanceCard() {
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
+      // Cleared either way, success or failure: a rejected key (already
+      // redeemed, malformed, ...) is never worth resubmitting as-is, so
+      // there's nothing gained by leaving it sitting in the box -- same
+      // reasoning the success path already had, just applied consistently.
+      setKey("");
       setRedeeming(false);
     }
   }

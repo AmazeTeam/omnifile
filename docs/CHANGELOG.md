@@ -188,6 +188,73 @@ content; unscoped `/search` and `/ask` unaffected.
 
 ---
 
+## License redemption toasts didn't look like errors, leaked the internal license_id, and left a rejected key sitting in the box
+
+**Symptom** (feedback after the fix above): error and success toasts looked
+identical except for the icon (no color cue); the "already redeemed"
+message echoed the raw `license_id` back at whoever was holding the key;
+and after a rejected redemption the key stayed in the input box instead of
+being cleared like a successful one.
+
+**Fix:**
+- `components/ui/sonner.tsx`: enabled sonner's built-in `richColors` prop
+  -- every toast in the app now gets a colored background/border matching
+  its type (green success, red error, amber warning), not just this one
+  card's toasts.
+- `LicenseAlreadyRedeemedError`'s message (`modules/licensing/contracts/
+  license_store.py`) is now the generic "This license key has already
+  been redeemed." -- `license_id` stays on the exception as an attribute
+  for server-side logging, but never reaches the HTTP response body.
+- `OmniBalanceCard.tsx`: `setKey("")` moved into a `finally` block so the
+  input clears on a rejected redemption too, not only a successful one.
+
+**Verification:** `pnpm build`/`pnpm lint` clean; confirmed live via the
+running app -- error toast renders with `data-type="error"` and a red
+background/border, the already-redeemed toast reads "This license key has
+already been redeemed." with no id, and the input is empty after both a
+malformed-key and an already-redeemed attempt.
+
+---
+
+## Redeeming an already-used license key silently showed a second "success" toast
+
+**Symptom:** redeeming the same license key twice (e.g. testing with a key
+already used, or retrying after a UI hiccup) topped up the balance only
+once (correct) but showed "License redeemed" both times -- there was no
+way to tell a genuine first redemption from a no-op repeat.
+
+**Root cause:** `PostgresLicenseStore.redeem` treated "this license_id was
+already in `license_redemptions`" as a benign idempotent retry -- the
+`INSERT ... ON CONFLICT DO NOTHING` found no row, so it just returned the
+unchanged balance instead of signaling anything different happened. That
+made sense for surviving a dropped network response after a real success,
+but it also silently swallowed the actually-interesting case: a key that
+was already redeemed (by this install earlier, or possibly by someone
+else if the key leaked) being submitted again.
+
+**Fix:** `redeem` now raises `LicenseAlreadyRedeemedError`
+(`modules/licensing/contracts/license_store.py`) when the `INSERT` found
+no row, instead of returning silently. Both `POST /license/activate`
+routes (`apps/api`, `apps/api_cloud`) catch it and return 409, distinct
+from the 400 an invalid/malformed key already returns. No frontend change
+was needed: `real-license.ts`'s `asJson` already throws on any non-2xx
+response using the server's `detail` message, and `OmniBalanceCard.tsx`
+already routes that into an error toast -- it was only ever getting a 200
+to work with before.
+
+**Verification:** `tests/integration/test_omni_licensing.py` --
+`test_redeeming_the_same_key_twice_is_rejected_and_not_double_credited`
+(store-level: second call raises, balance stays at one redemption's worth)
+and `test_activate_route_rejects_a_second_redemption_of_the_same_key`
+(route-level, via a minimal `FastAPI` app mounting only the licensing
+router -- see that test's own docstring for why it deliberately does NOT
+use `omnifile.apps.api.main.app`: that app's lifespan starts a real,
+always-polling `TextIndexingEngine` against the shared test database with
+no shutdown/teardown, which raced and failed unrelated pipeline tests
+elsewhere in the suite the first time this was tried).
+
+---
+
 ## Organization hardened: token-aware batching, explicit retry, canonical taxonomy
 
 **Ask:** production-harden Organization against the defects a diagnostic
@@ -383,6 +450,8 @@ unchanged. `pnpm build`, `pnpm lint` (0 errors) and `pnpm test` (23) all pass.
 **Known gap:** `_same_category` matches on folder *name*, not identity, so
 renaming a folder between runs makes its files look misfiled. Same class of
 limitation as the per-page re-index matching by page number.
+
+---
 
 ## Desktop window: the true screen corner still offered a resize cursor, not a click, on the maximized close button
 
