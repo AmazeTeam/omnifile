@@ -10,8 +10,10 @@ from omnifile.modules.retrieval.contracts.search_interface import (
     IRetriever,
     ISearchService,
 )
+from omnifile.modules.retrieval.domain.filter_registry import FILTER_REGISTRY
 from omnifile.modules.retrieval.domain.fusion import reciprocal_rank_fusion
 from omnifile.modules.shared.schemas import (
+    FilterClause,
     Query,
     RetrievalCandidate,
     SearchResult,
@@ -21,9 +23,21 @@ from omnifile.modules.shared.schemas import (
 if TYPE_CHECKING:
     from omnifile.config.retrieval import RetrievalConfig
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
+    from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.retrieval.contracts.reranker import IReranker
 
 logger = logging.getLogger(__name__)
+
+
+def _intersect_optional(a: set[int] | None, b: set[int] | None) -> set[int] | None:
+    """None means "no constraint" for either side; only intersect when both
+    are real sets, so job_ids scoping and the filters list narrow each
+    other rather than one silently overriding the other."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return a & b
 
 
 class HybridSearchService(ISearchService):
@@ -35,12 +49,14 @@ class HybridSearchService(ISearchService):
         sparse: IRetriever,
         chunk_store: "ChunkStore",
         config: "RetrievalConfig",
+        metadata_db: "MetadataDB",
         reranker: "IReranker | None" = None,
     ) -> None:
         self._dense = dense
         self._sparse = sparse
         self._chunk_store = chunk_store
         self._config = config
+        self._metadata_db = metadata_db
         self._reranker = reranker
 
     def refresh(self) -> None:
@@ -61,12 +77,15 @@ class HybridSearchService(ISearchService):
             # actually has that many candidates to hand it.
             candidate_k = max(candidate_k, self._config.rerank_candidates)
 
-        allowed_vector_ids = self._resolve_scope(query.job_ids)
-        if query.job_ids is not None and not allowed_vector_ids:
-            # A real scope (attached files/folders) that resolved to zero
-            # chunks -- e.g. the attached files exist but have no indexed
-            # content. Nothing to search, and critically: no fallback to
-            # the unscoped index. An empty result here is what lets
+        scope_ids = self._resolve_scope(query.job_ids)
+        filter_ids = self._resolve_filters(query.filters)
+        allowed_vector_ids = _intersect_optional(scope_ids, filter_ids)
+        if (query.job_ids is not None or query.filters is not None) and not allowed_vector_ids:
+            # A real constraint (attached files/folders, a filter, or both)
+            # that resolved to zero chunks -- e.g. the attached files exist
+            # but have no indexed content, or no indexed file matches the
+            # given filter(s). Nothing to search, and critically: no fallback
+            # to the unconstrained index. An empty result here is what lets
             # AnswerService tell the difference between "the scoped files
             # don't answer this" and "nothing is indexed at all".
             return []
@@ -216,6 +235,33 @@ class HybridSearchService(ISearchService):
         resolve through -- no separate file-tracking lookup."""
         if job_ids is None:
             return None
+        return set(self._chunk_store.get_vector_ids_by_jobs(job_ids))
+
+    def _resolve_filters(self, filters: list[FilterClause] | None) -> set[int] | None:
+        """Search's extensible filter system -- filters -> job_ids
+        (MetadataDB, the only store that knows a file's extension/size/dates/
+        folder) -> vector ids. Mirrors _resolve_scope's shape exactly, just a
+        different first hop; the two results are intersected in search(),
+        not one replacing the other.
+
+        Every clause here must be pre-fusion (FILTER_REGISTRY[field]
+        .resolves_pre_fusion). source_type is the one registry entry that
+        isn't -- it has its own dedicated Query.source_type field and its
+        own post-fusion mechanism below (_filter_by_source_type), precisely
+        because it lives on the chunk, not the file, and isn't resolvable
+        here. A source_type clause reaching this method means a caller built
+        Query.filters incorrectly -- fail loudly rather than silently
+        mis-routing it into a metadata lookup that doesn't know about it.
+        """
+        if filters is None:
+            return None
+        non_pre_fusion = [f for f in filters if not FILTER_REGISTRY[f.field].resolves_pre_fusion]
+        if non_pre_fusion:
+            raise ValueError(
+                f"{non_pre_fusion[0].field!r} is not a pre-fusion filter; "
+                "use its own dedicated Query field instead of Query.filters."
+            )
+        job_ids = self._metadata_db.list_job_ids_matching(filters)
         return set(self._chunk_store.get_vector_ids_by_jobs(job_ids))
 
     def _resolve(self, candidates: list[RetrievalCandidate]) -> list[SearchResult]:

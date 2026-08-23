@@ -4,6 +4,8 @@ import type {
   BackendHealth,
   ChatMessage,
   ChatSummary,
+  FilterClause,
+  FiltersResponse,
   LibrarySource,
   ScopeItem,
   SearchResult,
@@ -13,9 +15,12 @@ import type {
 export interface SearchOptions {
   strategy?: SearchStrategy;
   topK?: number;
-  /** "document" | "image", or omitted for unfiltered -- Search screen's
-   * All/Documents/Images filter. */
-  sourceType?: "document" | "image";
+  /** Search's extensible filter system -- one clause per active criterion
+   * (file type, size, dates, folder, ...). See GET /search/filters
+   * (`getSearchFilters()` below) for what's filterable; the backend
+   * validates every clause against the same registry. Omitted/empty =
+   * unfiltered. */
+  filters?: FilterClause[];
 }
 
 export interface AskOptions {
@@ -54,6 +59,10 @@ export interface OmniFileApiClient {
   listSources(): Promise<LibrarySource[]>;
   indexFolder(path: string): Promise<LibrarySource>;
   search(query: string, opts?: SearchOptions): Promise<SearchResult[]>;
+  /** What Search can filter on -- field names, value types, operators, and
+   * (for enumerable fields) legal values. The filter panel renders itself
+   * from this rather than hardcoding which fields exist. */
+  getSearchFilters(): Promise<FiltersResponse>;
   ask(question: string, opts: AskOptions): Promise<StreamedAnswer>;
   /** Resolves raw filesystem paths (a file/folder picker selection or a
    * drag-and-drop) to their indexed job_ids -- desktop-only, see ScopeItem. */

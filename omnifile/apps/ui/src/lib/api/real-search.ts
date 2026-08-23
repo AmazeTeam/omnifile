@@ -1,6 +1,6 @@
 import { getApiBaseUrl, getFetchCredentials } from "./backend-mode";
 import type { SearchOptions } from "./client";
-import type { SearchResult } from "./types";
+import type { FiltersResponse, SearchResult } from "./types";
 
 /**
  * apps/api/routes/search.py (desktop) and apps/api_cloud/routes/search.py
@@ -14,7 +14,7 @@ import type { SearchResult } from "./types";
 export async function realSearch(query: string, opts?: SearchOptions): Promise<SearchResult[]> {
   const url = new URL("/search", getApiBaseUrl());
   url.searchParams.set("q", query);
-  if (opts?.sourceType) url.searchParams.set("sourceType", opts.sourceType);
+  if (opts?.filters?.length) url.searchParams.set("filters", JSON.stringify(opts.filters));
 
   // Mode-dependent: cloud needs the session cookie on this cross-origin
   // request, desktop must not ask for credentials at all (see
@@ -24,4 +24,14 @@ export async function realSearch(query: string, opts?: SearchOptions): Promise<S
     throw new Error(`Search request failed: ${response.status} ${response.statusText}`);
   }
   return (await response.json()) as SearchResult[];
+}
+
+/** GET /search/filters -- see client.ts's getSearchFilters doc. */
+export async function realSearchFilters(): Promise<FiltersResponse> {
+  const url = new URL("/search/filters", getApiBaseUrl());
+  const response = await fetch(url, { credentials: getFetchCredentials() });
+  if (!response.ok) {
+    throw new Error(`Search filters request failed: ${response.status} ${response.statusText}`);
+  }
+  return (await response.json()) as FiltersResponse;
 }

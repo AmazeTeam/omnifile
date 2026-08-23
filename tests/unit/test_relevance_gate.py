@@ -85,6 +85,11 @@ class ScriptedReranker:
         ]
 
 
+class FakeMetadataDB:
+    def list_job_ids_matching(self, filters) -> list[str]:
+        return []
+
+
 def _service(
     scores: dict[int, float], kinds: dict[int, str] | None = None, **config_kwargs
 ) -> HybridSearchService:
@@ -95,6 +100,7 @@ def _service(
         sparse=FakeRetriever(ids),
         chunk_store=FakeChunkStore(texts, kinds),
         config=RetrievalConfig(use_reranker=True, **config_kwargs),
+        metadata_db=FakeMetadataDB(),
         reranker=ScriptedReranker(scores),
     )
 
@@ -226,6 +232,7 @@ def test_without_a_reranker_nothing_is_gated():
         sparse=FakeRetriever(ids),
         chunk_store=FakeChunkStore({i: f"passage {i}" for i in ids}),
         config=RetrievalConfig(use_reranker=False),
+        metadata_db=FakeMetadataDB(),
         reranker=None,
     )
     assert len(_search(service)) == 3

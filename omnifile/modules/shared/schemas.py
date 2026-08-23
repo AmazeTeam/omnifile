@@ -136,6 +136,80 @@ class SearchStrategy(str, Enum):
 
 
 @dataclass(frozen=True)
+class FilterClause:
+    """One criterion in Search's extensible filter system, e.g.
+    ``FilterClause(field="extension", operator="in", value=["pdf", "docx"])``.
+
+    Validated against retrieval/domain/filter_registry.py's FILTER_REGISTRY --
+    the closed vocabulary of what's actually filterable -- so an unknown
+    field, a disallowed operator for that field, or a malformed value can
+    never reach SQL (see that module's docstring). Imported lazily inside
+    __post_init__, not at module level: retrieval/ already imports from
+    shared/ (Query, RetrievalCandidate, ...), so a top-level import here
+    would be circular.
+    """
+
+    field: str
+    operator: str
+    value: object
+
+    def __post_init__(self) -> None:
+        from omnifile.modules.retrieval.domain.filter_registry import (
+            FILTER_REGISTRY,
+            FilterValueType,
+        )
+
+        spec = FILTER_REGISTRY.get(self.field)
+        if spec is None:
+            raise ValueError(
+                f"Unknown filter field {self.field!r}. Must be one of "
+                f"{sorted(FILTER_REGISTRY)}."
+            )
+        allowed_operators = {op.value for op in spec.operators}
+        if self.operator not in allowed_operators:
+            raise ValueError(
+                f"Operator {self.operator!r} is not allowed for field "
+                f"{self.field!r}. Must be one of {sorted(allowed_operators)}."
+            )
+
+        if self.operator == "in":
+            if not isinstance(self.value, list) or not self.value:
+                raise ValueError(
+                    f"Field {self.field!r} with operator 'in' requires a "
+                    "non-empty list value."
+                )
+        elif self.operator == "between":
+            if not isinstance(self.value, (list, tuple)) or len(self.value) != 2:
+                raise ValueError(
+                    f"Field {self.field!r} with operator 'between' requires "
+                    "a 2-item [low, high] value."
+                )
+            low, high = self.value
+            if low > high:
+                raise ValueError(
+                    f"Field {self.field!r}'s 'between' bounds are out of order: "
+                    f"{low!r} > {high!r}."
+                )
+        else:  # eq / gte / lte / prefix -- a single scalar
+            if isinstance(self.value, (list, tuple)):
+                raise ValueError(
+                    f"Field {self.field!r} with operator {self.operator!r} "
+                    "requires a single value, not a list."
+                )
+
+        if spec.value_type == FilterValueType.STRING_ENUM:
+            values = self.value if isinstance(self.value, list) else [self.value]
+            known = {opt.value for opt in spec.options_resolver(None)} if spec.options_resolver else None
+            if known is not None:
+                unknown = sorted(set(values) - known)
+                if unknown:
+                    raise ValueError(
+                        f"Unknown value(s) for field {self.field!r}: {unknown}. "
+                        f"Must be one of {sorted(known)}."
+                    )
+
+
+@dataclass(frozen=True)
 class Query:
     text: str
     top_k: int = 10
@@ -162,6 +236,17 @@ class Query:
     # None (the default) means unscoped: search the whole index, today's
     # unchanged behaviour.
     job_ids: list[str] | None = None
+    # Search's extensible filter system (file type, size, dates, folder, ...)
+    # -- see FilterClause and retrieval/domain/filter_registry.py for the
+    # closed vocabulary of what's filterable. Every clause here resolves to a
+    # job_id set, then a vector_id set, and applies BEFORE fusion -- same
+    # mechanism as job_ids above, and the two INTERSECT rather than one
+    # overriding the other (see search_services.py._resolve_filters /
+    # _intersect_optional). source_type is deliberately NOT expressed as a
+    # clause here -- it lives on the chunk, not the file, and stays on its
+    # own dedicated field/post-fusion mechanism above; a "source_type" clause
+    # reaching this list is a caller bug. None means unfiltered.
+    filters: list[FilterClause] | None = None
 
     def __post_init__(self) -> None:
         if not self.text or not self.text.strip():
@@ -172,6 +257,23 @@ class Query:
             raise ValueError('source_type must be "document", "image", or None.')
         if self.job_ids is not None and not self.job_ids:
             raise ValueError("job_ids must be None or a non-empty list.")
+        if self.filters is not None:
+            if not self.filters:
+                raise ValueError("filters must be None or a non-empty list.")
+            # Caught here, not deep inside HybridSearchService._resolve_filters:
+            # this runs inside every route's existing Query(...)-construction
+            # try/except, so a caller mistake surfaces as a clean 400 instead
+            # of an unhandled ValueError turning into a 500 partway through
+            # search(). source_type has its own dedicated field above and
+            # must never travel through filters -- see that field's comment.
+            from omnifile.modules.retrieval.domain.filter_registry import FILTER_REGISTRY
+
+            non_pre_fusion = [f.field for f in self.filters if not FILTER_REGISTRY[f.field].resolves_pre_fusion]
+            if non_pre_fusion:
+                raise ValueError(
+                    f"{non_pre_fusion[0]!r} is not a pre-fusion filter; use its own "
+                    "dedicated Query field instead of Query.filters."
+                )
 
 
 @dataclass

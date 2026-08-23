@@ -12,6 +12,10 @@ describe("createMockClient", () => {
 
     const results = await client.search("vendor renewal");
     expect(results.length).toBeGreaterThan(0);
+
+    const filters = await client.getSearchFilters();
+    expect(filters.filters.length).toBeGreaterThan(0);
+    expect(filters.filters.some((f) => f.field === "extension")).toBe(true);
   });
 
   it("honors overrides so a screen can force a scenario", async () => {

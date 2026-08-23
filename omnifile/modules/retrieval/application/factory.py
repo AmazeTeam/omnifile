@@ -8,6 +8,7 @@ if TYPE_CHECKING:
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.embedding.contracts.embedding_service import EmbeddingService
     from omnifile.modules.metadata_storage.contracts.chunk_store import ChunkStore
+    from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.retrieval.application.search_services import HybridSearchService
     from omnifile.modules.retrieval.contracts.reranker import IReranker
     from omnifile.modules.storage.contracts.vector_store import IVectorStore
@@ -20,6 +21,7 @@ def build_search_service(
     embedder: "Optional[EmbeddingService]" = None,
     chunk_store: "Optional[ChunkStore]" = None,
     vector_store: "Optional[IVectorStore]" = None,
+    metadata_db: "Optional[MetadataDB]" = None,
     reranker: "Optional[IReranker]" = None,
 ) -> "HybridSearchService":
     """Wire a HybridSearchService over the existing pgvector and PostgreSQL stores."""
@@ -42,6 +44,12 @@ def build_search_service(
         )
 
         chunk_store = PostgresChunkStore(worker_config.metadata_database_url)
+    if metadata_db is None:
+        from omnifile.modules.metadata_storage.infrastructure.postgres import (
+            PostgresMetadataDB,
+        )
+
+        metadata_db = PostgresMetadataDB(worker_config.metadata_database_url)
     if vector_store is None:
         from omnifile.modules.storage.infrastructure.vectore_store_repo import PgVectorStore
 
@@ -68,5 +76,6 @@ def build_search_service(
         sparse=BM25Retriever(chunk_store),
         chunk_store=chunk_store,
         config=retrieval_config,
+        metadata_db=metadata_db,
         reranker=reranker,
     )

@@ -73,6 +73,42 @@ export interface SearchResult {
 }
 
 // ---------------------------------------------------------------------------
+// Search filters -- REAL SHAPE (modules/retrieval/domain/filter_registry.py,
+// apps_shared/wire.py's FilterFieldOut/FiltersOut)
+// ---------------------------------------------------------------------------
+
+/** One criterion in a search request, e.g.
+ * {field: "extension", operator: "in", value: ["pdf", "docx"]}. Mirrors
+ * modules/shared/schemas.py's FilterClause -- the backend validates every
+ * clause against FILTER_REGISTRY, so an unknown field/operator/value shape
+ * is rejected with a 400, not a silent no-op. */
+export interface FilterClause {
+  field: string;
+  operator: "in" | "eq" | "gte" | "lte" | "between" | "prefix";
+  value: unknown;
+}
+
+export interface FilterOption {
+  value: string;
+  label: string;
+}
+
+/** One entry in GET /search/filters' response -- self-describing enough to
+ * build a UI control (or, eventually, an LLM tool call) from this alone. */
+export interface FilterField {
+  field: string;
+  label: string;
+  description: string;
+  valueType: "string_enum" | "integer" | "datetime" | "path_prefix";
+  operators: FilterClause["operator"][];
+  options: FilterOption[] | null;
+}
+
+export interface FiltersResponse {
+  filters: FilterField[];
+}
+
+// ---------------------------------------------------------------------------
 // Ask / generation -- REAL SHAPE (modules/shared/schemas.py: Answer, Citation)
 // ---------------------------------------------------------------------------
 

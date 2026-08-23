@@ -12,11 +12,18 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Optional
 
-from fastapi import APIRouter, Depends, Request, Query as QueryParam
+from fastapi import APIRouter, Depends, HTTPException, Request, Query as QueryParam
 
 from omnifile.modules.retrieval.domain.relevance import relevance_of
 from omnifile.apps.api.dependencies import get_metadata_db, get_search_service
-from omnifile.apps.api_shared.wire import SearchResultOut
+from omnifile.apps.api_shared.wire import (
+    FilterFieldOut,
+    FilterOptionOut,
+    FiltersOut,
+    SearchResultOut,
+    parse_filter_clauses,
+)
+from omnifile.modules.retrieval.domain.filter_registry import FILTER_REGISTRY
 from omnifile.modules.shared.schemas import Query, SearchStrategy
 
 if TYPE_CHECKING:
@@ -29,6 +36,34 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+@router.get("/search/filters", response_model=FiltersOut)
+def search_filters(metadata_db: "MetadataDB" = Depends(get_metadata_db)) -> FiltersOut:
+    """Discovery endpoint: describes every field Search can filter on --
+    name, value type, allowed operators, and (for enumerable fields) legal
+    values -- self-describing enough for the frontend's filter panel (or,
+    eventually, an LLM tool) to build from this response alone, without
+    hardcoded knowledge of what's filterable. See
+    modules/retrieval/domain/filter_registry.py for the registry this
+    mirrors."""
+    return FiltersOut(
+        filters=[
+            FilterFieldOut(
+                field=spec.name,
+                label=spec.label,
+                description=spec.description,
+                valueType=spec.value_type.value,
+                operators=[op.value for op in spec.operators],
+                options=(
+                    [FilterOptionOut(value=o.value, label=o.label) for o in spec.options_resolver(metadata_db)]
+                    if spec.options_resolver is not None
+                    else None
+                ),
+            )
+            for spec in FILTER_REGISTRY.values()
+        ]
+    )
+
+
 @router.get("/search", response_model=list[SearchResultOut])
 def search(
     request: Request,
@@ -38,6 +73,11 @@ def search(
     source_type: Optional[str] = QueryParam(
         None, pattern="^(document|image)$", alias="sourceType"
     ),
+    # Search's extensible filter system: a single JSON-encoded array of
+    # {"field", "operator", "value"} clauses, e.g.
+    # ?filters=[{"field":"extension","operator":"in","value":["pdf"]}].
+    # Validated against FILTER_REGISTRY -- see parse_filter_clauses.
+    filters: Optional[str] = QueryParam(None, alias="filters"),
     search_service: "ISearchService" = Depends(get_search_service),
     metadata_db: "MetadataDB" = Depends(get_metadata_db),
 ) -> list[SearchResultOut]:
@@ -47,9 +87,18 @@ def search(
     # disconnected from RetrievalConfig, so changing that setting would have
     # done nothing.
     effective_top_k = top_k if top_k is not None else request.app.state.retrieval_config.default_top_k
-    results = search_service.search(
-        Query(text=q, top_k=effective_top_k, strategy=strategy, source_type=source_type)
-    )
+    try:
+        # json.JSONDecodeError subclasses ValueError, so malformed JSON,
+        # an unknown field/operator (FilterClause.__post_init__), and a
+        # missing "field"/"operator"/"value" key (KeyError) all land here.
+        parsed_filters = parse_filter_clauses(filters) if filters is not None else None
+        query = Query(
+            text=q, top_k=effective_top_k, strategy=strategy,
+            source_type=source_type, filters=parsed_filters,
+        )
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    results = search_service.search(query)
     resolved = (_to_out(r, metadata_db) for r in results)
     return [r for r in resolved if r is not None]
 
