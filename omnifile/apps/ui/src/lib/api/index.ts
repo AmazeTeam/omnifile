@@ -4,7 +4,7 @@ import { createMockClient } from "./mock-client";
 import { realAsk } from "./real-ask";
 import { realGetBackendHealth } from "./real-health";
 import { realResolveScope } from "./real-scope";
-import { realSearch } from "./real-search";
+import { realSearch, realSearchFilters } from "./real-search";
 
 export * from "./types";
 export * from "./client";
@@ -23,6 +23,7 @@ export * from "./fixtures";
  */
 export const apiClient: OmniFileApiClient = {
   ...createMockClient({ search: realSearch }),
+  getSearchFilters: realSearchFilters,
   ask: realAsk,
   resolveScope: realResolveScope,
   getBackendHealth: realGetBackendHealth,

@@ -14,7 +14,7 @@ import { useHasIndexedContent } from "@/features/library/hooks/use-has-indexed-c
 import { useLibrary } from "@/features/library/hooks/use-library";
 import { ResultsList, resultRowId } from "@/features/search/components/ResultsList";
 import { SearchBar } from "@/features/search/components/SearchBar";
-import { SourceTypeTabs } from "@/features/search/components/SourceTypeTabs";
+import { SearchFiltersPanel } from "@/features/search/components/SearchFiltersPanel";
 import { useResultSelection } from "@/features/search/hooks/use-result-selection";
 import { useSearchResults } from "@/features/search/hooks/use-search-results";
 import { groupResultsByFile } from "@/features/search/lib/group-results";
@@ -30,14 +30,14 @@ export function SearchPage() {
   const navigate = useNavigate();
   const query = useSearchSessionStore((s) => s.query);
   const setQuery = useSearchSessionStore((s) => s.setQuery);
-  const sourceTypeFilter = useSearchSessionStore((s) => s.sourceTypeFilter);
-  const setSourceTypeFilter = useSearchSessionStore((s) => s.setSourceTypeFilter);
+  const activeFilters = useSearchSessionStore((s) => s.activeFilters);
+  const setActiveFilters = useSearchSessionStore((s) => s.setActiveFilters);
 
   const health = useBackendHealth();
   const cloudModeEnabled = useBackendModeStore((s) => s.cloudModeEnabled);
   const { hasContent, isLoading: contentLoading } = useHasIndexedContent();
   const { sources } = useLibrary();
-  const search = useSearchResults(query, sourceTypeFilter);
+  const search = useSearchResults(query, activeFilters);
   const recentSearches = useRecentSearchesStore((s) => s.recentSearches);
   const addRecentSearch = useRecentSearchesStore((s) => s.addRecentSearch);
   const removeRecentSearch = useRecentSearchesStore((s) => s.removeRecentSearch);
@@ -178,7 +178,7 @@ export function SearchPage() {
               success branch only, which would strand a user who filters into
               a zero-result state with no visible way back to "All". */}
           {hasQuery && (
-            <SourceTypeTabs value={sourceTypeFilter} onValueChange={setSourceTypeFilter} />
+            <SearchFiltersPanel value={activeFilters} onValueChange={setActiveFilters} />
           )}
         </div>
 

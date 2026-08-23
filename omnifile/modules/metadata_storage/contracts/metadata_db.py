@@ -3,6 +3,7 @@ from typing import List, Optional
 
 from omnifile.modules.shared.schemas import (
     BasicMetadata,
+    FilterClause,
     InferredMetadata,
     MetadataRecord,
 )
@@ -46,6 +47,28 @@ class MetadataDB(ABC):
         each one from every store that holds a copy (see apps/api's caller).
         """
         pass
+
+    def list_job_ids_matching(self, filters: List[FilterClause]) -> List[str]:
+        """job_ids for every file matching ALL given pre-fusion FilterClauses
+        (AND across clauses) -- extension, size, dates, folder -- see
+        retrieval/domain/filter_registry.py for the closed vocabulary of
+        which fields these can be and how each maps to a real column.
+
+        Supports Search's extensible filter system: every one of these
+        fields is known per-file at index time and stored permanently on the
+        metadata row, so this resolves BEFORE retrieval/fusion runs, the same
+        shape as ``list_job_ids_by_path_prefix``. Replaces the earlier
+        file-type-only ``list_job_ids_by_extensions`` -- extension is now
+        just one more clause this generic method handles.
+
+        Concrete default returns ``[]``, like ``get_by_path``: the many
+        lightweight test fakes across the suite (organization agent,
+        generation, discovery, etc.) that subclass this ABC for unrelated
+        reasons don't need to implement a filter they never exercise --
+        worst case for them is "matches nothing", never a correctness issue
+        for what they do test. Postgres overrides this for real behaviour.
+        """
+        return []
 
     def get_many_by_job_ids(self, job_ids: List[str]) -> List[MetadataRecord]:
         """Records for many jobs in as few round trips as the backend allows.

@@ -42,6 +42,15 @@ pytestmark = pytest.mark.skipif(
 DIM = 384
 
 
+class InMemoryMetadataDB:
+    """Minimal stand-in for MetadataDB -- these tests don't exercise the
+    filter system, so a no-match-anything fake is enough to satisfy
+    HybridSearchService's constructor."""
+
+    def list_job_ids_matching(self, filters) -> list[str]:
+        return []
+
+
 class InMemoryChunkStore(ChunkStore):
     """Real in-memory implementation of the ChunkStore port."""
 
@@ -227,6 +236,7 @@ def service(vector_store, chunk_store) -> HybridSearchService:
         sparse=BM25Retriever(chunk_store),
         chunk_store=chunk_store,
         config=RetrievalConfig(),
+        metadata_db=InMemoryMetadataDB(),
     )
 
 
@@ -419,6 +429,7 @@ def test_hybrid_search_applies_reranker_when_configured(vector_store, chunk_stor
         sparse=BM25Retriever(chunk_store),
         chunk_store=chunk_store,
         config=RetrievalConfig(use_reranker=True, rerank_candidates=10),
+        metadata_db=InMemoryMetadataDB(),
         reranker=CrossEncoderReranker(),
     )
 

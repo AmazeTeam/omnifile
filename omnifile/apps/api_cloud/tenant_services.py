@@ -165,7 +165,8 @@ class TenantServiceRegistry:
         )
 
         search_service = build_search_service(
-            worker_config, retrieval_config, embedder=embedder, vector_store=vector_store
+            worker_config, retrieval_config, embedder=embedder, vector_store=vector_store,
+            metadata_db=metadata_db,
         )
         indexing_engine = build_text_indexing_engine(
             worker_config, metadata_db=metadata_db, embedder=embedder, vector_store=vector_store,

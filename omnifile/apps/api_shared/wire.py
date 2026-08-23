@@ -102,6 +102,35 @@ class SearchResultOut(BaseModel):
     imageIndex: int = -1
 
 
+class FilterOptionOut(BaseModel):
+    """One legal value for a string_enum filter field, e.g. {"value": "pdf",
+    "label": "PDF"} -- self-describing, mirrors ollama.py's
+    ModelRecommendationOut convention of a value plus display context rather
+    than a bare string."""
+
+    value: str
+    label: str
+
+
+class FilterFieldOut(BaseModel):
+    """One entry in GET /search/filters' response -- describes a single
+    filterable field closely enough that a frontend control (or, eventually,
+    an LLM tool) can be built from this alone, without hardcoded knowledge of
+    what fields exist. Mirrors modules/retrieval/domain/filter_registry.py's
+    FilterFieldSpec; this is that registry's wire projection."""
+
+    field: str
+    label: str
+    description: str
+    valueType: str
+    operators: list[str]
+    options: Optional[list[FilterOptionOut]] = None
+
+
+class FiltersOut(BaseModel):
+    filters: list[FilterFieldOut]
+
+
 class AskRequest(BaseModel):
     """Bounded at the edge: pydantic rejects an oversized request with 422
     before retrieval runs or any token is spent. The question matters most --
@@ -290,3 +319,49 @@ def sse_frame(event: str, data: dict) -> str:
     """One Server-Sent Events frame. Both apps' /ask routes stream identical
     event types (delta/done/error) over this exact wire format."""
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def parse_filter_clauses(raw: str) -> list[FilterClause]:
+    """GET /search's ``filters`` query param (a JSON-encoded array of
+    ``{"field", "operator", "value"}`` objects) -> validated FilterClauses,
+    with the same wire-value coercion both apps' /search routes need
+    identically: DATETIME fields arrive as ISO-8601 strings (JSON has no
+    date type) and are parsed to real datetime objects here -- passing a
+    bare string through to psycopg would compare a ``timestamptz`` column
+    against untyped text, which Postgres rejects; PATH_PREFIX (``folder``)
+    values are normalized the same way ``normalize_folder_prefix`` already
+    normalizes a folder path for ``count_by_path_prefixes``/removal, so a
+    filter clause matches the same rows those features do.
+
+    Raises ValueError/KeyError/TypeError on any malformed shape -- callers
+    already catch these the same way they catch FilterClause's own
+    validation errors (see modules/shared/schemas.py), so a route doesn't
+    need two different except blocks for "bad JSON" vs "bad clause"."""
+    from omnifile.modules.discoverer.domain.hashing import normalize_folder_prefix
+    from omnifile.modules.retrieval.domain.filter_registry import (
+        FILTER_REGISTRY,
+        FilterValueType,
+    )
+    from omnifile.modules.shared.schemas import FilterClause
+
+    raw_clauses = json.loads(raw)
+    clauses = []
+    for c in raw_clauses:
+        field, operator, value = c["field"], c["operator"], c["value"]
+        spec = FILTER_REGISTRY.get(field)
+        if spec is not None:
+            if spec.value_type == FilterValueType.DATETIME:
+                if operator == "between":
+                    value = [_parse_iso_datetime(v) for v in value]
+                else:
+                    value = _parse_iso_datetime(value)
+            elif spec.value_type == FilterValueType.PATH_PREFIX:
+                value = normalize_folder_prefix(value)
+        clauses.append(FilterClause(field=field, operator=operator, value=value))
+    return clauses
+
+
+def _parse_iso_datetime(value: str):
+    from datetime import datetime
+
+    return datetime.fromisoformat(value)

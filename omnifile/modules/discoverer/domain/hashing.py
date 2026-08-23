@@ -9,6 +9,7 @@ exists purely to answer "have I seen this path before" and "did its content
 actually change", never "what is this file's identity".
 """
 import hashlib
+import os
 from pathlib import Path
 
 # Streamed in fixed-size blocks rather than a single f.read(): this hashes the
@@ -59,3 +60,17 @@ def normalize_path(path: Path | str) -> str:
     """
     text = str(path).rstrip(". ")
     return text.lower()
+
+
+def normalize_folder_prefix(path: Path | str) -> str:
+    """A folder path in the same shape discovery stored its files' paths
+    under -- for matching every file under a folder via ``starts_with``
+    against the ``path_normalized`` column ``normalize_path`` populates.
+
+    ``resolve()`` first, so ``"C:/Docs"`` and ``"C:\\Docs"`` agree on the
+    separator. The trailing separator is added last and matters on its own:
+    without it, the folder ".../Reports" would also count every file under a
+    sibling ".../Reports-2024".
+    """
+    resolved = normalize_path(Path(path).resolve())
+    return resolved if resolved.endswith(os.sep.lower()) else resolved + os.sep
