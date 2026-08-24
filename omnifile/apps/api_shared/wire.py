@@ -323,45 +323,22 @@ def sse_frame(event: str, data: dict) -> str:
 
 def parse_filter_clauses(raw: str) -> list[FilterClause]:
     """GET /search's ``filters`` query param (a JSON-encoded array of
-    ``{"field", "operator", "value"}`` objects) -> validated FilterClauses,
-    with the same wire-value coercion both apps' /search routes need
-    identically: DATETIME fields arrive as ISO-8601 strings (JSON has no
-    date type) and are parsed to real datetime objects here -- passing a
-    bare string through to psycopg would compare a ``timestamptz`` column
-    against untyped text, which Postgres rejects; PATH_PREFIX (``folder``)
-    values are normalized the same way ``normalize_folder_prefix`` already
-    normalizes a folder path for ``count_by_path_prefixes``/removal, so a
-    filter clause matches the same rows those features do.
+    ``{"field", "operator", "value"}`` objects) -> validated FilterClauses.
+
+    The actual field/operator/value coercion (ISO-8601 strings -> datetime,
+    folder-path normalization) lives in
+    modules/retrieval/domain/filter_registry.py's ``build_filter_clause`` --
+    shared with modules/agentic/tools/search_tool.py's chat-agent tool, so
+    the wire route and the LLM tool call coerce identically. This function's
+    only job is JSON-decoding the query param.
 
     Raises ValueError/KeyError/TypeError on any malformed shape -- callers
     already catch these the same way they catch FilterClause's own
     validation errors (see modules/shared/schemas.py), so a route doesn't
     need two different except blocks for "bad JSON" vs "bad clause"."""
-    from omnifile.modules.discoverer.domain.hashing import normalize_folder_prefix
-    from omnifile.modules.retrieval.domain.filter_registry import (
-        FILTER_REGISTRY,
-        FilterValueType,
-    )
-    from omnifile.modules.shared.schemas import FilterClause
+    from omnifile.modules.retrieval.domain.filter_registry import build_filter_clause
 
     raw_clauses = json.loads(raw)
-    clauses = []
-    for c in raw_clauses:
-        field, operator, value = c["field"], c["operator"], c["value"]
-        spec = FILTER_REGISTRY.get(field)
-        if spec is not None:
-            if spec.value_type == FilterValueType.DATETIME:
-                if operator == "between":
-                    value = [_parse_iso_datetime(v) for v in value]
-                else:
-                    value = _parse_iso_datetime(value)
-            elif spec.value_type == FilterValueType.PATH_PREFIX:
-                value = normalize_folder_prefix(value)
-        clauses.append(FilterClause(field=field, operator=operator, value=value))
-    return clauses
-
-
-def _parse_iso_datetime(value: str):
-    from datetime import datetime
-
-    return datetime.fromisoformat(value)
+    return [
+        build_filter_clause(c["field"], c["operator"], c["value"]) for c in raw_clauses
+    ]

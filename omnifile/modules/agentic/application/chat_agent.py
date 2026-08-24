@@ -17,6 +17,7 @@ from omnifile.modules.agentic.application.chat_deps import ChatAgentDeps
 from omnifile.modules.agentic.application.chat_graph import build_chat_graph
 from omnifile.modules.agentic.contracts.chat_agent import (
     ChatAnswer,
+    ChatStreamEvent,
     IChatAgent,
     StreamedChatAnswer,
 )
@@ -32,7 +33,7 @@ from omnifile.modules.generation.domain.grounding import (
     repair_directive,
 )
 from omnifile.modules.generation.domain.injection import sanitize_untrusted_text
-from omnifile.modules.shared.schemas import Delta, Message, Role, TextContent
+from omnifile.modules.shared.schemas import Message, Role, TextContent
 
 if TYPE_CHECKING:
     from typing import Callable
@@ -76,14 +77,7 @@ class ChatAgent(IChatAgent):
     ) -> ChatAnswer:
         history = self._history_messages(chat_id)
         graph = self._build_graph(history, scope_job_ids, top_k)
-        final_state = graph.invoke({
-            "messages": [
-                Message(role=Role.SYSTEM, content=[TextContent(text=self._system_prompt)]),
-                *history,
-                Message(role=Role.USER, content=[TextContent(text=question)]),
-            ],
-            "rounds_remaining": self._config.max_tool_rounds,
-        })
+        final_state = graph.invoke(self._initial_state(question, history))
         result = self._finalize(final_state)
         self._persist_exchange(chat_id, question, result)
         return result
@@ -92,13 +86,52 @@ class ChatAgent(IChatAgent):
         self, question: str, top_k: int | None = None, chat_id: str | None = None,
         scope_job_ids: list[str] | None = None,
     ) -> StreamedChatAnswer:
-        # See StreamedChatAnswer's docstring: the tool loop resolves before
-        # any text is known, so this chunks the finished answer rather than
-        # streaming real provider tokens mid-loop.
-        result = self.answer(question, top_k=top_k, chat_id=chat_id, scope_job_ids=scope_job_ids)
-        streamed = StreamedChatAnswer(_deltas=iter([]), answer=result)
-        streamed._deltas = (Delta(text=word + " ") for word in result.text.split(" "))
+        """Drives LangGraph's own step-by-step ``stream()`` (not ``invoke()``)
+        so tool_call/tool_result events reach the caller live, while the turn
+        is still running -- see ChatStreamEvent's docstring. Only the final
+        answer text is chunked after the fact rather than truly streamed
+        token by token; everything before it is real, live progress."""
+        history = self._history_messages(chat_id)
+        graph = self._build_graph(history, scope_job_ids, top_k)
+        initial_state = self._initial_state(question, history)
+        streamed = StreamedChatAnswer(_deltas=iter([]))
+        streamed._deltas = self._events(graph, initial_state, chat_id, question, streamed)
         return streamed
+
+    def _initial_state(self, question: str, history: list[Message]) -> dict:
+        return {
+            "messages": [
+                Message(role=Role.SYSTEM, content=[TextContent(text=self._system_prompt)]),
+                *history,
+                Message(role=Role.USER, content=[TextContent(text=question)]),
+            ],
+            "rounds_remaining": self._config.max_tool_rounds,
+        }
+
+    def _events(self, graph, initial_state, chat_id, question, streamed):
+        seen_events = 0
+        final_state = initial_state
+        for state in graph.stream(initial_state, stream_mode="values"):
+            final_state = state
+            tool_events = state.get("tool_events", [])
+            for event in tool_events[seen_events:]:
+                if event["kind"] == "call":
+                    yield ChatStreamEvent(
+                        kind="tool_call", tool_call_id=event["callId"],
+                        tool_name=event["name"], tool_arguments=event["arguments"],
+                    )
+                else:
+                    yield ChatStreamEvent(
+                        kind="tool_result", tool_call_id=event["callId"],
+                        tool_name=event["name"], tool_summary=event["summary"],
+                    )
+            seen_events = len(tool_events)
+
+        result = self._finalize(final_state)
+        self._persist_exchange(chat_id, question, result)
+        streamed.answer = result
+        for word in result.text.split(" "):
+            yield ChatStreamEvent(kind="delta", text=word + " ")
 
     # -- graph construction ----------------------------------------------
 

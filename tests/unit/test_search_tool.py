@@ -129,3 +129,81 @@ def test_definition_matches_the_shape_the_llm_needs():
     definition = tool.definition()
     assert definition.name == "search"
     assert "query" in definition.parameters["properties"]
+
+
+def test_definition_offers_filters_from_the_registry_excluding_source_type():
+    tool = SearchTool(RagAnswerer(_FakeSearch([]), _FakeLLM(), _FakeMetadataDB()))
+    definition = tool.definition()
+
+    field_enum = definition.parameters["properties"]["filters"]["items"]["properties"]["field"]["enum"]
+    assert "extension" in field_enum
+    assert "size_bytes" in field_enum
+    assert "folder" in field_enum
+    # Not offered: it can never actually run through Query.filters (see
+    # filter_registry.py's module docstring) -- offering it would just set
+    # the model up to hit a rejection every time it tried.
+    assert "source_type" not in field_enum
+
+
+def test_a_valid_filter_reaches_the_search_query():
+    search = _FakeSearch([_result()])
+    rag = RagAnswerer(search, _FakeLLM(), _FakeMetadataDB())
+    tool = SearchTool(rag)
+
+    tool.run(query="big pdfs", filters=[{"field": "extension", "operator": "in", "value": ["pdf"]}])
+
+    assert search.last_query.filters is not None
+    assert search.last_query.filters[0].field == "extension"
+    assert search.last_query.filters[0].value == ["pdf"]
+
+
+def test_a_datetime_filter_value_is_coerced_from_iso_string():
+    search = _FakeSearch([_result()])
+    rag = RagAnswerer(search, _FakeLLM(), _FakeMetadataDB())
+    tool = SearchTool(rag)
+
+    tool.run(
+        query="recent files",
+        filters=[{"field": "last_modified", "operator": "gte", "value": "2024-01-01"}],
+    )
+
+    from datetime import datetime
+
+    assert search.last_query.filters[0].value == datetime.fromisoformat("2024-01-01")
+
+
+def test_an_invalid_filter_field_does_not_run_the_search_and_explains_why():
+    search = _FakeSearch([_result()])
+    rag = RagAnswerer(search, _FakeLLM(), _FakeMetadataDB())
+    tool = SearchTool(rag)
+
+    result = tool.run(
+        query="anything", filters=[{"field": "not_a_real_field", "operator": "eq", "value": "x"}]
+    )
+
+    assert search.last_query is None  # search never ran
+    assert "Invalid filter" in result.content
+    assert result.payload is None
+
+
+def test_source_type_via_filters_is_rejected_not_silently_dropped():
+    search = _FakeSearch([_result()])
+    rag = RagAnswerer(search, _FakeLLM(), _FakeMetadataDB())
+    tool = SearchTool(rag)
+
+    result = tool.run(
+        query="images", filters=[{"field": "source_type", "operator": "in", "value": ["image"]}]
+    )
+
+    assert search.last_query is None
+    assert "Invalid filter" in result.content
+
+
+def test_no_filters_means_no_filters_on_the_query():
+    search = _FakeSearch([_result()])
+    rag = RagAnswerer(search, _FakeLLM(), _FakeMetadataDB())
+    tool = SearchTool(rag)
+
+    tool.run(query="anything")
+
+    assert search.last_query.filters is None

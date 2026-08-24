@@ -30,10 +30,18 @@ def agent(deps: "ChatAgentDeps"):
         # empty -- the driver (ChatAgent) supplies a fallback for that case
         # rather than the graph inventing user-facing copy.
         is_final = not answer.tool_calls or rounds_remaining <= 0
+
+        tool_events = list(state.get("tool_events", []))
+        for call in answer.tool_calls or []:
+            tool_events.append(
+                {"kind": "call", "callId": call.id, "name": call.name, "arguments": call.arguments}
+            )
+
         return {
             "messages": state["messages"] + [assistant_message],
             "rounds_remaining": rounds_remaining,
             "final_text": answer.text if is_final else None,
+            "tool_events": tool_events,
         }
 
     return _node
@@ -50,6 +58,7 @@ def tools(deps: "ChatAgentDeps"):
         warnings = list(state.get("warnings", []))
         conflicts = list(state.get("conflicts", []))
         pending_action = state.get("pending_action")
+        tool_events = list(state.get("tool_events", []))
 
         for call in calls:
             tool = deps.tool_registry.get(call.name)
@@ -92,6 +101,10 @@ def tools(deps: "ChatAgentDeps"):
                     tool_call_id=call.id,
                 )
             )
+            tool_events.append({
+                "kind": "result", "callId": call.id, "name": call.name,
+                "summary": _summarize_result(payload, result_text),
+            })
 
         return {
             "messages": messages,
@@ -100,9 +113,31 @@ def tools(deps: "ChatAgentDeps"):
             "conflicts": conflicts,
             "warnings": warnings,
             "pending_action": pending_action,
+            "tool_events": tool_events,
         }
 
     return _node
+
+
+def _summarize_result(payload: dict | None, result_text: str) -> str:
+    """A short, UI-sized outcome for one tool call -- never the raw passage/
+    plan text, which can be arbitrarily long. Shape-driven off ``payload``
+    (set by the tool itself), not the tool's name, so a new tool's result is
+    summarized reasonably without a new branch here as long as its payload
+    follows one of the two existing shapes (search_tool.py's ``sources``,
+    propose_organization_tool.py's ``kind: "organization_plan"``)."""
+    if payload is None:
+        # No payload -- either an unknown tool or the tool itself declined to
+        # run (e.g. search_tool.py's own "Invalid filter" message). result_text
+        # is already a short, human-readable explanation in that case.
+        return result_text[:200]
+    if "sources" in payload:
+        count = len(payload["sources"])
+        return f"Found {count} result{'' if count == 1 else 's'}" if count else "No results found"
+    if payload.get("kind") == "organization_plan":
+        count = len(payload.get("folders", []))
+        return f"Proposed {count} folder{'' if count == 1 else 's'}"
+    return result_text[:200]
 
 
 def route_after_agent(state: "ChatState") -> str:

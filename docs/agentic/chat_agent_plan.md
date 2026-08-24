@@ -160,6 +160,26 @@ scope-job-ids restriction (attached files/folders — becomes a parameter the
 `search` tool call carries, exactly like `Query.job_ids` today), and every
 prompt-injection hardening measure already built into `AnswerService`.
 
+### 4.1 `search` can also filter — the piece `filter_registry.py` was built for
+
+Search gained an extensible filter system (file type, size, modified/indexed
+date, folder — `modules/retrieval/domain/filter_registry.py`) in a change
+merged from `main` after this agent's initial build; that module's own
+docstring named "a future LLM tool-calling integration" as the reason its
+`GET /search/filters` discovery endpoint exists, and explicitly left building
+that integration out of scope. It's in scope now: `search`'s `ToolDefinition`
+is **generated from `FILTER_REGISTRY`** (`modules/agentic/tools/
+search_tool.py`), not hand-written, so a field added to the registry becomes
+usable by the model with no change to this file. `source_type` is excluded —
+it's listed in the registry purely for the discovery endpoint's benefit
+(see that module's docstring) and isn't a pre-fusion filter `Query.filters`
+actually accepts. The tool validates a requested filter's field against that
+same offered set *before* calling `RagAnswerer.retrieve()`, so a model that
+tries `source_type` anyway (or any unknown field) gets an actionable
+"invalid filter" message back as the tool result — not an exception that
+aborts the turn, and not `Query.__post_init__`'s rejection surfacing two
+calls away from anything that could explain it.
+
 ---
 
 ## 5. `propose_organization` and the approval boundary
@@ -230,15 +250,41 @@ users on constrained local models.
 
 ## 7. Streaming / SSE protocol
 
-`POST /ask` currently streams raw text deltas. A tool-calling turn isn't
-representable in that protocol — the client needs to distinguish "the model
-is searching," "here's what search found" (optional, for transparency), a
-final text answer streamed as today, and now also "here's a plan awaiting
-your approval." New SSE event types are needed (exact shapes in the
-interfaces doc), and the Ask UI needs to render at least the "searching…"
-and "pending plan" states — it already has `ApplyOrganizationDialog` and
-`OrganizationTree` for the plan UI itself; what's new is surfacing them
-*from a chat turn* instead of only from the Library "Organize" button.
+**Implemented.** `POST /ask` now emits `tool_call`/`tool_result` frames
+*genuinely live*, as the agent↔tools loop actually runs — not synthesized
+after the turn finishes. This is why `ChatAgent.stream()` drives LangGraph's
+own `graph.stream(..., stream_mode="values")` rather than `graph.invoke()`:
+each step's full state is inspected for new `tool_events` entries
+(`ChatState.tool_events`, written by `chat_nodes.agent`/`chat_nodes.tools`)
+and turned into a `ChatStreamEvent` immediately, before the model has
+produced any answer text at all. Only the final answer's `delta` frames are
+still not real incremental provider tokens (`LLMClient.stream()` has no
+`tools` parameter — see §3 of the interfaces doc) — everything before that
+is real, live progress, which is what lets the UI show "Searching your
+documents…" the way Claude Code shows a tool invocation before its result.
+
+The Ask UI renders this as `ToolActivityRow` (`apps/ui/src/features/ask/
+components/`) — one row per tool call, spinner + a plain-language verb while
+running, replaced by a short outcome (never the raw passages/plan text) once
+resolved. `ChatAnswer.pending_action`/the "pending plan" card UI is still the
+one remaining piece not wired up (see this doc's top-of-file status note).
+
+**Observed live, worth flagging:** with the default Groq model
+(`openai/gpt-oss-20b`) and `GenerationConfig.max_tokens`'s default (1024),
+the model frequently returns an empty completion with *no* `tool_calls` and
+*no* text at all, which the chat agent correctly reports as zero tool
+activity and falls back to "I wasn't able to finish that within the allowed
+number of steps." This has the shape of the exact reasoning-token-budget
+problem `docs/CHANGELOG.md`'s "Organization hardened" entry already
+diagnosed and fixed for `propose_scheme` (a reasoning model's chain-of-
+thought consuming the whole output budget before emitting anything) — Ask's
+chat agent shares `GenerationConfig.max_tokens` with ordinary answering and
+has no equivalent per-call output-budget override the way Organization's
+`ProviderLimits` gives it one. Confirmed live, not fixed here — this UI
+change faithfully renders what the agent reports either way (verified
+correct rendering separately, via the mock fixture — see the interfaces
+doc's testing section); tuning the model/budget so tool calls actually land
+is a follow-up, not a UI concern.
 
 ---
 

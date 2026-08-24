@@ -259,7 +259,64 @@ def test_stream_yields_the_same_final_text_as_answer():
     agent = _build_agent(llm)
 
     streamed = agent.stream("hello")
-    text = "".join(delta.text for delta in streamed)
+    text = "".join(e.text for e in streamed if e.kind == "delta")
 
     assert text.strip() == "a short answer"
     assert streamed.answer.text == "a short answer"
+
+
+def test_stream_emits_live_tool_call_and_tool_result_before_the_answer_text():
+    search = _FakeSearch(default=[_result("job-a", "Invoice total: $500")])
+    llm = _ScriptedLLM([
+        Answer(text="", tool_calls=[ToolCall(id="call_1", name="search", arguments={"query": "invoice total"})]),
+        Answer(text="The invoice total is $500 [1]."),
+    ])
+    agent = _build_agent(llm, search=search)
+
+    events = list(agent.stream("what's the invoice total?"))
+    kinds = [e.kind for e in events]
+
+    # Both fire before any answer text, in call-then-result order.
+    assert kinds.index("tool_call") < kinds.index("tool_result") < kinds.index("delta")
+
+    call_event = next(e for e in events if e.kind == "tool_call")
+    assert call_event.tool_call_id == "call_1"
+    assert call_event.tool_name == "search"
+    assert call_event.tool_arguments == {"query": "invoice total"}
+
+    result_event = next(e for e in events if e.kind == "tool_result")
+    assert result_event.tool_call_id == "call_1"
+    assert result_event.tool_name == "search"
+    assert result_event.tool_summary == "Found 1 result"
+
+
+def test_stream_emits_a_tool_result_summary_for_zero_search_results():
+    llm = _ScriptedLLM([
+        Answer(text="", tool_calls=[ToolCall(id="call_1", name="search", arguments={"query": "nothing"})]),
+        Answer(text="I couldn't find anything about that in your documents."),
+    ])
+    agent = _build_agent(llm, search=_FakeSearch())
+
+    result_event = next(e for e in agent.stream("anything?") if e.kind == "tool_result")
+
+    assert result_event.tool_summary == "No results found"
+
+
+def test_stream_emits_a_tool_result_summary_for_an_organization_proposal(tmp_path):
+    plan = Plan(
+        folder=tmp_path, goal=None,
+        scheme=[
+            SchemeFolder(name="Invoices", rationale="financial docs", file_paths=[Path("a.pdf")]),
+            SchemeFolder(name="Photos", rationale="images", file_paths=[Path("b.png")]),
+        ],
+        moves=[], review=[],
+    )
+    llm = _ScriptedLLM([
+        Answer(text="", tool_calls=[ToolCall(id="c1", name="propose_organization", arguments={"folder": str(tmp_path)})]),
+        Answer(text="Here's a proposal -- review and apply it yourself."),
+    ])
+    agent = _build_agent(llm, organization_plan=plan)
+
+    result_event = next(e for e in agent.stream(f"organize {tmp_path}") if e.kind == "tool_result")
+
+    assert result_event.tool_summary == "Proposed 2 folders"

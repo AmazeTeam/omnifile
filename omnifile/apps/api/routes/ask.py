@@ -8,14 +8,19 @@ the event loop instead of stalling it.
 Talks to the tool-calling chat agent now, not AnswerService directly: search
 runs only when the model decides a question needs it (see
 docs/agentic/chat_agent_plan.md) -- "hello" no longer touches the retrieval
-pipeline at all. See StreamedChatAnswer's docstring for why the "delta"
-frames below chunk an already-finished answer rather than streaming live
-provider tokens through a tool-calling turn.
+pipeline at all. ``tool_call``/``tool_result`` frames are genuinely live --
+emitted as the agent<->tools loop actually runs, not synthesized afterward --
+so a client can show "Searching your documents..." before an answer exists,
+the way Claude Code shows a tool invocation before its result. Only the
+"delta" frames chunk an already-finished answer rather than streaming live
+provider tokens -- see StreamedChatAnswer's docstring for why.
 
 Wire contract (SSE frames):
-  event: delta  data: {"text": "..."}                                       -- repeated
-  event: done   data: {"text", "citations", "warnings", "pendingAction"}     -- once
-  event: error  data: {"message": "..."}                                    -- instead of done, on failure
+  event: tool_call    data: {"callId", "name", "arguments"}                     -- zero or more, before the model has an answer
+  event: tool_result  data: {"callId", "name", "summary"}                       -- one per tool_call, after it resolves
+  event: delta         data: {"text": "..."}                                    -- repeated
+  event: done           data: {"text", "citations", "warnings", "pendingAction"} -- once
+  event: error          data: {"message": "..."}                                -- instead of done, on failure
 """
 from __future__ import annotations
 
@@ -85,8 +90,19 @@ async def ask(
             scope_job_ids=payload.scopeJobIds,
         )
         try:
-            async for delta in iterate_in_threadpool(iter(streamed)):
-                yield sse_frame("delta", {"text": delta.text})
+            async for event in iterate_in_threadpool(iter(streamed)):
+                if event.kind == "tool_call":
+                    yield sse_frame("tool_call", {
+                        "callId": event.tool_call_id, "name": event.tool_name,
+                        "arguments": event.tool_arguments,
+                    })
+                elif event.kind == "tool_result":
+                    yield sse_frame("tool_result", {
+                        "callId": event.tool_call_id, "name": event.tool_name,
+                        "summary": event.tool_summary,
+                    })
+                else:
+                    yield sse_frame("delta", {"text": event.text})
         except Exception as exc:
             logger.exception("Ask stream failed for question: %r", payload.question)
             # Real backend error, not a hardcoded generic string -- a generic

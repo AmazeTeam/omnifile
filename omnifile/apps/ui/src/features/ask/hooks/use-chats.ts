@@ -12,10 +12,12 @@ import { useChatsStore } from "@/features/ask/state/chats-store";
  * backend always writes them in that order, in one transaction, so this
  * never sees a lone unanswered question.
  *
- * finishReason/warnings aren't persisted (chat_messages has no column for
- * either -- see docs/conversations.md's v1-simplifications note), so a
- * reloaded "I don't know" answer renders as a normal answer rather than the
- * muted no_context style; a small, deliberate v1 gap, not a bug. */
+ * finishReason/warnings/toolActivity aren't persisted (chat_messages has no
+ * column for any of them -- see docs/conversations.md's v1-simplifications
+ * note), so a reloaded "I don't know" answer renders as a normal answer
+ * rather than the muted no_context style, and a reloaded turn that used
+ * search shows no "Searching..." row (the answer/citations themselves are
+ * unaffected); small, deliberate v1 gaps, not bugs. */
 function messagesToTurns(messages: ChatMessage[]): AskTurn[] {
   const turns: AskTurn[] = [];
   for (let i = 0; i + 1 < messages.length; i += 2) {
@@ -30,6 +32,7 @@ function messagesToTurns(messages: ChatMessage[]): AskTurn[] {
       citations: answer.citations,
       warnings: [],
       createdAt: question.createdAt,
+      toolActivity: [],
     });
   }
   return turns;

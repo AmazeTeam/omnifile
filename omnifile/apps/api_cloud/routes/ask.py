@@ -44,9 +44,20 @@ async def ask(
         logger.info("Ask: LLM stream request starting.")
         delta_count = 0
         try:
-            async for delta in iterate_in_threadpool(iter(streamed)):
-                delta_count += 1
-                yield sse_frame("delta", {"text": delta.text})
+            async for event in iterate_in_threadpool(iter(streamed)):
+                if event.kind == "tool_call":
+                    yield sse_frame("tool_call", {
+                        "callId": event.tool_call_id, "name": event.tool_name,
+                        "arguments": event.tool_arguments,
+                    })
+                elif event.kind == "tool_result":
+                    yield sse_frame("tool_result", {
+                        "callId": event.tool_call_id, "name": event.tool_name,
+                        "summary": event.tool_summary,
+                    })
+                else:
+                    delta_count += 1
+                    yield sse_frame("delta", {"text": event.text})
         except Exception as exc:
             logger.exception("Ask stream failed for question: %r", payload.question)
             # The real backend error, not a hardcoded generic string. The

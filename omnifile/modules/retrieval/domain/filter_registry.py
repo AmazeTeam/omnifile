@@ -94,6 +94,49 @@ def _source_type_options(_metadata_db: "MetadataDB") -> list[FilterOptionSpec]:
     ]
 
 
+def build_filter_clause(field: str, operator: str, value: object) -> "FilterClause":
+    """Coerce a raw field/operator/value (JSON-shaped -- from the wire or
+    from an LLM tool call, neither of which has a native date type) into a
+    validated FilterClause.
+
+    ISO-8601 strings become real ``datetime`` objects for DATETIME fields
+    (a bare string reaching psycopg would compare a ``timestamptz`` column
+    against untyped text, which Postgres rejects); PATH_PREFIX (``folder``)
+    values are normalized the same way ``normalize_folder_prefix`` already
+    normalizes a folder path for ``count_by_path_prefixes``/removal, so a
+    filter clause matches the same rows those features do.
+
+    Shared by apps/api_shared/wire.py's ``parse_filter_clauses`` (the HTTP
+    ``GET /search`` route) and modules/agentic/tools/search_tool.py (the
+    chat agent's search tool) so both front doors onto the same filter
+    system coerce identically -- one coercion rule, not two that could drift.
+
+    Raises ValueError (unknown field, disallowed operator, malformed value)
+    or KeyError/TypeError (a genuinely malformed clause shape) -- the same
+    exceptions FilterClause's own validation already raises, so a caller
+    doesn't need a second except block for "bad coercion" vs "bad clause".
+    """
+    from omnifile.modules.discoverer.domain.hashing import normalize_folder_prefix
+    from omnifile.modules.shared.schemas import FilterClause
+
+    spec = FILTER_REGISTRY.get(field)
+    if spec is not None:
+        if spec.value_type == FilterValueType.DATETIME:
+            if operator == "between":
+                value = [_parse_iso_datetime(v) for v in value]
+            else:
+                value = _parse_iso_datetime(value)
+        elif spec.value_type == FilterValueType.PATH_PREFIX:
+            value = normalize_folder_prefix(value)
+    return FilterClause(field=field, operator=operator, value=value)
+
+
+def _parse_iso_datetime(value: str):
+    from datetime import datetime
+
+    return datetime.fromisoformat(value)
+
+
 FILTER_REGISTRY: dict[str, FilterFieldSpec] = {
     spec.name: spec
     for spec in [

@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from omnifile.modules.generation.contracts.llm_client import LLMClient
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.retrieval.contracts.search_interface import ISearchService
-    from omnifile.modules.shared.schemas import SearchResult
+    from omnifile.modules.shared.schemas import FilterClause, SearchResult
 
 _MARKER = re.compile(r"\[(\d+)\]")
 
@@ -169,11 +169,18 @@ class RagAnswerer:
         top_k: int = 5,
         history: list[Message] | None = None,
         scope_job_ids: list[str] | None = None,
+        filters: "list[FilterClause] | None" = None,
     ) -> RetrievedPassages:
         """Condense -> relevance-gated search -> build context. No LLM answer
         generation, no grounding validation -- the retrieval half only. Public
         because SearchTool calls it directly; ``_prepare`` (below) is the
-        full-answer pipeline built on top of it."""
+        full-answer pipeline built on top of it.
+
+        ``filters`` -- Search's extensible filter system (file type, size,
+        dates, folder; see modules/retrieval/domain/filter_registry.py) --
+        intersects with ``scope_job_ids`` in HybridSearchService exactly as
+        it does for GET /search; passed straight through, not interpreted
+        here."""
         history = history or []
         retrieval_query = self._condenser.condense(question, history)
         results = self._search.search(
@@ -182,6 +189,7 @@ class RagAnswerer:
                 top_k=top_k,
                 apply_relevance_gate=True,
                 job_ids=scope_job_ids,
+                filters=filters,
             )
         )
         if not results:

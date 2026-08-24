@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterator
 
 if TYPE_CHECKING:
-    from omnifile.modules.shared.schemas import Citation, Delta
+    from omnifile.modules.shared.schemas import Citation
 
 
 @dataclass
@@ -31,18 +31,54 @@ class ChatAnswer:
 
 
 @dataclass
-class StreamedChatAnswer:
-    """See RagAnswerer.StreamedAnswer -- same shape, same reason: the tool-
-    calling loop resolves before any text reaches the caller (§3 of the
-    interfaces doc: an in-progress tool-calling turn is not token-streamable
-    through the current LLMClient port), so this yields the finished answer's
-    text chunked, not truly incremental provider tokens. Documented v1
-    simplification, not a bug."""
+class ChatStreamEvent:
+    """One increment of a streamed turn -- either a chunk of the final answer
+    text, or a live look at a tool call as the agent<->tools loop runs.
 
-    _deltas: "Iterator[Delta]"
+    ``kind`` discriminates which fields are populated:
+
+    - ``"delta"``: ``text`` only -- a piece of the finished answer (see the
+      streaming-simplification note below).
+    - ``"tool_call"``: the model just asked to call a tool. ``tool_call_id``/
+      ``tool_name``/``tool_arguments`` describe the request; nothing has run
+      yet.
+    - ``"tool_result"``: that tool call finished. ``tool_call_id``/
+      ``tool_name`` match the ``"tool_call"`` event that preceded it;
+      ``tool_summary`` is a short, human-readable outcome (e.g. "Found 3
+      results"), never the raw passage text -- see chat_nodes.py's
+      ``_summarize_result``.
+
+    Emitted directly from LangGraph's own per-step ``stream()`` (see
+    ``ChatAgent.stream()``), so ``tool_call``/``tool_result`` arrive live,
+    while the turn is still running -- this is what lets a UI show "Searching
+    your documents..." before the answer exists, the way Claude Code shows a
+    tool invocation before its result.
+    """
+
+    kind: str
+    text: str = ""
+    tool_call_id: str | None = None
+    tool_name: str | None = None
+    tool_arguments: dict | None = None
+    tool_summary: str | None = None
+
+
+@dataclass
+class StreamedChatAnswer:
+    """``tool_call``/``tool_result`` events are genuinely live (see
+    ChatStreamEvent). Only the final answer's ``"delta"`` events are not real
+    incremental provider tokens -- the tool-calling loop's *last* LLM call
+    (the one with no further tool_calls) still resolves as a single blocking
+    response before anything downstream of it can be shown (§3 of the
+    interfaces doc: `LLMClient.stream()` has no `tools` parameter, so a
+    tool-calling turn cannot be token-streamed through the current port).
+    That final text is chunked into word-sized deltas so the wire contract
+    stays uniform. Documented v1 simplification, not a bug."""
+
+    _deltas: "Iterator[ChatStreamEvent]"
     answer: "ChatAnswer | None" = None
 
-    def __iter__(self) -> "Iterator[Delta]":
+    def __iter__(self) -> "Iterator[ChatStreamEvent]":
         return self._deltas
 
 
