@@ -31,12 +31,14 @@ async def ask(
     services: "TenantServices" = Depends(get_tenant_services),
 ) -> StreamingResponse:
     async def event_stream():
-        # Retrieval + prompt assembly happen synchronously inside .stream()
-        # (AnswerService._prepare, modules/generation -- not touched here)
-        # before it returns; by the time this log line fires, that stage is
-        # already done using the same tenant search_service /search uses.
-        logger.info("Ask: retrieval+prompt assembly starting (q=%r).", payload.question)
-        streamed = services.answer_service.stream(
+        # Talks to the tenant's chat agent now, not answer_service directly --
+        # search runs only when the model decides this question needs it (see
+        # docs/agentic/chat_agent_plan.md). No organization tool on cloud:
+        # this tenant's chat_agent was built with organization_agent_factory
+        # DISABLED (see tenant_services.py) -- there is no filesystem here to
+        # analyze or move files in.
+        logger.info("Ask: chat agent turn starting (q=%r).", payload.question)
+        streamed = services.chat_agent.stream(
             payload.question, top_k=payload.topK, chat_id=payload.chatId
         )
         logger.info("Ask: LLM stream request starting.")
@@ -79,10 +81,11 @@ async def ask(
                     }
                     for c in answer.citations
                 ],
-                "finishReason": answer.finish_reason,
-                "promptTokens": answer.prompt_tokens,
-                "completionTokens": answer.completion_tokens,
                 "warnings": answer.warnings,
+                # Always None on cloud -- no organization tool is wired for
+                # any tenant (see tenant_services.py). Present for wire-shape
+                # parity with desktop's /ask response.
+                "pendingAction": answer.pending_action,
             },
         )
         logger.info("Ask: done SSE event emitted (%d citation(s)).", len(answer.citations))

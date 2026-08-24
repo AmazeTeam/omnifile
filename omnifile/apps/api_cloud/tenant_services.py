@@ -32,6 +32,7 @@ from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
 
 if TYPE_CHECKING:
+    from omnifile.modules.agentic.contracts.chat_agent import IChatAgent
     from omnifile.modules.conversation.contracts.chat_store import ChatStore
     from omnifile.modules.generation.application.answer_service import AnswerService
     from omnifile.modules.licensing.contracts.license_store import LicenseStore
@@ -49,6 +50,12 @@ class TenantServices:
     indexing_engine: "ITextIndexingEngine"
     search_service: "ISearchService"
     answer_service: "AnswerService"
+    # /ask goes through this now (search-as-a-tool, see
+    # docs/agentic/chat_agent_plan.md) -- built with no organization tool:
+    # cloud has no local filesystem to organize, same reason
+    # apps/api_cloud/routes/organize.py stays analysis-only. answer_service
+    # above stays built and wired the same as desktop's app.state.
+    chat_agent: "IChatAgent"
     metadata_db: "MetadataDB"
     chat_store: "ChatStore"
     license_store: "LicenseStore"
@@ -101,6 +108,7 @@ class TenantServiceRegistry:
             return services
 
     def _build(self, user_id: str) -> TenantServices:
+        from omnifile.modules.agentic.application.factory import DISABLED, build_chat_agent
         from omnifile.modules.conversation.infrastructure.postgres_chat_store import (
             PostgresChatStore,
         )
@@ -181,12 +189,26 @@ class TenantServiceRegistry:
             metadata_db=metadata_db,
             chat_store=chat_store,
         )
+        # organization_agent_factory=DISABLED: no propose_organization tool on
+        # cloud -- there is no tenant filesystem to analyze or move files in
+        # (see apps/api_cloud/routes/organize.py, which stays analysis-only
+        # for the same reason). search stays available as a tool either way.
+        chat_agent = build_chat_agent(
+            worker_config,
+            generation_config,
+            search_service=search_service,
+            metadata_db=metadata_db,
+            chat_store=chat_store,
+            organization_agent_factory=DISABLED,
+            plan_registry=DISABLED,
+        )
 
         return TenantServices(
             worker_config=worker_config,
             indexing_engine=indexing_engine,
             search_service=search_service,
             answer_service=answer_service,
+            chat_agent=chat_agent,
             metadata_db=metadata_db,
             chat_store=chat_store,
             license_store=license_store,

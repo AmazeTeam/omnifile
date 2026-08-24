@@ -24,11 +24,14 @@ class ChatStore(ABC):
         answer_text: str,
         citations: list[Citation],
         title_hint: str,
+        pending_action: dict | None = None,
     ) -> None:
         """Record one question/answer exchange, creating the session first if
         this is its first message. ``title_hint`` (the raw question) is only
         used the first time -- an existing session's title is never
-        overwritten by a later message."""
+        overwritten by a later message. ``pending_action``, when given, is
+        attached to the assistant message (see ChatMessageRecord) -- additive
+        and defaulted, so every existing caller is unaffected."""
 
     @abstractmethod
     def list_sessions(self) -> list[ChatSessionSummary]:

@@ -154,6 +154,15 @@ CHAT_MESSAGES_TABLE = """
         created_at TIMESTAMPTZ NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, id);
+    -- The chat agent's propose_organization tool attaches a pending plan
+    -- (planId + summary) to the assistant message that proposed it, so
+    -- reopening the chat later still renders a clickable plan card -- not
+    -- just live in the SSE stream that produced it. JSON-encoded TEXT, same
+    -- pattern as `citations` above, for the same reason (matches the only
+    -- existing precedent for structured data in this table). ADD COLUMN, not
+    -- a second CREATE TABLE IF NOT EXISTS -- that cannot add a column to an
+    -- already-existing table (see CLAUDE.md).
+    ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS pending_action TEXT;
 """
 
 

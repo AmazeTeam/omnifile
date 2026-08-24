@@ -140,14 +140,14 @@ Remaining:
 
 The most important requirement:
 
-**OmniFile must never knowingly start indexing content that would exceed the user's Omni allowance.**
+**OmniFile must never knowingly start indexing content that would exceed the user's Omni balance.**
 
 After extraction/chunk discovery, calculate the file's Omni cost.
 
 Example:
 
 ```text
-Remaining license allowance = 100 Omnis
+Remaining license balance = 100 Omnis
 
 File:
     80 chunks
@@ -164,7 +164,7 @@ Result:
 The file should be rejected/skipped cleanly and the user should receive an appropriate reason such as:
 
 ```text
-Insufficient Omni allowance
+Insufficient Omni balance
 ```
 
 ---
@@ -190,7 +190,7 @@ The desired behavior is:
 ```text
 calculate cost
     ↓
-check allowance
+check balance
     ↓
 if insufficient → don't start indexing
     ↓
@@ -201,7 +201,7 @@ index the file
 
 Ideally, the Omni reservation/consumption and file indexing state should be designed so that failures do not cause incorrect accounting.
 
-Think carefully about concurrency: **multiple files may be indexed simultaneously**, so two workers must not both see the same remaining allowance and overspend it.
+Think carefully about concurrency: **multiple files may be indexed simultaneously**, so two workers must not both see the same remaining balance and overspend it.
 
 Use an appropriate transactional/locking/atomic mechanism in the database.
 
@@ -222,7 +222,7 @@ Create chunks / discover images
       ↓
 Calculate Omni cost
       ↓
-Check/reserve license allowance
+Check/reserve license balance
       ↓
  ┌───────────────┐
  │ enough Omnis? │
@@ -234,7 +234,7 @@ Check/reserve license allowance
      Index file       Skip/reject file
 ```
 
-Do not charge Omnis for a file that is rejected because the user does not have enough allowance.
+Do not charge Omnis for a file that is rejected because the user does not have enough balance.
 
 Also consider what should happen if indexing fails after Omnis have been reserved. The implementation should avoid permanently charging the user for work that was never successfully completed, or otherwise make the accounting semantics explicit and consistent.
 - So, if a file indexing failed twice and succeeded in the third time, the Omnis cost should be charged only once.
@@ -315,7 +315,7 @@ Even if a client requests:
 "index these 50 files"
 ```
 
-the backend must enforce the Omni allowance.
+the backend must enforce the Omni balance.
 
 ---
 
@@ -395,7 +395,7 @@ consumed = 50
 remaining = 50
 ```
 
-### Insufficient allowance
+### Insufficient balance
 
 ```text
 remaining = 10
@@ -404,7 +404,7 @@ file cost = 11
 → no Omnis consumed
 ```
 
-### Exact allowance
+### Exact balance
 
 ```text
 remaining = 10

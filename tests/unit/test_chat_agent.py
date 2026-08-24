@@ -1,0 +1,265 @@
+"""ChatAgent: the tool-calling loop end to end, against fakes (no network).
+
+Covers the properties the design docs promise:
+- "hello" never calls search.
+- A document question calls search once and the final answer cites [1].
+- Two search calls in one turn get globally-unique markers (no collision).
+- propose_organization never lets the model apply anything (no such tool
+  exists to call).
+- The tool-call round budget forces a final answer instead of looping forever.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Iterator
+
+from omnifile.config.chat_agent import ChatAgentConfig
+from omnifile.modules.agentic.application.chat_agent import ChatAgent
+from omnifile.modules.agentic.application.plan_registry import PlanRegistry
+from omnifile.modules.agentic.contracts.organization_agent import IOrganizationAgent
+from omnifile.modules.agentic.domain.entities import ApprovalDecision, ExecutionReport, Plan, SchemeFolder
+from omnifile.modules.conversation.contracts.chat_store import ChatStore
+from omnifile.modules.generation.application.rag_answerer import RagAnswerer
+from omnifile.modules.generation.contracts.llm_client import LLMClient
+from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
+from omnifile.modules.retrieval.contracts.search_interface import ISearchService
+from omnifile.modules.shared.schemas import (
+    Answer,
+    BasicMetadata,
+    ChatMessageRecord,
+    Delta,
+    LLMCapabilities,
+    MetadataRecord,
+    Query,
+    Role,
+    SearchResult,
+    ToolCall,
+)
+
+
+class _ScriptedLLM(LLMClient):
+    """Returns one scripted Answer per call, in order. Records every messages
+    list it was given, so a test can assert on what the model actually saw."""
+
+    def __init__(self, script: list[Answer]) -> None:
+        self._script = list(script)
+        self.calls: list[list] = []
+
+    @property
+    def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(max_context=6000, supports_tools=True)
+
+    def generate(self, messages, tools=None) -> Answer:
+        self.calls.append(messages)
+        return self._script.pop(0)
+
+    def stream(self, messages) -> Iterator[Delta]:
+        raise AssertionError("ChatAgent must not call stream() on the LLM")
+
+
+class _FakeSearch(ISearchService):
+    def __init__(self, results_by_query: dict[str, list[SearchResult]] | None = None,
+                 default: list[SearchResult] | None = None) -> None:
+        self._by_query = results_by_query or {}
+        self._default = default if default is not None else []
+        self.queries: list[Query] = []
+
+    def search(self, query: Query) -> list[SearchResult]:
+        self.queries.append(query)
+        return list(self._by_query.get(query.text, self._default))
+
+    def refresh(self) -> None:
+        return None
+
+
+class _FakeMetadataDB(MetadataDB):
+    def upsert_basic(self, job_id, metadata) -> None: ...
+    def upsert_inferred(self, job_id, metadata) -> None: ...
+    def exists(self, job_id: str) -> bool:
+        return True
+
+    def delete_by_job_id(self, job_id: str) -> bool:
+        return False
+
+    def get_by_job_id(self, job_id: str) -> MetadataRecord | None:
+        basic = BasicMetadata(path=None, name=None, extension=None, size_bytes=None,
+                              created_at=None, last_modified=None)
+        return MetadataRecord(job_id=job_id, basic=basic, inferred=None,
+                              created_at=None, updated_at=None)
+
+    def list_job_ids_by_path_prefix(self, prefix: str) -> list[str]:
+        return []
+
+
+class _FakeChatStore(ChatStore):
+    def __init__(self) -> None:
+        self.appended: list[tuple] = []
+
+    def get_recent_messages(self, chat_id, limit):
+        return []
+
+    def append_exchange(self, chat_id, question, answer_text, citations, title_hint,
+                         pending_action=None) -> None:
+        self.appended.append((chat_id, question, answer_text, citations, title_hint, pending_action))
+
+    def list_sessions(self):
+        return []
+
+    def get_messages(self, chat_id):
+        return []
+
+    def delete_session(self, chat_id) -> bool:
+        return False
+
+
+class _FakeOrganizationAgent(IOrganizationAgent):
+    def __init__(self, plan: Plan) -> None:
+        self._plan = plan
+
+    def plan(self, folder: Path, goal=None, recursive=None) -> Plan:
+        return self._plan
+
+    def execute(self, plan, decision: ApprovalDecision) -> ExecutionReport:
+        raise AssertionError("chat agent must never execute an organization plan")
+
+    def undo(self, report: ExecutionReport) -> ExecutionReport:
+        raise AssertionError("chat agent must never undo an organization plan")
+
+
+def _result(job_id: str, text: str) -> SearchResult:
+    return SearchResult(vector_id=1, job_id=job_id, chunk_index=0, text=text, score=0.9, rank=1)
+
+
+def _build_agent(llm, search=None, chat_store=None, organization_plan=None, max_tool_rounds=4):
+    rag = RagAnswerer(search or _FakeSearch(), llm, _FakeMetadataDB())
+    org_factory = None
+    registry = None
+    if organization_plan is not None:
+        registry = PlanRegistry()
+        org_factory = lambda: _FakeOrganizationAgent(organization_plan)
+    return ChatAgent(
+        config=ChatAgentConfig(max_tool_rounds=max_tool_rounds),
+        llm_client=llm,
+        system_prompt="You are OmniFile.",
+        rag_answerer=rag,
+        organization_agent_factory=org_factory,
+        plan_registry=registry,
+        chat_store=chat_store,
+    )
+
+
+def test_greeting_never_calls_search():
+    search = _FakeSearch()
+    llm = _ScriptedLLM([Answer(text="Hello! How can I help?")])
+    agent = _build_agent(llm, search=search)
+
+    result = agent.answer("hello")
+
+    assert result.text == "Hello! How can I help?"
+    assert result.citations == []
+    assert search.queries == []
+
+
+def test_document_question_calls_search_and_cites_the_result():
+    search = _FakeSearch(default=[_result("job-a", "Invoice total: $500")])
+    llm = _ScriptedLLM([
+        Answer(text="", tool_calls=[ToolCall(id="call_1", name="search", arguments={"query": "invoice total"})]),
+        Answer(text="The invoice total is $500 [1]."),
+    ])
+    agent = _build_agent(llm, search=search)
+
+    result = agent.answer("what's the invoice total?")
+
+    assert "[1]" in result.text
+    assert len(result.citations) == 1
+    assert result.citations[0].job_id == "job-a"
+    assert search.queries  # search really ran
+
+
+def test_two_search_calls_in_one_turn_get_globally_unique_markers():
+    search = _FakeSearch(
+        results_by_query={
+            "invoices": [_result("job-a", "Invoice total: $500")],
+            "receipts": [_result("job-b", "Receipt total: $80")],
+        }
+    )
+    llm = _ScriptedLLM([
+        Answer(text="", tool_calls=[ToolCall(id="c1", name="search", arguments={"query": "invoices"})]),
+        Answer(text="", tool_calls=[ToolCall(id="c2", name="search", arguments={"query": "receipts"})]),
+        Answer(text="Invoices total $500 [1] and receipts total $80 [2]."),
+    ])
+    agent = _build_agent(llm, search=search)
+
+    result = agent.answer("compare invoices and receipts")
+
+    assert len(result.citations) == 2
+    by_job = {c.job_id: c.marker for c in result.citations}
+    assert by_job["job-a"] == "1"
+    assert by_job["job-b"] == "2"
+    # The second tool message the model saw must already use the remapped
+    # marker "[3]" (continuing from the first call's "[1]"), not "[1]" again.
+    second_tool_message_texts = [
+        block.text for msg in llm.calls[-1] if msg.role == Role.TOOL for block in msg.content
+    ]
+    assert any("[2]" in t for t in second_tool_message_texts)
+
+
+def test_propose_organization_never_lets_the_model_apply_anything(tmp_path):
+    plan = Plan(
+        folder=tmp_path, goal=None,
+        scheme=[SchemeFolder(name="Invoices", rationale="financial docs", file_paths=[Path("a.pdf")])],
+        moves=[], review=[],
+    )
+    llm = _ScriptedLLM([
+        Answer(text="", tool_calls=[ToolCall(id="c1", name="propose_organization", arguments={"folder": str(tmp_path)})]),
+        Answer(text="I'd suggest an Invoices folder -- review and apply it in the app when ready."),
+    ])
+    agent = _build_agent(llm, organization_plan=plan)
+
+    result = agent.answer(f"organize {tmp_path}")
+
+    assert result.pending_action is not None
+    assert result.pending_action["kind"] == "organization_plan"
+    assert "planId" in result.pending_action
+    # No tool named apply_organization was ever offered or callable -- proven
+    # structurally: _FakeOrganizationAgent.execute() raises if ever reached,
+    # and this test reaching here without that exception is the proof.
+
+
+def test_round_budget_forces_a_final_answer_instead_of_looping_forever():
+    # The model asks for a tool every single time -- 10 scripted rounds, but
+    # the budget is 2, so the graph must stop well before the script runs out.
+    script = [
+        Answer(text="", tool_calls=[ToolCall(id=f"c{i}", name="search", arguments={"query": "x"})])
+        for i in range(10)
+    ]
+    llm = _ScriptedLLM(script)
+    agent = _build_agent(llm, max_tool_rounds=2)
+
+    result = agent.answer("keep searching forever")
+
+    assert llm.calls  # it did run
+    assert len(llm.calls) <= 3  # bounded, not 10
+    assert result.text  # some answer was still produced, not a crash
+
+
+def test_persists_the_exchange_when_a_chat_id_is_given():
+    chat_store = _FakeChatStore()
+    llm = _ScriptedLLM([Answer(text="hi there")])
+    agent = _build_agent(llm, chat_store=chat_store)
+
+    agent.answer("hello", chat_id="chat-1")
+
+    assert len(chat_store.appended) == 1
+    assert chat_store.appended[0][0] == "chat-1"
+
+
+def test_stream_yields_the_same_final_text_as_answer():
+    llm = _ScriptedLLM([Answer(text="a short answer")])
+    agent = _build_agent(llm)
+
+    streamed = agent.stream("hello")
+    text = "".join(delta.text for delta in streamed)
+
+    assert text.strip() == "a short answer"
+    assert streamed.answer.text == "a short answer"

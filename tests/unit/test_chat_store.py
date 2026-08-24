@@ -88,6 +88,30 @@ def test_delete_session_returns_false_for_unknown_chat(store):
     assert store.delete_session("no-such-chat") is False
 
 
+def test_pending_action_round_trips_on_the_assistant_message(store, chat_id):
+    store.append_exchange(
+        chat_id,
+        question="organize my downloads",
+        answer_text="Proposed 2 folders -- review and apply in the app.",
+        citations=[],
+        title_hint="organize my downloads",
+        pending_action={"kind": "organization_plan", "planId": "abc123", "folder": "D:/Downloads"},
+    )
+
+    messages = store.get_messages(chat_id)
+    assert messages[0].pending_action is None  # the user turn never carries one
+    assert messages[1].pending_action == {
+        "kind": "organization_plan", "planId": "abc123", "folder": "D:/Downloads",
+    }
+
+
+def test_pending_action_defaults_to_none_when_not_given(store, chat_id):
+    store.append_exchange(chat_id, "q", "a", [], title_hint="q")
+
+    messages = store.get_messages(chat_id)
+    assert messages[1].pending_action is None
+
+
 def test_list_sessions_orders_by_most_recently_updated(store, chat_id):
     other_id = f"{chat_id}-other"
     try:

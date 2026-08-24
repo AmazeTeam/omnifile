@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from omnifile.config.generation import GenerationConfig
     from omnifile.config.omni import OmniPricingConfig
     from omnifile.config.worker import WorkerConfig
+    from omnifile.modules.agentic.contracts.chat_agent import IChatAgent
     from omnifile.modules.buffer.contracts.buffer import IImageJobQueue, IJobQueue
     from omnifile.modules.conversation.contracts.chat_store import ChatStore
     from omnifile.modules.generation.application.answer_service import AnswerService
@@ -36,6 +37,10 @@ def get_metadata_db(request: Request) -> "MetadataDB":
 
 def get_answer_service(request: Request) -> "AnswerService":
     return request.app.state.answer_service
+
+
+def get_chat_agent(request: Request) -> "IChatAgent":
+    return request.app.state.chat_agent
 
 
 def get_indexing_engine(request: Request) -> "ITextIndexingEngine":

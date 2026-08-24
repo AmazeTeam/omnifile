@@ -195,7 +195,7 @@ def test_malformed_reply_is_retried_once_then_abandoned():
     assert calls["n"] == 2, "a bad parse deserves one more sample, not four"
 
 
-def test_rate_limiter_paces_to_stay_inside_the_allowance():
+def test_rate_limiter_paces_to_stay_inside_the_balance():
     slept: list[float] = []
     limits = ProviderLimits(tokens_per_minute=1000, requests_per_minute=None)
     limiter = RateLimiter(limits, sleep=slept.append)

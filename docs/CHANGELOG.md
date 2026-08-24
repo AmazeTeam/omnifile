@@ -7,6 +7,79 @@ commit for the full diff and reasoning.
 
 ---
 
+## Ask becomes a tool-calling agent: search and Organization only run when the model decides they're needed
+
+**Ask:** `POST /ask` ran the full RAG pipeline (condense → relevance-gated search → build
+context → LLM) unconditionally, for every message including "hello" -- retrieval was a
+precondition the code enforced, not something the model could choose to skip. Make search a
+tool the model calls only when a question actually needs the indexed documents, and give it a
+second, read-only tool to propose a folder organization from inside a chat, without inventing a
+new way to actually move files.
+
+**Design:** full write-up in `docs/agentic/chat_agent_plan.md` +
+`docs/agentic/chat_agent_interfaces.md`, reviewed and agreed before any code changed. A second
+LangGraph agent (`modules/agentic/application/chat_graph.py`) next to the existing organization
+graph -- plain `agent ⇄ tools` loop, no `interrupt()` of its own. Two tools ship: `search` (wraps
+a new `RagAnswerer`, extracted from `AnswerService`'s RAG internals, condense/retrieve/build-
+context only -- no LLM answer synthesis, no grounding validation, both of which now happen once
+on the chat agent's own final text) and `propose_organization` (a thin wrapper over the
+existing, unchanged `IOrganizationAgent.plan()`, which was already read-only).
+
+**The one invariant that shaped every other decision:** applying an organization plan must never
+become something an LLM decides from chat text. There is no `apply_organization` tool -- full
+stop, not a guarded one. `propose_organization` can only ever call `plan()`; the chat agent hands
+back a `planId` the same way `POST /organize` already does, and applying stays exactly
+`POST /organize/apply` behind a real UI click, entirely outside the tool-calling loop. This was
+confirmed with the user explicitly before implementation, since it's the one place a wrong call
+would have real consequences (moved files).
+
+**Multi-search citation collisions:** each `search` call numbers its own results `[1]..[n]`
+locally, so a second call in the same turn would otherwise mint a colliding `[1]`. Resolved by
+having the `tools` graph node globally renumber markers as results come in
+(`modules/agentic/domain/citation_pool.py`), rewriting both the tool-message text the model sees
+and the turn-wide citation pool -- so the model always sees non-colliding numbers no matter how
+many times it searches, and grounding validation at the end of the turn checks against that one
+pool.
+
+**Other pieces:** `LLMCapabilities.supports_tools` stopped being a hardcoded `False` --
+`OpenAICompatibleClient` now sends `tools=`/`tool_choice="auto"` and parses `tool_calls` back
+(Groq and Ollama both speak OpenAI-compatible function calling under the same SDK already in
+use); `GenerationConfig.supports_tools` is the operator-set truth (`for_ollama()` defaults it
+off, since many small local models don't handle function-calling reliably -- that model
+configuration falls back to today's always-search behaviour). The shared `PlanRegistry`
+(`modules/agentic/application/plan_registry.py`) replaces `apps/api/routes/organize.py`'s old
+module-private `_plans` dict, so a plan proposed from chat is applicable through the exact same
+`POST /organize/apply` the Library "Organize" button already uses -- one mutation path, reached
+two ways, not two. `ChatStore` gained an additive `pending_action` column
+(`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, per this file's own note above on why
+`CREATE TABLE IF NOT EXISTS` can't do that) so a chat-proposed plan's card survives a reload.
+Both desktop's `/ask` and cloud's `/ask` now go through `IChatAgent`; cloud's chat agent is built
+with `organization_agent_factory=DISABLED` since a tenant has no local filesystem to organize
+(same reason cloud's `/organize` has always stayed analysis-only).
+
+**Known limitation, by design:** the chat agent's `stream()` chunks an already-finished answer
+word by word rather than streaming real provider tokens mid-turn -- `LLMClient.stream()` has no
+`tools` parameter, so a tool-calling turn cannot be token-streamed through the current port. The
+frontend does not yet render `pendingAction` from the `done` SSE frame as a clickable plan card
+(existing fields are unaffected; `pendingAction` is simply not read yet) -- backend and the
+existing `/organize/apply` + `ApplyOrganizationDialog` are unaffected and already work.
+
+**Verification:** `RagAnswerer`'s extraction preserved `AnswerService`'s existing test suite
+unchanged (169 tests) plus two tests updated for the new module boundary (a streaming-refusal
+persistence-timing fix and one white-box test retargeted at `RagAnswerer`). New tests:
+`test_openai_compatible_client.py` (tool-call request/response shape, malformed-argument
+degradation), `test_search_tool.py`, `test_propose_organization_tool.py`, `test_chat_agent.py`
+(greeting never searches; a document question searches once and cites; two searches in one turn
+get non-colliding markers; propose_organization surfaces a pending action and the fake
+organization agent's `execute()`/`undo()` are structurally unreachable, proving no apply path
+exists; the round budget bounds the loop; the exchange persists), `test_chat_store.py` (pending
+lifecycle survives, unaffected). Backend isolation check
+(`api_cloud loaded: False` when only `apps.api.main` is imported) still passes. Full suite: 732
+passed, 20 skipped, the same 1 pre-existing environment-dependent failure (Hugging Face network
+test) unrelated to this change.
+
+---
+
 ## Image-caption content gated out of Ask despite being the right passage
 
 **Symptom:** asking about an indexed image ("what about the kittens", following up on "the cat

@@ -103,9 +103,12 @@ def test_connection(services: TenantServices = Depends(get_tenant_services)) -> 
 
 
 def _rebuild_answer_service(services: TenantServices) -> None:
-    """Swap in a new AnswerService built from this tenant's current config --
-    reuses the existing search_service/metadata_db (no embedding-model
-    reload), same reasoning as desktop's _rebuild_answer_service."""
+    """Swap in a new AnswerService AND chat agent built from this tenant's
+    current config -- reuses the existing search_service/metadata_db (no
+    embedding-model reload), same reasoning as desktop's
+    _rebuild_answer_service (which also rebuilds both, for the same reason:
+    /ask goes through chat_agent now, not answer_service directly)."""
+    from omnifile.modules.agentic.application.factory import DISABLED, build_chat_agent
     from omnifile.modules.generation.application.factory import build_answer_service
 
     services.answer_service = build_answer_service(
@@ -114,6 +117,15 @@ def _rebuild_answer_service(services: TenantServices) -> None:
         search_service=services.search_service,
         metadata_db=services.metadata_db,
         chat_store=services.chat_store,
+    )
+    services.chat_agent = build_chat_agent(
+        services.worker_config,
+        services.generation_config,
+        search_service=services.search_service,
+        metadata_db=services.metadata_db,
+        chat_store=services.chat_store,
+        organization_agent_factory=DISABLED,
+        plan_registry=DISABLED,
     )
 
 

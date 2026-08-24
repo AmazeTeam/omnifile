@@ -67,19 +67,19 @@ def test_get_balance_on_a_fresh_store_is_zero(store):
     assert balance.remaining == 0
 
 
-def test_ensure_reserved_succeeds_within_allowance(store):
+def test_ensure_reserved_succeeds_within_balance(store):
     store.redeem("license-a", 100)
     assert store.ensure_reserved("job-1", chunk_count=10, image_count=0, omnis=50) is True
     assert store.get_balance().omnis_consumed == 50
 
 
-def test_ensure_reserved_fails_over_allowance_and_charges_nothing(store):
+def test_ensure_reserved_fails_over_balance_and_charges_nothing(store):
     store.redeem("license-a", 10)
     assert store.ensure_reserved("job-1", chunk_count=1, image_count=0, omnis=11) is False
     assert store.get_balance().omnis_consumed == 0
 
 
-def test_ensure_reserved_exact_allowance_succeeds(store):
+def test_ensure_reserved_exact_balance_succeeds(store):
     store.redeem("license-a", 10)
     assert store.ensure_reserved("job-1", chunk_count=1, image_count=0, omnis=10) is True
     assert store.get_balance().remaining == 0

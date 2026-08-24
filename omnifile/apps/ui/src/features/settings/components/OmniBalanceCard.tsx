@@ -11,7 +11,7 @@ import { activateLicense } from "@/lib/api/real-license";
 
 /** Below this fraction of the balance remaining, the badge switches to a
  * warning -- early enough to redeem a top-up before indexing actually
- * starts getting rejected with "Insufficient Omni allowance". */
+ * starts getting rejected with "Insufficient Omni balance". */
 const LOW_BALANCE_THRESHOLD = 0.1;
 
 function balanceTone(limit: number, remaining: number): { tone: StatusTone; label: string } {

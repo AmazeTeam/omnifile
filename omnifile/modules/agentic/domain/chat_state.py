@@ -1,0 +1,24 @@
+"""ChatState: the typed dict LangGraph threads through the chat agent's nodes.
+
+No ``total=False`` reducer magic here either (see OrganizationState's own
+note on ``warnings``) -- every node returns the FULL value for any key it
+touches; LangGraph replaces, it does not merge, unless a reducer is declared.
+"""
+from __future__ import annotations
+
+from typing import TypedDict
+
+from omnifile.modules.shared.schemas import Message
+
+
+class ChatState(TypedDict, total=False):
+    messages: list[Message]             # full LLM-visible turn history, incl. tool round trips
+    rounds_remaining: int                # agent<->tools loop budget for this turn
+
+    citation_pool: dict[str, dict]       # global marker -> serialized source (tools node)
+    next_marker: int                     # next global marker to assign
+    conflicts: list                      # Conflict objects, globally-keyed
+    warnings: list[str]                  # injection warnings etc., accumulated across tool calls
+    pending_action: dict | None          # e.g. {"kind": "organization_plan", "planId": ...}
+
+    final_text: str | None               # set once the agent node returns no tool_calls
