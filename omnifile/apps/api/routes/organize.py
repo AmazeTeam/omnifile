@@ -21,7 +21,6 @@ thread and there would be nothing to approve.
 from __future__ import annotations
 
 import logging
-from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -32,46 +31,36 @@ from pydantic import BaseModel
 from omnifile.apps.api.dependencies import get_generation_config, get_worker_config
 from omnifile.apps.api_shared.concurrency import ORGANIZE_LIMITER
 from omnifile.apps.api_shared.wire import OrganizeResponse
+from omnifile.modules.agentic.application.plan_registry import (
+    PendingPlan,
+    default_registry,
+)
 
 if TYPE_CHECKING:
     from omnifile.config.generation import GenerationConfig
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.agentic.contracts.organization_agent import IOrganizationAgent
-    from omnifile.modules.agentic.domain.entities import ExecutionReport, Plan
+    from omnifile.modules.agentic.domain.entities import Plan
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# How many analysed-but-not-yet-applied plans to keep. Each holds the agent
-# and its profiles, so this is bounded rather than left to grow: a user who
-# clicks "Organize Library" repeatedly without ever applying would otherwise
-# pin every one of those graphs in memory for the life of the process.
-_MAX_PENDING_PLANS = 8
-
-
-class _PendingPlan:
-    """One analysed plan, kept alive so it can be approved and then undone."""
-
-    def __init__(self, agent: "IOrganizationAgent", plan: "Plan") -> None:
-        self.agent = agent
-        self.plan = plan
-        self.report: "ExecutionReport | None" = None
-
-
-_plans: "OrderedDict[str, _PendingPlan]" = OrderedDict()
+# The registry is shared with modules/agentic/tools/propose_organization_tool.py
+# so a plan proposed from chat can be applied through the same POST
+# /organize/apply this route already serves -- see plan_registry.py's
+# docstring and docs/agentic/chat_agent_interfaces.md §8, Change 1.
+_registry = default_registry
 
 
 def _remember(agent: "IOrganizationAgent", plan: "Plan") -> str:
     plan_id = uuid4().hex
-    _plans[plan_id] = _PendingPlan(agent, plan)
-    while len(_plans) > _MAX_PENDING_PLANS:
-        _plans.popitem(last=False)
+    _registry.remember(plan_id, agent, plan)
     return plan_id
 
 
-def _pending(plan_id: str) -> _PendingPlan:
-    entry = _plans.get(plan_id)
+def _pending(plan_id: str) -> PendingPlan:
+    entry = _registry.get(plan_id)
     if entry is None:
         # Evicted, or the API restarted since the analysis. The plan cannot be
         # reconstructed -- say so plainly instead of failing obscurely, since
@@ -226,7 +215,7 @@ def analyze_organization(
 
     # Built fresh per analysis, not a startup singleton: each plan() compiles a
     # new LangGraph thread and pauses it at the approval interrupt. The agent
-    # is then held in _plans only until it is applied or evicted.
+    # is then held in the shared PlanRegistry only until it is applied or evicted.
     #
     # The client is built from app.state's generation_config, never from the
     # factory's GenerationConfig() default: that default is Groq, so a user on

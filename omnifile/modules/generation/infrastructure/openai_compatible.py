@@ -11,6 +11,8 @@ key configured degenerates to always using it.
 """
 from __future__ import annotations
 
+import json
+import logging
 from typing import TYPE_CHECKING, Iterator
 
 from omnifile.config.groq_keys import resolve_or_placeholder
@@ -23,10 +25,14 @@ from omnifile.modules.shared.schemas import (
     LLMCapabilities,
     Message,
     TextContent,
+    ToolCall,
+    ToolDefinition,
 )
 
 if TYPE_CHECKING:
     from omnifile.config.generation import GenerationConfig
+
+logger = logging.getLogger(__name__)
 
 
 def _render_content(blocks: list[ContentBlock]) -> str:
@@ -41,10 +47,63 @@ def _render_content(blocks: list[ContentBlock]) -> str:
 
 
 def _to_openai_messages(messages: list[Message]) -> list[dict]:
+    out: list[dict] = []
+    for msg in messages:
+        entry: dict = {"role": msg.role.value, "content": _render_content(msg.content)}
+        if msg.tool_calls:
+            # An assistant turn being replayed that itself requested tool
+            # calls -- the OpenAI API requires the original call shape back
+            # verbatim (id/name/arguments-as-JSON-string) alongside the
+            # following tool result messages, or it rejects the request.
+            entry["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(call.arguments),
+                    },
+                }
+                for call in msg.tool_calls
+            ]
+        if msg.tool_call_id is not None:
+            entry["tool_call_id"] = msg.tool_call_id
+        out.append(entry)
+    return out
+
+
+def _to_openai_tools(tools: list[ToolDefinition]) -> list[dict]:
     return [
-        {"role": msg.role.value, "content": _render_content(msg.content)}
-        for msg in messages
+        {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+            },
+        }
+        for tool in tools
     ]
+
+
+def _parse_tool_calls(message) -> list[ToolCall]:
+    raw = getattr(message, "tool_calls", None) or []
+    calls: list[ToolCall] = []
+    for call in raw:
+        try:
+            arguments = json.loads(call.function.arguments or "{}")
+        except (TypeError, ValueError):
+            # A model emitting non-JSON arguments is a real, observed failure
+            # mode (see Organization's propose_scheme parsing) -- degrade to
+            # empty args rather than raising, so one malformed call doesn't
+            # crash the whole turn; the tool itself will reject bad input.
+            logger.warning(
+                "Tool call %s returned non-JSON arguments: %r",
+                getattr(call.function, "name", "?"), call.function.arguments,
+            )
+            arguments = {}
+        calls.append(ToolCall(id=call.id, name=call.function.name, arguments=arguments))
+    return calls
 
 
 class OpenAICompatibleClient(LLMClient):
@@ -65,23 +124,32 @@ class OpenAICompatibleClient(LLMClient):
 
     @property
     def capabilities(self) -> LLMCapabilities:
-        # Conservative for the open text models Groq/Ollama serve: text only, no
-        # tools. Revisit per-model when a multimodal model is configured.
+        # Text only, no images -- revisit per-model when a multimodal model is
+        # configured. Tool support reflects the operator's configuration
+        # (GenerationConfig.supports_tools), not a hardcoded constant: Groq's
+        # OSS model families handle OpenAI-compatible function calling, many
+        # small local Ollama models do not.
         return LLMCapabilities(
             max_context=self._config.max_context_tokens,
             supports_streaming=True,
             supports_images=False,
-            supports_tools=False,
+            supports_tools=self._config.supports_tools,
         )
 
-    def generate(self, messages: list[Message]) -> Answer:
+    def generate(
+        self, messages: list[Message], tools: list[ToolDefinition] | None = None
+    ) -> Answer:
         client = self._clients.next()
-        response = client.chat.completions.create(
-            model=self._config.model,
-            messages=_to_openai_messages(messages),
-            max_tokens=self._config.max_tokens,
-            temperature=self._config.temperature,
-        )
+        kwargs: dict = {
+            "model": self._config.model,
+            "messages": _to_openai_messages(messages),
+            "max_tokens": self._config.max_tokens,
+            "temperature": self._config.temperature,
+        }
+        if tools:
+            kwargs["tools"] = _to_openai_tools(tools)
+            kwargs["tool_choice"] = "auto"
+        response = client.chat.completions.create(**kwargs)
         choice = response.choices[0]
         usage = response.usage
         return Answer(
@@ -89,6 +157,7 @@ class OpenAICompatibleClient(LLMClient):
             finish_reason=choice.finish_reason,
             prompt_tokens=getattr(usage, "prompt_tokens", None),
             completion_tokens=getattr(usage, "completion_tokens", None),
+            tool_calls=_parse_tool_calls(choice.message),
         )
 
     def stream(self, messages: list[Message]) -> Iterator[Delta]:

@@ -168,6 +168,46 @@ export interface AnswerDelta {
 }
 
 // ---------------------------------------------------------------------------
+// Ask tool activity -- REAL SHAPE (modules/agentic/contracts/chat_agent.py:
+// ChatStreamEvent). The chat agent decides per-question whether answering
+// needs a tool (search, propose_organization) at all -- these are the live
+// "the model is using a tool right now" events that decision produces,
+// emitted from apps/api's /ask SSE stream as `tool_call`/`tool_result`
+// frames genuinely as the agent<->tools loop runs (not synthesized after the
+// fact -- see that route's own docstring).
+// ---------------------------------------------------------------------------
+
+/** The model just asked to call a tool -- nothing has run yet. `arguments`'
+ * shape depends on `name` (e.g. "search" -> {query, filters?}); components
+ * narrow it themselves, see format-tool-activity.ts. */
+export interface ToolCallEvent {
+  kind: "toolCall";
+  callId: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+/** That tool call finished. `summary` is short and human-readable (e.g.
+ * "Found 3 results") -- never the raw passage/plan text, which can be
+ * arbitrarily long. */
+export interface ToolResultEvent {
+  kind: "toolResult";
+  callId: string;
+  name: string;
+  summary: string;
+}
+
+export interface TextDeltaEvent {
+  kind: "delta";
+  text: string;
+}
+
+/** What StreamedAnswer.events yields, in order: zero or more tool_call/
+ * tool_result pairs (live, while the turn is still running), then the
+ * final answer's text as delta events. */
+export type AskStreamEvent = TextDeltaEvent | ToolCallEvent | ToolResultEvent;
+
+// ---------------------------------------------------------------------------
 // Ask scope -- REAL SHAPE (apps/api/routes/ask.py: ScopeItemOut, ScopeResolveResponse)
 // Desktop-only: resolving a raw filesystem path to job_ids needs a local
 // filesystem, which a cloud/Drive deployment doesn't have.

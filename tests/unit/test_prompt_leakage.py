@@ -133,17 +133,17 @@ def test_injection_warning_names_the_file_not_its_absolute_path():
     filenames. A warning is the message most likely to be screenshotted or
     pasted into a support ticket, so it is the worst place to print one.
     """
-    from omnifile.modules.generation.application.answer_service import AnswerService
+    from omnifile.modules.generation.application.rag_answerer import RagAnswerer
 
-    service = AnswerService.__new__(AnswerService)
-    service._path_cache = {"job-1": r"C:\Users\julyz\Downloads\qtech\ITI Winning Team.txt"}
-    service._metadata_db = None
+    rag = RagAnswerer.__new__(RagAnswerer)
+    rag._path_cache = {"job-1": r"C:\Users\julyz\Downloads\qtech\ITI Winning Team.txt"}
+    rag._metadata_db = None
 
     class _Result:
         job_id = "job-1"
 
-    warnings = AnswerService._injection_warnings(
-        service, {"5": ["answer-substitution"]}, {"5": _Result()}
+    warnings = RagAnswerer._injection_warnings(
+        rag, {"5": ["answer-substitution"]}, {"5": _Result()}
     )
 
     assert len(warnings) == 1

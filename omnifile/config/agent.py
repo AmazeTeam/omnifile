@@ -53,12 +53,12 @@ class ProviderLimits:
     # Total tokens permitted in ONE request. Comfortably inside every model this
     # ships against (all have >= 32k context) while leaving real room for files.
     # A tier that rejects requests smaller than this -- Groq's free tier counts
-    # a single request against its per-minute allowance and returns 413 -- does
+    # a single request against its per-minute balance and returns 413 -- does
     # not need this lowered: the oversized-request path splits the batch and
     # retries automatically, so the run self-corrects rather than failing.
     max_request_tokens: int = 12000
 
-    # Rolling per-minute allowances. None means "do not pace", which is correct
+    # Rolling per-minute balances. None means "do not pace", which is correct
     # for a local model and for paid tiers where the limit is far above what one
     # organize run consumes. A constrained hosted tier should set these: pacing
     # is cheaper than discovering the limit through 429s and backoff.
@@ -94,7 +94,7 @@ class ProviderLimits:
     ) -> "ProviderLimits":
         """A rate-limited hosted tier (e.g. a free plan).
 
-        Sized so one request fits inside the per-minute allowance on its own,
+        Sized so one request fits inside the per-minute balance on its own,
         and paced so consecutive requests do not exhaust it. Without pacing the
         run still completes -- 429s are retried with backoff -- but it spends
         minutes waiting instead of seconds not being rejected.

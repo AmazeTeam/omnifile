@@ -28,19 +28,34 @@ describe("createMockClient", () => {
     expect(await client.search("anything")).toEqual([]);
   });
 
-  it("streams ask() deltas and resolves a final answer with citations", async () => {
+  it("streams ask() text deltas and resolves a final answer with citations", async () => {
     const client = createMockClient();
-    const { deltas, answer } = await client.ask("When do vendor contracts need review?", {
+    const { events, answer } = await client.ask("When do vendor contracts need review?", {
       chatId: "chat-1",
     });
 
     let streamed = "";
-    for await (const delta of deltas) {
-      streamed += delta.text;
+    for await (const event of events) {
+      if (event.kind === "delta") streamed += event.text;
     }
 
     const finalAnswer = await answer;
     expect(streamed).toBe(finalAnswer.text);
     expect(finalAnswer.citations.length).toBeGreaterThan(0);
+  });
+
+  it("streams a tool call and its result before the answer text", async () => {
+    const client = createMockClient();
+    const { events } = await client.ask("When do vendor contracts need review?", {
+      chatId: "chat-1",
+    });
+
+    const kinds: string[] = [];
+    for await (const event of events) kinds.push(event.kind);
+
+    const firstDelta = kinds.indexOf("delta");
+    expect(kinds.indexOf("toolCall")).toBeGreaterThanOrEqual(0);
+    expect(kinds.indexOf("toolResult")).toBeGreaterThan(kinds.indexOf("toolCall"));
+    expect(firstDelta).toBeGreaterThan(kinds.indexOf("toolResult"));
   });
 });

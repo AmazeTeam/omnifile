@@ -369,13 +369,20 @@ def _verify_local_roles(llm_provider, generation_config, vlm_provider, image_con
 
 
 def _rebuild_answer_service(request: Request) -> None:
-    """Swap in a new AnswerService built from the current config -- reuses
-    the existing search_service/metadata_db (no embedding-model reload;
-    GenerationConfig changes never touch those), so this is fast, not a
-    multi-second operation. A single attribute reassignment is effectively
-    atomic under the GIL: a request mid-flight already holds its own
-    reference to the old service and finishes normally; anything resolving
-    its dependency after this line gets the new one."""
+    """Swap in a new AnswerService AND chat agent built from the current
+    config -- reuses the existing search_service/metadata_db (no embedding-
+    model reload; GenerationConfig changes never touch those), so this is
+    fast, not a multi-second operation. A single attribute reassignment is
+    effectively atomic under the GIL: a request mid-flight already holds its
+    own reference to the old service and finishes normally; anything
+    resolving its dependency after this line gets the new one.
+
+    Both are rebuilt together because /ask now goes through chat_agent, not
+    answer_service directly (see apps/api/routes/ask.py) -- forgetting this
+    one would leave /ask silently answering with the pre-change LLM client
+    after a Settings save, exactly the failure this function already exists
+    to prevent for answer_service itself."""
+    from omnifile.modules.agentic.application.factory import build_chat_agent
     from omnifile.modules.generation.application.factory import build_answer_service
 
     request.app.state.answer_service = build_answer_service(
@@ -384,6 +391,13 @@ def _rebuild_answer_service(request: Request) -> None:
         search_service=request.app.state.search_service,
         metadata_db=request.app.state.metadata_db,
         hardened=request.app.state.prompt_hardening,
+        chat_store=request.app.state.chat_store,
+    )
+    request.app.state.chat_agent = build_chat_agent(
+        request.app.state.worker_config,
+        request.app.state.generation_config,
+        search_service=request.app.state.search_service,
+        metadata_db=request.app.state.metadata_db,
         chat_store=request.app.state.chat_store,
     )
 

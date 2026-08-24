@@ -1,21 +1,26 @@
 """POST /ask -- streams an answer as Server-Sent Events.
 
-Bridges AnswerService.stream()'s synchronous generator (the openai SDK's
+Bridges IChatAgent.stream()'s synchronous generator (the openai SDK's
 blocking HTTP client underneath) onto FastAPI's async response via
 Starlette's iterate_in_threadpool, so each blocking `next()` call runs off
 the event loop instead of stalling it.
 
-Wire contract (SSE frames):
-  event: delta  data: {"text": "..."}                          -- repeated
-  event: done   data: {"text", "citations", "finishReason", ...} -- once
-  event: error  data: {"message": "..."}                        -- instead of done, on failure
+Talks to the tool-calling chat agent now, not AnswerService directly: search
+runs only when the model decides a question needs it (see
+docs/agentic/chat_agent_plan.md) -- "hello" no longer touches the retrieval
+pipeline at all. ``tool_call``/``tool_result`` frames are genuinely live --
+emitted as the agent<->tools loop actually runs, not synthesized afterward --
+so a client can show "Searching your documents..." before an answer exists,
+the way Claude Code shows a tool invocation before its result. Only the
+"delta" frames chunk an already-finished answer rather than streaming live
+provider tokens -- see StreamedChatAnswer's docstring for why.
 
-If the client disconnects (Stop/Esc aborts the fetch), Starlette cancels
-this generator: no further deltas are requested and no `done`/`error` frame
-is ever sent. Whether the single in-flight blocking read to the LLM
-provider is itself interrupted (vs. quietly discarded once it returns) is
-not something this layer can guarantee -- see the frozen spec's note on
-unproven cancellation semantics.
+Wire contract (SSE frames):
+  event: tool_call    data: {"callId", "name", "arguments"}                     -- zero or more, before the model has an answer
+  event: tool_result  data: {"callId", "name", "summary"}                       -- one per tool_call, after it resolves
+  event: delta         data: {"text": "..."}                                    -- repeated
+  event: done           data: {"text", "citations", "warnings", "pendingAction"} -- once
+  event: error          data: {"message": "..."}                                -- instead of done, on failure
 """
 from __future__ import annotations
 
@@ -28,14 +33,14 @@ from pydantic import BaseModel
 from starlette.concurrency import iterate_in_threadpool
 from starlette.responses import StreamingResponse
 
-from omnifile.apps.api.dependencies import get_answer_service, get_metadata_db
+from omnifile.apps.api.dependencies import get_chat_agent, get_metadata_db
 from omnifile.apps.api_shared.concurrency import ASK_LIMITER
 from omnifile.apps.api_shared.errors import client_safe_message
 from omnifile.apps.api_shared.wire import AskRequest, sse_frame
 from omnifile.modules.discoverer.domain.hashing import normalize_path
 
 if TYPE_CHECKING:
-    from omnifile.modules.generation.application.answer_service import AnswerService
+    from omnifile.modules.agentic.contracts.chat_agent import IChatAgent
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
 
 logger = logging.getLogger(__name__)
@@ -68,7 +73,7 @@ class ScopeResolveResponse(BaseModel):
 @router.post("/ask")
 async def ask(
     payload: AskRequest,
-    answer_service: "AnswerService" = Depends(get_answer_service),
+    chat_agent: "IChatAgent" = Depends(get_chat_agent),
 ) -> StreamingResponse:
     # Taken before the response object exists and released only when the
     # generator below finishes, fails, or the client disconnects. Releasing
@@ -78,15 +83,26 @@ async def ask(
     ASK_LIMITER.acquire()
 
     async def event_stream():
-        streamed = answer_service.stream(
+        streamed = chat_agent.stream(
             payload.question,
             top_k=payload.topK,
             chat_id=payload.chatId,
             scope_job_ids=payload.scopeJobIds,
         )
         try:
-            async for delta in iterate_in_threadpool(iter(streamed)):
-                yield sse_frame("delta", {"text": delta.text})
+            async for event in iterate_in_threadpool(iter(streamed)):
+                if event.kind == "tool_call":
+                    yield sse_frame("tool_call", {
+                        "callId": event.tool_call_id, "name": event.tool_name,
+                        "arguments": event.tool_arguments,
+                    })
+                elif event.kind == "tool_result":
+                    yield sse_frame("tool_result", {
+                        "callId": event.tool_call_id, "name": event.tool_name,
+                        "summary": event.tool_summary,
+                    })
+                else:
+                    yield sse_frame("delta", {"text": event.text})
         except Exception as exc:
             logger.exception("Ask stream failed for question: %r", payload.question)
             # Real backend error, not a hardcoded generic string -- a generic
@@ -121,10 +137,14 @@ async def ask(
                     }
                     for c in answer.citations
                 ],
-                "finishReason": answer.finish_reason,
-                "promptTokens": answer.prompt_tokens,
-                "completionTokens": answer.completion_tokens,
                 "warnings": answer.warnings,
+                # Set only when this turn called propose_organization -- see
+                # propose_organization_tool.py for the payload shape. The
+                # frontend renders it as a clickable plan card (same data
+                # ApplyOrganizationDialog already consumes from /organize);
+                # applying it is POST /organize/apply {planId}, outside this
+                # stream entirely -- see docs/agentic/chat_agent_plan.md §5.
+                "pendingAction": answer.pending_action,
             },
         )
 

@@ -169,3 +169,81 @@ def build_organization_agent(
         history=_resolve(history, _history),
     )
     return OrganizationAgent(deps, checkpointer)
+
+
+def build_chat_agent(
+    worker_config: "WorkerConfig",
+    generation_config=None,
+    chat_agent_config: "Any" = None,
+    *,
+    llm_client: "Any" = None,
+    rag_answerer: "Any" = None,
+    search_service: "Any" = None,
+    metadata_db: "Any" = None,
+    organization_agent_factory: "Any" = None,
+    plan_registry: "Any" = None,
+    chat_store: "Any" = None,
+):
+    """Build a ready-to-run ChatAgent.
+
+    ``organization_agent_factory`` (a zero-arg callable building a fresh
+    IOrganizationAgent, mirroring how apps/api/routes/organize.py builds one
+    per analysis) defaults to a real one wired from ``worker_config`` --
+    pass ``DISABLED`` to omit the propose_organization tool entirely (cloud's
+    build: no local filesystem, see docs/agentic/chat_agent_plan.md §8).
+    """
+    from omnifile.config.chat_agent import CHAT_SYSTEM_PROMPT, ChatAgentConfig
+    from omnifile.config.generation import GenerationConfig
+    from omnifile.modules.agentic.application.chat_agent import ChatAgent
+    from omnifile.modules.agentic.application.plan_registry import default_registry
+    from omnifile.modules.generation.application.rag_answerer import RagAnswerer
+    from omnifile.modules.generation.infrastructure.openai_compatible import (
+        OpenAICompatibleClient,
+    )
+
+    generation_config = generation_config or GenerationConfig()
+    chat_agent_config = chat_agent_config or ChatAgentConfig()
+
+    def _llm_client():
+        return OpenAICompatibleClient(generation_config)
+
+    def _search_service():
+        from omnifile.modules.retrieval.application.factory import build_search_service
+
+        return build_search_service(worker_config)
+
+    def _metadata_db():
+        from omnifile.modules.metadata_storage.infrastructure.postgres import (
+            PostgresMetadataDB,
+        )
+
+        return PostgresMetadataDB(worker_config.metadata_database_url)
+
+    resolved_llm = _resolve(llm_client, _llm_client)
+
+    def _rag_answerer():
+        return RagAnswerer(
+            _resolve(search_service, _search_service),
+            resolved_llm,
+            _resolve(metadata_db, _metadata_db),
+        )
+
+    def _organization_agent_factory():
+        return lambda: build_organization_agent(worker_config, generation_config=generation_config)
+
+    return ChatAgent(
+        config=chat_agent_config,
+        llm_client=resolved_llm,
+        system_prompt=CHAT_SYSTEM_PROMPT,
+        rag_answerer=_resolve(rag_answerer, _rag_answerer),
+        organization_agent_factory=_resolve(
+            organization_agent_factory, _organization_agent_factory
+        ),
+        plan_registry=_resolve(plan_registry, lambda: default_registry),
+        # No "build a default" here, unlike the other collaborators: a
+        # ChatStore needs a caller-chosen backend (desktop vs. cloud), and
+        # None legitimately means "no persistence" -- same convention
+        # build_answer_service already established for this exact parameter.
+        chat_store=chat_store,
+        history_window=generation_config.history_window,
+    )

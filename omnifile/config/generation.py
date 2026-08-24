@@ -42,6 +42,16 @@ class GenerationConfig:
     temperature: float = 0.2
     stream: bool = False
 
+    # Whether the configured model handles OpenAI-compatible function calling
+    # reliably. Not a runtime capability probe (that would cost a live call and
+    # providers don't expose it cleanly) -- a config value the operator sets
+    # for their chosen model. True for the Groq default (openai/gpt-oss-20b,
+    # a tool-calling-capable OSS model family); many small local Ollama models
+    # do not handle it well, so ``for_ollama`` defaults this off and the chat
+    # agent falls back to always-search behaviour for those (see
+    # docs/agentic/chat_agent_plan.md §6).
+    supports_tools: bool = True
+
     # Context budget (tokens) the ContextBuilder packs retrieved chunks into.
     # Kept below the model's true window to leave room for the prompt + answer.
     max_context_tokens: int = 6000
@@ -62,4 +72,6 @@ class GenerationConfig:
         base_url: str = "http://localhost:11434/v1",
     ) -> "GenerationConfig":
         """Local preset: a running Ollama server, no real API key required."""
-        return cls(base_url=base_url, model=model, api_keys=["ollama"])
+        return cls(
+            base_url=base_url, model=model, api_keys=["ollama"], supports_tools=False
+        )

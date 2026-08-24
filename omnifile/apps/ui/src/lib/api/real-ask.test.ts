@@ -30,7 +30,7 @@ describe("realAsk", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(sseResponse([doneFrame])));
 
     const streamed = await realAsk("question", { chatId: "chat-1" });
-    for await (const _ of streamed.deltas) void _; // drain
+    for await (const _ of streamed.events) void _; // drain
     const answer = await streamed.answer;
 
     expect(answer.warnings).toEqual([]);
@@ -44,9 +44,31 @@ describe("realAsk", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(sseResponse([doneFrame])));
 
     const streamed = await realAsk("question", { chatId: "chat-1" });
-    for await (const _ of streamed.deltas) void _; // drain
+    for await (const _ of streamed.events) void _; // drain
     const answer = await streamed.answer;
 
     expect(answer.warnings).toEqual(["a source flagged instruction-like text"]);
+  });
+
+  it("parses tool_call and tool_result frames as live events, in order, before the delta", async () => {
+    const frames = [
+      'event: tool_call\ndata: {"callId":"c1","name":"search","arguments":{"query":"invoices"}}\n\n',
+      'event: tool_result\ndata: {"callId":"c1","name":"search","summary":"Found 2 results"}\n\n',
+      'event: delta\ndata: {"text":"The "}\n\n',
+      'event: delta\ndata: {"text":"answer."}\n\n',
+      'event: done\ndata: {"text":"The answer.","citations":[],"finishReason":"stop"}\n\n',
+    ];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(sseResponse(frames)));
+
+    const streamed = await realAsk("question", { chatId: "chat-1" });
+    const events = [];
+    for await (const event of streamed.events) events.push(event);
+
+    expect(events).toEqual([
+      { kind: "toolCall", callId: "c1", name: "search", arguments: { query: "invoices" } },
+      { kind: "toolResult", callId: "c1", name: "search", summary: "Found 2 results" },
+      { kind: "delta", text: "The " },
+      { kind: "delta", text: "answer." },
+    ]);
   });
 });

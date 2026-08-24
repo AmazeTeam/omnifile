@@ -82,7 +82,7 @@ ERR_STORE_FAILED = "ERR_STORE_FAILED"
 
 ERR_DISCOVERY_FAILED = "ERR_DISCOVERY_FAILED"
 
-ERR_INSUFFICIENT_OMNI_ALLOWANCE = "ERR_INSUFFICIENT_OMNI_ALLOWANCE"
+ERR_INSUFFICIENT_OMNI_balance = "ERR_INSUFFICIENT_OMNI_balance"
 
 
 # Conservative fallback for codes not found in the registry: retry a few times
@@ -221,7 +221,7 @@ ERROR_POLICIES: "dict[str, ErrorPolicy]" = {
     # the job's reservation is refunded immediately (never left charged for
     # rejected work). Re-indexing the file later (once more balance is
     # redeemed) starts fresh, same as any other permanently-failed job.
-    ERR_INSUFFICIENT_OMNI_ALLOWANCE: ErrorPolicy(
+    ERR_INSUFFICIENT_OMNI_balance: ErrorPolicy(
         stage=ErrorStage.LICENSING,
         is_retryable=False,
         max_retries=0,

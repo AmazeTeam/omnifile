@@ -29,6 +29,8 @@ export function useAsk() {
   const turns = useAskSessionStore((s) => (activeChatId ? s.turnsByChat[activeChatId] : undefined)) ?? [];
   const addTurn = useAskSessionStore((s) => s.addTurn);
   const appendDelta = useAskSessionStore((s) => s.appendDelta);
+  const addToolCall = useAskSessionStore((s) => s.addToolCall);
+  const resolveToolCall = useAskSessionStore((s) => s.resolveToolCall);
   const finalizeTurn = useAskSessionStore((s) => s.finalizeTurn);
 
   const controllerRef = useRef<AbortController | null>(null);
@@ -68,6 +70,7 @@ export function useAsk() {
       citations: [],
       warnings: [],
       createdAt: new Date().toISOString(),
+      toolActivity: [],
     });
 
     const controller = new AbortController();
@@ -79,8 +82,19 @@ export function useAsk() {
         chatId,
         scopeJobIds: scopeJobIds.length > 0 ? scopeJobIds : undefined,
       });
-      for await (const delta of streamed.deltas) {
-        appendDelta(chatId, id, delta.text);
+      for await (const event of streamed.events) {
+        if (event.kind === "delta") {
+          appendDelta(chatId, id, event.text);
+        } else if (event.kind === "toolCall") {
+          addToolCall(chatId, id, {
+            callId: event.callId,
+            name: event.name,
+            status: "running",
+            arguments: event.arguments,
+          });
+        } else {
+          resolveToolCall(chatId, id, event.callId, event.summary);
+        }
       }
       const answer = await streamed.answer;
       finalizeTurn(chatId, id, {

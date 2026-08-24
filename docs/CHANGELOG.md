@@ -7,6 +7,210 @@ commit for the full diff and reasoning.
 
 ---
 
+## Repeated empty-result search retries collapse into one row, not one each
+
+**Symptom (reported with a screenshot):** when the model retried `search` with a different query
+after finding nothing -- something the round-budget-exhaustion note in the previous entry showed
+happens for real -- the Ask UI grew one permanent "No results found" row per attempt, plus a final
+still-spinning row for whichever retry never got a matching result before the turn's tool-round
+budget ran out. Four rows for one ongoing "I'm trying to find this" effort read as noisy and
+repetitive, not informative.
+
+**Fix:** `groupToolActivity` (`apps/ui/src/features/ask/lib/format-tool-activity.ts`) is a pure,
+frontend-only presentation pass -- the underlying `tool_events` stream is untouched (each retry
+still needs its own message in the model's own context, so the *data* must stay one entry per
+call) -- that collapses a run of consecutive `search` calls into a single displayed row as long as
+every call in the run so far found nothing: the moment a call in the streak finds something (or
+returns any other outcome, e.g. an "Invalid filter" message), the streak ends and the next call
+gets its own row. Two calls simultaneously in flight (the model requesting more than one
+`tool_call` in the same round) never merge into each other while both are still unresolved -- only
+a *confirmed* empty result licenses folding the next attempt in. The collapsed row shows the
+latest attempt's state (so it correctly ends up "running" if the last retry's result never
+arrived) plus an attempt count once there's more than one. Also fixed in the same pass: a
+retry's blank/whitespace-only query rendered as a bare `""` in the row -- now trimmed and dropped
+entirely when there's nothing to show.
+
+**Verification:** `format-tool-activity.test.ts` (new, 8 tests) covers the collapse itself, the
+streak-ending-on-success case, the no-merge-while-both-running case, no merging across different
+tools, and the blank-query trim. Live-verified by importing the real running module in the dev
+server's own console and running it against the exact reported repro data (3 empty results + 1
+still-running retry) -- confirmed a single group with `attempts: 4`. `pnpm build`/`lint`/`test`:
+clean, 56 tests (8 new).
+
+---
+
+## Ask shows tool use live, the way Claude Code shows a tool call before its result
+
+**Ask:** the chat agent decides per-question whether to call `search` or `propose_organization`,
+but the UI gave no sign either way -- a turn that searched and one that answered from small talk
+looked identical while streaming, and the user had no way to tell "is it thinking, or is it
+looking at my files right now."
+
+**Design:** SSE gained two new frame types, `tool_call`/`tool_result`, and they are **genuinely
+live** -- emitted as the chat agent's LangGraph loop actually runs, not synthesized after the
+turn completes. `ChatAgent.stream()` now drives LangGraph's own `graph.stream(...,
+stream_mode="values")` instead of `graph.invoke()`, reading each step's state for new entries in
+a new `ChatState.tool_events` log (written by `chat_nodes.agent` the moment a tool call is
+requested, and by `chat_nodes.tools` once it resolves) and turning each into a `ChatStreamEvent`
+immediately -- before the model has produced any answer text. Only the final answer's `delta`
+frames remain chunked-after-the-fact (unchanged limitation, `LLMClient.stream()` has no `tools`
+parameter); everything a tool call does is now real, live progress.
+
+Tool-result summaries are short and structured, never the raw passage/plan text: `search` reports
+"Found N results" / "No results found" (from its payload's `sources` count), `propose_organization`
+reports "Proposed N folders" -- computed in `chat_nodes.py::_summarize_result`, shape-driven off
+the tool's payload rather than its name, so a future tool following the same payload conventions
+is summarized reasonably with no new branch.
+
+Frontend: `ToolActivityRow` (`apps/ui/src/features/ask/components/`) renders one row per call --
+spinner + a plain-language verb ("Searching your documents") while running, the resolved summary
+once it isn't. `search`'s filter arguments (see the previous entry) render as a compact suffix,
+e.g. `"vendor contracts" · type: pdf · size ≥ 10MB` (`format-tool-activity.ts`). Deliberately calm:
+muted surface, no color-only state, no loud checkmark -- the tool's own icon just stops spinning,
+matching the existing "small mark, not a badge" treatment `AskEntry.tsx` already used for a
+cancelled turn.
+
+**Verified live against the real backend, and what that surfaced:** end-to-end wiring (SSE frame
+parsing, zustand store, rendering) was confirmed with the real backend running -- a turn that
+never called a tool correctly showed zero activity rows (`/ask`'s actual SSE trace had no
+`tool_call`/`tool_result` frames, and the UI didn't fabricate any). Getting the row into its
+*resolved* state required the mock client, temporarily swapped in for `apps/ui/src/lib/api/
+index.ts`'s `ask` and reverted immediately after (`git diff` confirmed clean) -- because the
+configured model (Groq `openai/gpt-oss-20b`) is not reliably completing tool calls at the default
+`GenerationConfig.max_tokens` (1024), returning empty completions instead. That has the shape of
+the exact reasoning-token-budget problem already diagnosed and fixed for Organization's
+`propose_scheme` above, which Ask's chat agent doesn't yet have an equivalent per-call budget
+override for -- see `docs/agentic/chat_agent_plan.md` §7 for the full note. Not fixed here: this
+change makes the agent's real behavior visible, including this one, rather than papering over it.
+
+**Verification:** backend -- `tests/unit/test_chat_agent.py` gained 3 tests (a tool_call event
+precedes its tool_result which precedes any delta; the search-result and organization-plan
+summary shapes). Frontend -- `real-ask.test.ts` (tool_call/tool_result frames parsed as live
+events, in call→result→delta order) and `mock-client.test.ts` (same ordering through the mock).
+`pnpm build`/`lint`/`test`: clean, 48 tests (2 new). Full backend suite: 764 passed, 25 skipped,
+the same 2 pre-existing environment-dependent failures noted throughout this file.
+
+---
+
+## The chat agent's search tool can filter, closing the gap Search Filters left open on purpose
+
+**Ask:** the chat agent's `search` tool (below) let the model decide *whether* to search, but not
+*how to narrow it* -- a question like "the PDF I got last week, what does it say" still searched
+the whole index by plain text, ignoring the file-type/size/date/folder filter system Search
+Filters had just generalized. That feature's own changelog entry said explicitly: *"the backend
+needed a discovery API self-describing enough that a future LLM tool-calling integration could
+read it and construct a filtered search call itself -- that integration was explicitly out of
+scope, only the API needed to be ready for it."* This closes exactly that gap.
+
+**Design:** `search`'s `ToolDefinition` (`modules/agentic/tools/search_tool.py`) is now
+**generated from `FILTER_REGISTRY`**, not hand-written -- iterates every field where
+`resolves_pre_fusion` is true (excludes `source_type`, which only exists in the registry for
+`GET /search/filters`' discovery response and is never a real `Query.filters` entry) and builds
+both the JSON-schema `enum` of legal field names and a natural-language description per field
+(value type, allowed operators, known values for the one enumerable field) so the model has
+everything it needs to construct a correct filter without a second lookup. A field added to the
+registry later needs no change here to become usable.
+
+The value-coercion logic (ISO-8601 strings -> `datetime` for DATETIME fields, folder-path
+normalization for PATH_PREFIX) previously lived only in `apps/api_shared/wire.py::
+parse_filter_clauses`, which is `apps/`-layer code the `modules/agentic` tool must not depend on
+(dependencies point inward). Extracted to `modules/retrieval/domain/filter_registry.py::
+build_filter_clause`, a modules-layer function both the HTTP route and the chat-agent tool now
+call -- one coercion rule instead of two that could drift, and `wire.py`'s version is now a thin
+wrapper with identical behavior.
+
+**Failure handling:** the tool validates a requested filter's `field` against its own offered
+set *before* constructing a `FilterClause` or calling `RagAnswerer.retrieve()`. A model-supplied
+unknown field, disallowed operator, or malformed value (including a `source_type` attempt) comes
+back as a plain-text "Invalid filter, search not run: ..." tool result the model can read and
+retry from -- not an unhandled exception surfacing through the chat graph's generic "Tool 'x'
+failed" path, and not `Query.__post_init__`'s rejection erroring out two calls away from
+anything that explains it.
+
+**Verification:** `tests/unit/test_search_tool.py` gained coverage for the registry-driven
+definition (offers `extension`/`size_bytes`/`folder`, excludes `source_type`), a valid filter
+reaching the search query unchanged, ISO-datetime coercion, and the three rejection paths
+(unknown field, `source_type`, malformed shape) never running a search. `wire.py`'s refactor was
+verified behavior-preserving directly (`parse_filter_clauses` on a sample JSON payload still
+returns the identical `FilterClause`). Full suite: 761 passed (6 more than before this change),
+25 skipped, the same 2 pre-existing environment-dependent failures (HF network test; a clean-DB-
+dependent retrieval test already documented in this file) unrelated to this change.
+
+---
+
+## Ask becomes a tool-calling agent: search and Organization only run when the model decides they're needed
+
+**Ask:** `POST /ask` ran the full RAG pipeline (condense → relevance-gated search → build
+context → LLM) unconditionally, for every message including "hello" -- retrieval was a
+precondition the code enforced, not something the model could choose to skip. Make search a
+tool the model calls only when a question actually needs the indexed documents, and give it a
+second, read-only tool to propose a folder organization from inside a chat, without inventing a
+new way to actually move files.
+
+**Design:** full write-up in `docs/agentic/chat_agent_plan.md` +
+`docs/agentic/chat_agent_interfaces.md`, reviewed and agreed before any code changed. A second
+LangGraph agent (`modules/agentic/application/chat_graph.py`) next to the existing organization
+graph -- plain `agent ⇄ tools` loop, no `interrupt()` of its own. Two tools ship: `search` (wraps
+a new `RagAnswerer`, extracted from `AnswerService`'s RAG internals, condense/retrieve/build-
+context only -- no LLM answer synthesis, no grounding validation, both of which now happen once
+on the chat agent's own final text) and `propose_organization` (a thin wrapper over the
+existing, unchanged `IOrganizationAgent.plan()`, which was already read-only).
+
+**The one invariant that shaped every other decision:** applying an organization plan must never
+become something an LLM decides from chat text. There is no `apply_organization` tool -- full
+stop, not a guarded one. `propose_organization` can only ever call `plan()`; the chat agent hands
+back a `planId` the same way `POST /organize` already does, and applying stays exactly
+`POST /organize/apply` behind a real UI click, entirely outside the tool-calling loop. This was
+confirmed with the user explicitly before implementation, since it's the one place a wrong call
+would have real consequences (moved files).
+
+**Multi-search citation collisions:** each `search` call numbers its own results `[1]..[n]`
+locally, so a second call in the same turn would otherwise mint a colliding `[1]`. Resolved by
+having the `tools` graph node globally renumber markers as results come in
+(`modules/agentic/domain/citation_pool.py`), rewriting both the tool-message text the model sees
+and the turn-wide citation pool -- so the model always sees non-colliding numbers no matter how
+many times it searches, and grounding validation at the end of the turn checks against that one
+pool.
+
+**Other pieces:** `LLMCapabilities.supports_tools` stopped being a hardcoded `False` --
+`OpenAICompatibleClient` now sends `tools=`/`tool_choice="auto"` and parses `tool_calls` back
+(Groq and Ollama both speak OpenAI-compatible function calling under the same SDK already in
+use); `GenerationConfig.supports_tools` is the operator-set truth (`for_ollama()` defaults it
+off, since many small local models don't handle function-calling reliably -- that model
+configuration falls back to today's always-search behaviour). The shared `PlanRegistry`
+(`modules/agentic/application/plan_registry.py`) replaces `apps/api/routes/organize.py`'s old
+module-private `_plans` dict, so a plan proposed from chat is applicable through the exact same
+`POST /organize/apply` the Library "Organize" button already uses -- one mutation path, reached
+two ways, not two. `ChatStore` gained an additive `pending_action` column
+(`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, per this file's own note above on why
+`CREATE TABLE IF NOT EXISTS` can't do that) so a chat-proposed plan's card survives a reload.
+Both desktop's `/ask` and cloud's `/ask` now go through `IChatAgent`; cloud's chat agent is built
+with `organization_agent_factory=DISABLED` since a tenant has no local filesystem to organize
+(same reason cloud's `/organize` has always stayed analysis-only).
+
+**Known limitation, by design:** the chat agent's `stream()` chunks an already-finished answer
+word by word rather than streaming real provider tokens mid-turn -- `LLMClient.stream()` has no
+`tools` parameter, so a tool-calling turn cannot be token-streamed through the current port. The
+frontend does not yet render `pendingAction` from the `done` SSE frame as a clickable plan card
+(existing fields are unaffected; `pendingAction` is simply not read yet) -- backend and the
+existing `/organize/apply` + `ApplyOrganizationDialog` are unaffected and already work.
+
+**Verification:** `RagAnswerer`'s extraction preserved `AnswerService`'s existing test suite
+unchanged (169 tests) plus two tests updated for the new module boundary (a streaming-refusal
+persistence-timing fix and one white-box test retargeted at `RagAnswerer`). New tests:
+`test_openai_compatible_client.py` (tool-call request/response shape, malformed-argument
+degradation), `test_search_tool.py`, `test_propose_organization_tool.py`, `test_chat_agent.py`
+(greeting never searches; a document question searches once and cites; two searches in one turn
+get non-colliding markers; propose_organization surfaces a pending action and the fake
+organization agent's `execute()`/`undo()` are structurally unreachable, proving no apply path
+exists; the round budget bounds the loop; the exchange persists), `test_chat_store.py` (pending
+lifecycle survives, unaffected). Backend isolation check
+(`api_cloud loaded: False` when only `apps.api.main` is imported) still passes. Full suite: 732
+passed, 20 skipped, the same 1 pre-existing environment-dependent failure (Hugging Face network
+test) unrelated to this change.
+
+---
+
 ## Custom Search Filters generalized into an extensible, multi-criteria, LLM-tool-ready system
 
 **Ask:** the file-extension-only filter shipped earlier (below) needed to grow to cover file size,

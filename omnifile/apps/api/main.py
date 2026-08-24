@@ -257,6 +257,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from omnifile.modules.conversation.infrastructure.postgres_chat_store import (
         PostgresChatStore,
     )
+    from omnifile.modules.agentic.application.factory import build_chat_agent
     from omnifile.modules.embedding.application.factory import build_embedder
     from omnifile.modules.generation.application.factory import build_answer_service
     from omnifile.modules.metadata_storage.infrastructure.postgres import PostgresMetadataDB
@@ -383,6 +384,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         search_service=app.state.search_service,
         metadata_db=app.state.metadata_db,
         hardened=app.state.prompt_hardening,
+        chat_store=app.state.chat_store,
+    )
+    # /ask talks to this now, not answer_service directly -- the chat agent
+    # decides whether a question needs search_service at all (see
+    # docs/agentic/chat_agent_plan.md). answer_service above stays built (a
+    # few things still reference the plain RAG shape) but is no longer on
+    # the request path for /ask. Reuses search_service/metadata_db just
+    # built rather than letting the factory construct its own, same reason
+    # build_answer_service does above.
+    app.state.chat_agent = build_chat_agent(
+        worker_config,
+        generation_config,
+        search_service=app.state.search_service,
+        metadata_db=app.state.metadata_db,
         chat_store=app.state.chat_store,
     )
     # embedder AND image_config reused, not rebuilt: without passing them

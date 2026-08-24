@@ -1,6 +1,6 @@
 import type {
   Answer,
-  AnswerDelta,
+  AskStreamEvent,
   BackendHealth,
   ChatMessage,
   ChatSummary,
@@ -37,10 +37,12 @@ export interface AskOptions {
   scopeJobIds?: string[];
 }
 
-/** Mirrors AnswerService.stream()'s shape in generation/application/answer_service.py. */
+/** Mirrors IChatAgent.stream()'s shape in modules/agentic/contracts/chat_agent.py. */
 export interface StreamedAnswer {
-  deltas: AsyncIterable<AnswerDelta>;
-  /** Resolves once `deltas` has been fully consumed. */
+  /** Tool activity (live) interleaved with the final answer's text (chunked)
+   * -- see AskStreamEvent. Narrow on `.kind` to tell them apart. */
+  events: AsyncIterable<AskStreamEvent>;
+  /** Resolves once `events` has been fully consumed. */
   answer: Promise<Answer>;
 }
 

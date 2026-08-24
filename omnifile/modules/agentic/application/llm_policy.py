@@ -135,7 +135,7 @@ class RateLimiter:
     """Simple rolling-window pacing, so batches are not issued flat out.
 
     The measured failure this prevents: batches were issued back to back, so a
-    corpus needing four requests spent its whole per-minute token allowance in
+    corpus needing four requests spent its whole per-minute token balance in
     a few seconds and the later requests were rejected. Disabled entirely when
     ``tokens_per_minute`` is None, which is the right setting for a local model.
     """
@@ -164,7 +164,7 @@ class RateLimiter:
             delay = max(0.05, 60.0 - (now - oldest))
             logger.info(
                 "Organization pacing: waiting %.1fs to stay inside the provider's "
-                "per-minute allowance.", delay,
+                "per-minute balance.", delay,
             )
             self._sleep(delay)
             waited += delay

@@ -86,7 +86,7 @@ slot leaked there would be permanent.
 `RunBudget` is a thread-safe counter (extraction runs on several worker
 threads; without the lock two could read the same count and both admit the call
 that crosses the limit). `_enqueue_images` claims the whole document's image
-count up front and stops at the granted allowance. Grants are **partial** — a
+count up front and stops at the granted balance. Grants are **partial** — a
 document straddling the limit still gets some images analysed rather than none,
 and the shortfall is logged. The factory creates one budget shared by every
 extraction worker and the engine; `engine.start()` resets it, which is what

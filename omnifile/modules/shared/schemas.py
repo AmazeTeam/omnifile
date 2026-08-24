@@ -327,6 +327,7 @@ class Role(str, Enum):
     SYSTEM = "system"
     USER = "user"
     ASSISTANT = "assistant"
+    TOOL = "tool"
 
 
 @dataclass
@@ -344,10 +345,52 @@ class TextContent(ContentBlock):
 @dataclass
 class Message:
     """One turn sent to the LLM. ``content`` is a list of blocks, not a bare
-    string, so multimodal turns need no interface change later."""
+    string, so multimodal turns need no interface change later.
+
+    ``tool_calls`` is only ever set on an ASSISTANT message being replayed
+    into history (the model's own prior request to call something);
+    ``tool_call_id`` is only ever set on a TOOL message (which result this
+    is). Neither is populated when building a fresh outgoing turn.
+    """
 
     role: Role
     content: list[ContentBlock]
+    tool_calls: "list[ToolCall] | None" = None
+    tool_call_id: str | None = None
+
+
+@dataclass
+class ToolCall:
+    """One invocation the model asked for, in its reply."""
+
+    id: str
+    name: str
+    arguments: dict
+
+
+@dataclass
+class ToolResult:
+    """A completed tool call's outcome.
+
+    ``content`` is what goes back to the LLM as the TOOL message body -- kept
+    compact and text-only on purpose, since it re-enters the prompt. ``payload``
+    carries the structured data (citations, a proposed plan) the API/frontend
+    need but the LLM does not -- it is never rendered into a prompt.
+    """
+
+    call_id: str
+    name: str
+    content: str
+    payload: dict | None = None
+
+
+@dataclass
+class ToolDefinition:
+    """What a tool looks like to the LLM: name, description, JSON-schema params."""
+
+    name: str
+    description: str
+    parameters: dict
 
 
 @dataclass(frozen=True)
@@ -416,6 +459,9 @@ class Answer:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     warnings: list[str] = field(default_factory=list)
+    # Empty unless the model asked to call something instead of (or alongside)
+    # answering. Callers must check this before treating ``text`` as final.
+    tool_calls: list["ToolCall"] = field(default_factory=list)
 
 
 # ── Conversation (chat sessions) ─────────────────────────────────────────
@@ -434,6 +480,11 @@ class ChatMessageRecord:
     text: str
     citations: list[Citation] = field(default_factory=list)
     created_at: datetime | None = None
+    # Set only on an ASSISTANT message that proposed an organization plan --
+    # {"kind": "organization_plan", "planId": ..., "folder": ..., ...}, the
+    # same payload propose_organization_tool.py returns. Lets a reopened chat
+    # still render the plan's confirmation card without re-asking the model.
+    pending_action: dict | None = None
 
 
 @dataclass

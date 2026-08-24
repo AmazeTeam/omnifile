@@ -28,6 +28,16 @@ def _citations_from_json(raw: str | None) -> list[Citation]:
     return [Citation(**row) for row in json.loads(raw)]
 
 
+def _pending_action_to_json(pending_action: dict | None) -> str | None:
+    if not pending_action:
+        return None
+    return json.dumps(pending_action)
+
+
+def _pending_action_from_json(raw: str | None) -> dict | None:
+    return json.loads(raw) if raw else None
+
+
 class PostgresChatStore(ChatStore):
     """PostgreSQL adapter for chat sessions/messages. Same
     get_pool()/`self._connect()` pattern every other Postgres store in this
@@ -54,7 +64,7 @@ class PostgresChatStore(ChatStore):
             # assembly, not "the first N messages" of a possibly-long chat.
             rows = conn.execute(
                 """
-                SELECT role, text, citations, created_at FROM chat_messages
+                SELECT role, text, citations, created_at, pending_action FROM chat_messages
                 WHERE session_id = %(chat_id)s
                 ORDER BY id DESC
                 LIMIT %(limit)s
@@ -67,6 +77,7 @@ class PostgresChatStore(ChatStore):
                 text=row["text"],
                 citations=_citations_from_json(row["citations"]),
                 created_at=row["created_at"],
+                pending_action=_pending_action_from_json(row["pending_action"]),
             )
             for row in reversed(rows)
         ]
@@ -78,6 +89,7 @@ class PostgresChatStore(ChatStore):
         answer_text: str,
         citations: list[Citation],
         title_hint: str,
+        pending_action: dict | None = None,
     ) -> None:
         now = _utc_now()
         with self._connect() as conn:
@@ -93,10 +105,10 @@ class PostgresChatStore(ChatStore):
             )
             conn.execute(
                 """
-                INSERT INTO chat_messages (session_id, role, text, citations, created_at)
+                INSERT INTO chat_messages (session_id, role, text, citations, created_at, pending_action)
                 VALUES
-                    (%(chat_id)s, %(user_role)s, %(question)s, NULL, %(now)s),
-                    (%(chat_id)s, %(assistant_role)s, %(answer)s, %(citations)s, %(now)s)
+                    (%(chat_id)s, %(user_role)s, %(question)s, NULL, %(now)s, NULL),
+                    (%(chat_id)s, %(assistant_role)s, %(answer)s, %(citations)s, %(now)s, %(pending_action)s)
                 """,
                 {
                     "chat_id": chat_id,
@@ -105,6 +117,7 @@ class PostgresChatStore(ChatStore):
                     "assistant_role": Role.ASSISTANT.value,
                     "answer": answer_text,
                     "citations": _citations_to_json(citations),
+                    "pending_action": _pending_action_to_json(pending_action),
                     "now": now,
                 },
             )
@@ -129,7 +142,7 @@ class PostgresChatStore(ChatStore):
     def get_messages(self, chat_id: str) -> list[ChatMessageRecord]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT role, text, citations, created_at FROM chat_messages "
+                "SELECT role, text, citations, created_at, pending_action FROM chat_messages "
                 "WHERE session_id = %(chat_id)s ORDER BY id ASC",
                 {"chat_id": chat_id},
             ).fetchall()
@@ -139,6 +152,7 @@ class PostgresChatStore(ChatStore):
                 text=row["text"],
                 citations=_citations_from_json(row["citations"]),
                 created_at=row["created_at"],
+                pending_action=_pending_action_from_json(row["pending_action"]),
             )
             for row in rows
         ]

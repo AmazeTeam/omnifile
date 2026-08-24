@@ -7,6 +7,8 @@ import { iconMark } from "@/assets/branding";
 import { fileNameOf, fileTypeOf } from "@/features/search/lib/file-type";
 import type { AskTurn } from "@/features/ask/state/ask-store";
 import { renderAnswerText } from "@/features/ask/lib/render-answer";
+import { groupToolActivity } from "@/features/ask/lib/format-tool-activity";
+import { ToolActivityRow } from "@/features/ask/components/ToolActivityRow";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { DocumentPreviewDialog } from "@/components/shared/document-preview-dialog";
@@ -129,6 +131,19 @@ export function AskEntry({ turn }: AskEntryProps) {
                     </div>
                   ))}
                 </div>
+              )}
+
+              {turn.toolActivity.length > 0 && (
+                <motion.div
+                  className="mb-3 flex flex-col gap-1.5"
+                  variants={staggerContainer}
+                  initial="hidden"
+                  animate="visible"
+                >
+                  {groupToolActivity(turn.toolActivity).map((group) => (
+                    <ToolActivityRow key={group.key} group={group} />
+                  ))}
+                </motion.div>
               )}
 
               {renderAnswerText(turn.text, handleCitationClick)}

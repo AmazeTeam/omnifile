@@ -1,6 +1,6 @@
 import { getApiBaseUrl, getFetchCredentials } from "./backend-mode";
 import type { AskOptions, StreamedAnswer } from "./client";
-import type { Answer, AnswerDelta } from "./types";
+import type { Answer, AskStreamEvent } from "./types";
 
 /**
  * apps/api/routes/ask.py (desktop) and apps/api_cloud/routes/ask.py (cloud)
@@ -86,7 +86,7 @@ export async function realAsk(question: string, opts: AskOptions): Promise<Strea
     rejectAnswer = reject;
   });
 
-  async function* deltas(): AsyncGenerator<AnswerDelta> {
+  async function* events(): AsyncGenerator<AskStreamEvent> {
     let buffer = "";
     try {
       while (true) {
@@ -100,7 +100,13 @@ export async function realAsk(question: string, opts: AskOptions): Promise<Strea
           buffer = buffer.slice(frameEnd + 2);
 
           if (parsed?.event === "delta") {
-            yield parsed.data as AnswerDelta;
+            yield { kind: "delta", ...(parsed.data as { text: string }) };
+          } else if (parsed?.event === "tool_call") {
+            const data = parsed.data as { callId: string; name: string; arguments: Record<string, unknown> };
+            yield { kind: "toolCall", ...data };
+          } else if (parsed?.event === "tool_result") {
+            const data = parsed.data as { callId: string; name: string; summary: string };
+            yield { kind: "toolResult", ...data };
           } else if (parsed?.event === "done") {
             resolveAnswer(normalizeAnswer(parsed.data));
             return;
@@ -121,5 +127,5 @@ export async function realAsk(question: string, opts: AskOptions): Promise<Strea
     }
   }
 
-  return { deltas: deltas(), answer };
+  return { events: events(), answer };
 }

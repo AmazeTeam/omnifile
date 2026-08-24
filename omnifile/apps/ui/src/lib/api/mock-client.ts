@@ -6,10 +6,11 @@ import {
   SEARCH_FILTERS,
   SEARCH_RESULTS,
   streamedAnswerDeltas,
+  streamedSearchToolActivity,
 } from "./fixtures";
 import type {
   Answer,
-  AnswerDelta,
+  AskStreamEvent,
   BackendHealth,
   FiltersResponse,
   LibrarySource,
@@ -19,10 +20,13 @@ import type {
 const NETWORK_DELAY_MS = 250;
 const wait = (ms = NETWORK_DELAY_MS) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function* deltaStream(deltas: AnswerDelta[]): AsyncIterable<AnswerDelta> {
-  for (const delta of deltas) {
-    await wait(30);
-    yield delta;
+async function* eventStream(events: AskStreamEvent[]): AsyncIterable<AskStreamEvent> {
+  for (const event of events) {
+    // A tool call/result reads as a real step, not a token -- longer pause
+    // than the per-word delta delay below so the running state is visible
+    // rather than flashing past.
+    await wait(event.kind === "delta" ? 30 : 500);
+    yield event;
   }
 }
 
@@ -77,12 +81,18 @@ export function createMockClient(overrides: MockClientOverrides = {}): OmniFileA
         ? await overrides.askAnswer()
         : ASK_ANSWER_WITH_CITATIONS;
 
-      // Re-derive the delta sequence from the resolved answer's text so a
-      // caller-supplied override still streams believably.
-      const deltas =
-        finalAnswer === ASK_ANSWER_WITH_CITATIONS
-          ? streamedAnswerDeltas()
-          : [{ text: finalAnswer.text }];
+      // Re-derive the event sequence from the resolved answer's text so a
+      // caller-supplied override still streams believably. The default
+      // fixture also demonstrates a live tool call/result -- see
+      // ToolActivityRow.tsx -- since that's the scenario with citations,
+      // i.e. the one where search actually ran.
+      const isDefault = finalAnswer === ASK_ANSWER_WITH_CITATIONS;
+      const events: AskStreamEvent[] = [
+        ...(isDefault ? streamedSearchToolActivity() : []),
+        ...(isDefault ? streamedAnswerDeltas() : [{ text: finalAnswer.text }]).map(
+          (d): AskStreamEvent => ({ kind: "delta", ...d })
+        ),
+      ];
 
       let resolveAnswer!: (answer: Answer) => void;
       const answer = new Promise<Answer>((resolve) => {
@@ -90,11 +100,11 @@ export function createMockClient(overrides: MockClientOverrides = {}): OmniFileA
       });
 
       async function* run() {
-        yield* deltaStream(deltas);
+        yield* eventStream(events);
         resolveAnswer(finalAnswer);
       }
 
-      return { deltas: run(), answer };
+      return { events: run(), answer };
     },
 
     // No chat fixtures -- these three are always overridden by the real

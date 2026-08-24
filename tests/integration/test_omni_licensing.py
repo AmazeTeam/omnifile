@@ -184,14 +184,14 @@ def test_ensure_reserved_within_budget_succeeds(store, clean_balance, credit, jo
     assert store.get_balance().remaining == 50
 
 
-def test_exact_allowance_is_allowed(store, clean_balance, credit, job_ids):
+def test_exact_balance_is_allowed(store, clean_balance, credit, job_ids):
     credit(10)
     job_id = job_ids()
     assert store.ensure_reserved(job_id, chunk_count=10, image_count=0, omnis=10) is True
     assert store.get_balance().remaining == 0
 
 
-def test_insufficient_allowance_charges_nothing(store, clean_balance, credit, job_ids):
+def test_insufficient_balance_charges_nothing(store, clean_balance, credit, job_ids):
     credit(10)
     job_id = job_ids()
     assert store.ensure_reserved(job_id, chunk_count=11, image_count=0, omnis=11) is False
@@ -303,7 +303,7 @@ def test_insufficient_balance_blocks_indexing_with_no_partial_consumption(
     assert embed_worker.run_once() is True
     job_row = pipeline_env["jobs"].get_by_job_id(job_id)[0]
     assert job_row["status"] == JobStatus.FAILED.value
-    assert job_row["error_code"] == "ERR_INSUFFICIENT_OMNI_ALLOWANCE"
+    assert job_row["error_code"] == "ERR_INSUFFICIENT_OMNI_balance"
 
     assert pipeline_env["chunk_store"].get_all() == []
     assert store.get_balance().omnis_consumed == 0
@@ -410,7 +410,7 @@ def test_activate_route_rejects_a_second_redemption_of_the_same_key(
     threads for real and they are never torn down after the `with` block
     (main.py's lifespan has no shutdown code), so they keep claiming jobs
     other tests in this same run enqueue afterwards -- confirmed live: this
-    caused ERR_INSUFFICIENT_OMNI_ALLOWANCE failures across unrelated
+    caused ERR_INSUFFICIENT_OMNI_balance failures across unrelated
     pipeline tests two files over. Exercising the route only needs the
     router + Depends(get_license_store)/Depends(get_omni_pricing), both of
     which just read request.app.state -- no lifespan required at all.

@@ -596,8 +596,8 @@ class EmbeddingWorker:
             ):
                 self._fail(
                     job_id,
-                    codes.ERR_INSUFFICIENT_OMNI_ALLOWANCE,
-                    "Insufficient Omni allowance.",
+                    codes.ERR_INSUFFICIENT_OMNI_balance,
+                    "Insufficient Omni balance.",
                 )
                 return True
 
@@ -664,7 +664,7 @@ class EmbeddingWorker:
         # at QUEUED_EMBED on retry (error_policies._STAGE_REQUEUE), which
         # re-charges from scratch via _ensure_omni_reserved -- so a stale
         # charge must never survive a failed attempt (task §6/§8). No-op if
-        # this job was never charged (e.g. it failed at the allowance check
+        # this job was never charged (e.g. it failed at the balance check
         # itself, or license_store is None).
         if self._license_store is not None:
             self._license_store.refund(job_id)
@@ -754,8 +754,8 @@ class StorageWorker:
             ):
                 self._fail(
                     job_id,
-                    codes.ERR_INSUFFICIENT_OMNI_ALLOWANCE,
-                    "Insufficient Omni allowance.",
+                    codes.ERR_INSUFFICIENT_OMNI_balance,
+                    "Insufficient Omni balance.",
                 )
                 return True
 

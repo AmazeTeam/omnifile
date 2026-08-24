@@ -6,6 +6,8 @@ import type {
   FiltersResponse,
   LibrarySource,
   SearchResult,
+  ToolCallEvent,
+  ToolResultEvent,
 } from "./types";
 
 /**
@@ -208,6 +210,25 @@ const STREAM_TEXT =
 export function streamedAnswerDeltas(): AnswerDelta[] {
   const words = STREAM_TEXT.split(" ");
   return words.map((word, i) => ({ text: i === 0 ? word : ` ${word}` }));
+}
+
+/** A filtered `search` tool call + its resolved result -- so the mock
+ * client demonstrates the live tool-activity indicator (see
+ * ToolActivityRow.tsx) the same way a real backend turn would, filter chip
+ * included. */
+export function streamedSearchToolActivity(): [ToolCallEvent, ToolResultEvent] {
+  return [
+    {
+      kind: "toolCall",
+      callId: "call_demo_1",
+      name: "search",
+      arguments: {
+        query: "vendor contract renewal terms",
+        filters: [{ field: "extension", operator: "in", value: ["pdf"] }],
+      },
+    },
+    { kind: "toolResult", callId: "call_demo_1", name: "search", summary: "Found 1 result" },
+  ];
 }
 
 export const ASK_CITATIONS: Citation[] = [
