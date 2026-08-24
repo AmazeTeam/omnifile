@@ -5,6 +5,7 @@ from pathlib import Path
 from omnifile.modules.discoverer.domain.hashing import normalize_path
 from omnifile.modules.shared.schemas import (
     BasicMetadata,
+    FilterClause,
     InferredMetadata,
     MetadataRecord,
 )
@@ -24,6 +25,20 @@ from omnifile.modules.shared.postgres_init import (
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+# FilterClause.field -> real metadata column. Deliberately a fixed dict, not
+# a pass-through of the clause's own field string -- see
+# list_job_ids_matching's docstring/comment for why. Keep in sync with
+# retrieval/domain/filter_registry.py's FILTER_REGISTRY entries (every
+# pre-fusion field there needs an entry here).
+_FILTER_COLUMN_BY_FIELD = {
+    "extension": "extension",
+    "size_bytes": "size_bytes",
+    "last_modified": "last_modified",
+    "indexed_at": "created_at",
+    "folder": "path_normalized",
+}
 
 
 class PostgresMetadataDB(MetadataDB):
@@ -289,6 +304,49 @@ class PostgresMetadataDB(MetadataDB):
                 "SELECT job_id FROM metadata WHERE starts_with(path, %s)",
                 (prefix,),
             ).fetchall()
+        return [row["job_id"] for row in rows]
+
+    def list_job_ids_matching(self, filters: list[FilterClause]) -> list[str]:
+        if not filters:
+            return []
+        clauses: list[str] = []
+        params: list = []
+        for f in filters:
+            # f.field is already constrained to FILTER_REGISTRY's keys by
+            # FilterClause.__post_init__ -- this dict is a second, independent
+            # whitelist mapping it to a real column, so f.field itself never
+            # becomes part of the SQL string (same "closed vocabulary, never a
+            # raw external string into SQL" precedent as path_safety.py's
+            # validate_move).
+            column = _FILTER_COLUMN_BY_FIELD[f.field]
+            if f.operator == "in":
+                clauses.append(f"{column} = ANY(%s)")
+                params.append(f.value)
+            elif f.operator == "eq":
+                clauses.append(f"{column} = %s")
+                params.append(f.value)
+            elif f.operator == "gte":
+                clauses.append(f"{column} >= %s")
+                params.append(f.value)
+            elif f.operator == "lte":
+                clauses.append(f"{column} <= %s")
+                params.append(f.value)
+            elif f.operator == "between":
+                clauses.append(f"{column} BETWEEN %s AND %s")
+                params.extend(f.value)
+            elif f.operator == "prefix":
+                # starts_with(), not LIKE + '%' -- same reasoning as
+                # list_job_ids_by_path_prefix: a real path may legitimately
+                # contain '%'/'_', which LIKE would treat as wildcards.
+                # normalize_folder_prefix() is expected to have already been
+                # applied to f.value by the caller (mirrors count_by_path_prefixes'
+                # contract above).
+                clauses.append(f"starts_with({column}, %s)")
+                params.append(f.value)
+
+        sql = "SELECT job_id FROM metadata WHERE " + " AND ".join(clauses)
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
         return [row["job_id"] for row in rows]
 
     def count_by_path_prefixes(self, prefixes: list[str]) -> dict[str, int]:

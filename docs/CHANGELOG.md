@@ -80,6 +80,130 @@ test) unrelated to this change.
 
 ---
 
+## Custom Search Filters generalized into an extensible, multi-criteria, LLM-tool-ready system
+
+**Ask:** the file-extension-only filter shipped earlier (below) needed to grow to cover file size,
+date modified/indexed, and folder/location, without hardcoding a new query param + `Query` field
++ `MetadataDB` method for every future criterion. A second, explicit requirement: the backend
+needed a discovery API self-describing enough that a future LLM tool-calling integration could
+read it and construct a filtered search call itself — that integration was explicitly out of
+scope, only the API needed to be ready for it.
+
+**Design:**
+- `modules/retrieval/domain/filter_registry.py` (new) — `FILTER_REGISTRY`, the closed vocabulary
+  of what Search can filter on: `extension`, `size_bytes`, `last_modified`, `indexed_at`,
+  `folder`, `source_type`. Each entry names its value type, allowed operators, and (for enumerable
+  fields) an options resolver.
+- `modules/shared/schemas.py` — `Query.extensions` **removed outright** (not deprecated; its only
+  consumer was this repo's own frontend, updated in the same change) and replaced by
+  `Query.filters: list[FilterClause] | None`. `FilterClause(field, operator, value)` validates
+  itself against `FILTER_REGISTRY` at construction (unknown field, disallowed operator, or a
+  malformed value shape all raise `ValueError`) — the same "closed vocabulary, never trust a raw
+  external string" precedent `agentic/domain/path_safety.py`'s `validate_move` already established
+  for filesystem paths.
+- `MetadataDB.list_job_ids_by_extensions` → generalized `list_job_ids_matching(filters)`, which
+  builds one parameterized `WHERE ... AND ...` from every pre-fusion clause at once. A field's
+  column name comes only from a fixed `_FILTER_COLUMN_BY_FIELD` whitelist in the Postgres
+  implementation, never from the clause's own field string — a second, independent whitelist on
+  top of `FilterClause`'s own registry check.
+- `HybridSearchService._resolve_extensions` → `_resolve_filters`, same shape, same intersection
+  with `job_ids` scoping via the existing `_intersect_optional`. `source_type` stays completely
+  outside this mechanism (it lives on the chunk, not the file, and keeps its own dedicated
+  `Query.source_type` field and existing post-fusion `_filter_by_source_type`) — it's listed in
+  `FILTER_REGISTRY` (`resolves_pre_fusion=False`) purely so the discovery endpoint presents one
+  unified view; a `FilterClause` naming it that reaches `Query.filters` is rejected.
+- New `GET /search/filters` (both desktop and cloud routes; shared response types in
+  `apps_shared/wire.py`) — self-describing per field (name, value type, operators, options),
+  mirroring the existing `GET /ollama/recommendations` "self-describing option" convention. This
+  is the piece meant for a future LLM tool wrapper; no tool-calling integration was built.
+  `GET /search`'s wire format moved from one query param per filter type (`extensions=...`) to a
+  single JSON-encoded `filters=[{"field","operator","value"}, ...]` param, parsed by the new
+  shared `apps_shared/wire.py::parse_filter_clauses` (also handles ISO-8601 → `datetime` coercion
+  for date fields and folder-path normalization, reusing `discoverer/domain/hashing.py`'s
+  `normalize_folder_prefix`, extracted from `indexing.py`'s previously-local `_normalized_prefix`
+  so folder filtering matches the exact same rows Library's folder removal/counts already do).
+- Frontend: `FileTypeFilter.tsx` → `SearchFiltersPanel.tsx`, which renders itself from
+  `GET /search/filters`'s response (checkboxes for `string_enum`, min/max inputs for `integer`,
+  date-range inputs for `datetime`, a folder picker sourced from Library's own store for
+  `path_prefix` — there's no first-class folder entity server-side) instead of hardcoding which
+  fields exist. `search-store.ts`'s `fileTypeFilters: Set<FileTypeCategory>` →
+  `activeFilters: FilterClause[]`.
+
+**Fixed during verification:** sending a `source_type` clause through `filters` on the wire (e.g.
+`?filters=[{"field":"source_type",...}]`) 500'd instead of 400ing — the guard against it lived in
+`HybridSearchService._resolve_filters`, which runs *inside* `search()`, outside every route's
+`Query(...)`-construction `try/except`. Moved the check into `Query.__post_init__` itself, which
+already runs inside that `try/except` for every caller, so the mistake now surfaces as a clean
+400 at the same point every other malformed filter already does; `_resolve_filters` keeps its own
+copy of the check as defense in depth. Also found live: `KNOWN_SEARCH_EXTENSIONS` (used indirectly
+via the `extension` registry entry) was missing bare `doc` (only had `docx`) from the earlier
+file-type-only work — already fixed and regression-tested before this generalization.
+
+**Verification:** full backend unit suite (`pytest tests/unit`, run against a scratch database —
+`test_postgres_license_store.py`'s fixture does `DELETE FROM omni_balance` on whatever DB
+`METADATA_DATABASE_URL` points at, which is exactly what wiped the dev Omni balance earlier in
+this branch's history when run against the live DB directly) — 722 passed, only the pre-existing,
+unrelated collection-scope errors this file already documents. New/updated test files:
+`tests/unit/test_search_filters.py` (registry + `FilterClause` validation + the
+pre-fusion/post-fusion split + the source_type-in-filters guard, both at `Query` construction and
+inside `_resolve_filters`), `tests/unit/test_file_type_filter.py` (rewritten for the generic
+mechanism through the `extension` field), `tests/unit/test_search_route.py` (JSON `filters` param
+parsing, the malformed-JSON/unknown-field/source_type-in-filters 400 cases, the `/search/filters`
+discovery response shape). Frontend: `pnpm build && pnpm lint && pnpm test` clean (46 tests).
+Manually verified live against the real `omnifile-interview-demo` corpus (indexed via the actual
+backend, real Ollama embeddings): `size_bytes`, `last_modified`, and `folder` filters each
+narrowed results to exactly the expected files (cross-checked against the real `metadata` table
+rows); `extension` + `size_bytes` combined correctly intersected; the browser UI's filter panel
+rendered every field with the correct control type and fired the right `filters` query string on
+interaction.
+
+---
+
+## Custom Search Filters -- filter Search results by file type (PDF/Word/Images/...)
+
+**Ask:** let users narrow Search to specific file types (one or more at once) instead of always
+searching the whole index.
+
+**Design:** `Query.extensions` (lowercase, undotted extensions, e.g. `["pdf", "docx"]`) resolves to
+a `job_id` set (`MetadataDB.list_job_ids_by_extensions`, new) and then a `vector_id` set
+(`ChunkStore.get_vector_ids_by_jobs`, already existed for Ask's `job_ids` scoping) **before**
+retrieval/fusion runs -- the same mechanism the scoped-Ask feature already built, not the
+post-fusion `source_type` filter's pattern (see `docs/retrieval.md`, which explains why extension
+filtering doesn't share `source_type`'s constraint: extension is known per-file up front in the
+permanent `metadata` table, so there's no reason to filter after fusion the way `source_kind`
+-- only resolvable per-chunk -- has to). When both `job_ids` and `extensions` are set on the same
+`Query`, `HybridSearchService` intersects the two resolved vector-id sets rather than one
+overriding the other.
+
+Categories (PDF/Word/PowerPoint/Spreadsheet/Text/Images) are a frontend-only concept
+(`features/search/lib/file-type.ts`'s `TYPES`/`CATEGORY_EXTENSIONS`, extended with a `category`
+field this change) that expands to raw extensions before the request is built; the backend only
+ever matches extensions. Audio/Video is shown in the filter, disabled with a tooltip -- not
+omitted -- since no extractor for those formats exists yet
+(`modules/shared/common.py::SUPPORTED_EXTENSIONS`); a user with such files should see it's a known
+gap, not wonder why the option is missing.
+
+Replaces the old Documents/Images tabs (`SourceTypeTabs`, deleted) on the Search page -- the new
+filter's "Images" category subsumes what that distinguished for Search's UI. The backend's
+`source_type`/`_filter_by_source_type` mechanism itself is untouched (unused by Search now, but
+left in place).
+
+**Fixed during verification:** `KNOWN_SEARCH_EXTENSIONS` (the backend's extension allowlist)
+initially listed `docx` but not bare `doc`, even though the frontend's "Word" category always
+expanded to both -- found live by actually selecting "Word" in the browser, which 400'd. Fixed by
+adding `doc` to the allowlist; regression-guarded by
+`tests/unit/test_file_type_filter.py::test_bare_doc_is_a_known_extension`.
+
+**Verification:** new unit tests at every layer (`tests/unit/test_file_type_filter.py`,
+`test_search_route.py`, `file-type.test.ts`, `SearchPage.test.tsx`); full existing suite re-run
+clean (no new failures beyond the two documented pre-existing clean-DB failures in
+`test_retrieval.py`). Manually verified against the real `omnifile-interview-demo` corpus (indexed
+live, real Ollama embeddings): PDF-only, Word-only, PDF+Word together, Images-only, and CSV-only
+filters each returned exactly the matching files and nothing else; Audio/Video confirmed inert (no
+request fires) with its tooltip showing.
+
+---
+
 ## Image-caption content gated out of Ask despite being the right passage
 
 **Symptom:** asking about an indexed image ("what about the kittens", following up on "the cat

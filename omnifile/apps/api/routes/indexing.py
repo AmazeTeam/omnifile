@@ -8,7 +8,6 @@ permanent file index; this module doesn't invent anything beyond that.
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,7 +23,7 @@ from omnifile.apps.api.dependencies import (
     get_vector_store,
     get_worker_config,
 )
-from omnifile.modules.discoverer.domain.hashing import normalize_path
+from omnifile.modules.discoverer.domain.hashing import normalize_folder_prefix
 from omnifile.modules.shared.schemas import JobStatus
 
 if TYPE_CHECKING:
@@ -315,7 +314,7 @@ def document_counts(
     pool, and this answer changes only when indexing finishes or a folder is
     added or removed.
     """
-    paths = [_normalized_prefix(p) for p in payload.paths]
+    paths = [normalize_folder_prefix(p) for p in payload.paths]
     counts = metadata_db.count_by_path_prefixes(paths)
     # Keyed by what the caller sent, not by the normalized form, so the client
     # can look the answer up with the string it already holds.
@@ -325,23 +324,6 @@ def document_counts(
             for original, normalized in zip(payload.paths, paths)
         }
     )
-
-
-def _normalized_prefix(path: str) -> str:
-    """A folder path in the same shape discovery stored its files under.
-
-    Reuses discovery's own `normalize_path` rather than re-deriving the rules:
-    it is the function that produced the `path_normalized` column this prefix
-    is compared against, and two independent normalizers would drift the first
-    time either changed.
-
-    `resolve()` first, so "C:/Docs" and "C:\\Docs" agree on the separator. The
-    trailing separator is added last and matters on its own: without it, the
-    folder "…/Reports" would also count every file under a sibling
-    "…/Reports-2024".
-    """
-    resolved = normalize_path(Path(path).resolve())
-    return resolved if resolved.endswith(os.sep.lower()) else resolved + os.sep
 
 
 @router.delete("/index")

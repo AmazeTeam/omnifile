@@ -3,6 +3,7 @@ import type {
   AnswerDelta,
   BackendHealth,
   Citation,
+  FiltersResponse,
   LibrarySource,
   SearchResult,
 } from "./types";
@@ -125,6 +126,76 @@ export const SEARCH_RESULTS: SearchResult[] = [
 ];
 
 export const NO_SEARCH_RESULTS: SearchResult[] = [];
+
+/** Mirrors modules/retrieval/domain/filter_registry.py's FILTER_REGISTRY --
+ * kept in sync by hand, since mock mode has no backend to ask. */
+export const SEARCH_FILTERS: FiltersResponse = {
+  filters: [
+    {
+      field: "extension",
+      label: "File type",
+      description: "Restrict to files with one of the given extensions.",
+      valueType: "string_enum",
+      operators: ["in"],
+      options: [
+        { value: "pdf", label: "PDF" },
+        { value: "docx", label: "DOCX" },
+        { value: "doc", label: "DOC" },
+        { value: "pptx", label: "PPTX" },
+        { value: "ppt", label: "PPT" },
+        { value: "csv", label: "CSV" },
+        { value: "txt", label: "TXT" },
+        { value: "md", label: "MD" },
+        { value: "png", label: "PNG" },
+        { value: "jpg", label: "JPG" },
+        { value: "jpeg", label: "JPEG" },
+      ],
+    },
+    {
+      field: "size_bytes",
+      label: "File size",
+      description: "Restrict to files whose size in bytes satisfies the given bound(s).",
+      valueType: "integer",
+      operators: ["gte", "lte", "between"],
+      options: null,
+    },
+    {
+      field: "last_modified",
+      label: "Date modified",
+      description: "Restrict to files last modified within the given date bound(s).",
+      valueType: "datetime",
+      operators: ["gte", "lte", "between"],
+      options: null,
+    },
+    {
+      field: "indexed_at",
+      label: "Date indexed",
+      description: "Restrict to files indexed within the given date bound(s).",
+      valueType: "datetime",
+      operators: ["gte", "lte", "between"],
+      options: null,
+    },
+    {
+      field: "folder",
+      label: "Folder",
+      description: "Restrict to files under the given folder.",
+      valueType: "path_prefix",
+      operators: ["eq", "prefix"],
+      options: null,
+    },
+    {
+      field: "source_type",
+      label: "Content type",
+      description: "Restrict to a document's own text, or text derived from an image.",
+      valueType: "string_enum",
+      operators: ["in"],
+      options: [
+        { value: "document", label: "Documents" },
+        { value: "image", label: "Images" },
+      ],
+    },
+  ],
+};
 
 // ---------------------------------------------------------------------------
 // Ask

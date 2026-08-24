@@ -3,10 +3,18 @@ import {
   ASK_ANSWER_WITH_CITATIONS,
   BACKEND_HEALTHY,
   INDEXING_COMPLETED,
+  SEARCH_FILTERS,
   SEARCH_RESULTS,
   streamedAnswerDeltas,
 } from "./fixtures";
-import type { Answer, AnswerDelta, BackendHealth, LibrarySource, SearchResult } from "./types";
+import type {
+  Answer,
+  AnswerDelta,
+  BackendHealth,
+  FiltersResponse,
+  LibrarySource,
+  SearchResult,
+} from "./types";
 
 const NETWORK_DELAY_MS = 250;
 const wait = (ms = NETWORK_DELAY_MS) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -22,6 +30,7 @@ interface MockClientOverrides {
   getBackendHealth?: () => Promise<BackendHealth>;
   listSources?: () => Promise<LibrarySource[]>;
   search?: (query: string, opts?: SearchOptions) => Promise<SearchResult[]>;
+  getSearchFilters?: () => Promise<FiltersResponse>;
   askAnswer?: () => Promise<Answer>;
 }
 
@@ -56,6 +65,11 @@ export function createMockClient(overrides: MockClientOverrides = {}): OmniFileA
     async search(query: string, opts?: SearchOptions) {
       await wait();
       return overrides.search ? overrides.search(query, opts) : SEARCH_RESULTS;
+    },
+
+    async getSearchFilters() {
+      await wait();
+      return overrides.getSearchFilters ? overrides.getSearchFilters() : SEARCH_FILTERS;
     },
 
     async ask(_question: string): Promise<StreamedAnswer> {

@@ -1,13 +1,17 @@
 import { create } from "zustand";
 
-export type SourceTypeFilter = "all" | "document" | "image";
+import type { FilterClause } from "@/lib/api/types";
 
 interface SearchSessionState {
   query: string;
   setQuery: (query: string) => void;
 
-  sourceTypeFilter: SourceTypeFilter;
-  setSourceTypeFilter: (filter: SourceTypeFilter) => void;
+  /** Active filter clauses -- one per field, e.g. an "extension" clause and
+   * a "size_bytes" clause can be active at once. Empty = unfiltered ("All
+   * types"). Built by SearchFiltersPanel from GET /search/filters'
+   * response. */
+  activeFilters: FilterClause[];
+  setActiveFilters: (filters: FilterClause[]) => void;
 }
 
 /**
@@ -24,6 +28,6 @@ export const useSearchSessionStore = create<SearchSessionState>((set) => ({
   query: "",
   setQuery: (query) => set({ query }),
 
-  sourceTypeFilter: "all",
-  setSourceTypeFilter: (filter) => set({ sourceTypeFilter: filter }),
+  activeFilters: [],
+  setActiveFilters: (filters) => set({ activeFilters: filters }),
 }));

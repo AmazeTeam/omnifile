@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { useLibraryStore } from "@/features/library/state/library-store";
 import { apiClient } from "@/lib/api";
 import { getIndexStatus } from "@/lib/api/real-library";
@@ -12,6 +13,7 @@ import {
   BACKEND_UNAVAILABLE,
   INDEXING_COMPLETED,
   NO_SEARCH_RESULTS,
+  SEARCH_FILTERS,
   SEARCH_RESULTS,
 } from "@/lib/api/fixtures";
 
@@ -48,9 +50,11 @@ function renderSearchPage() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <SearchPage />
-      </MemoryRouter>
+      <TooltipProvider>
+        <MemoryRouter>
+          <SearchPage />
+        </MemoryRouter>
+      </TooltipProvider>
     </QueryClientProvider>
   );
 }
@@ -67,6 +71,7 @@ describe("SearchPage", () => {
     // give every test a safe default so forgetting to spy on it doesn't silently
     // attempt a real network call; individual tests override this as needed.
     vi.spyOn(apiClient, "search").mockResolvedValue(SEARCH_RESULTS);
+    vi.spyOn(apiClient, "getSearchFilters").mockResolvedValue(SEARCH_FILTERS);
   });
 
   afterEach(() => {
@@ -144,6 +149,30 @@ describe("SearchPage", () => {
     await user.keyboard("{ArrowDown}");
     await waitFor(() => expect(options[1]).toHaveAttribute("aria-selected", "true"));
     expect(options[0]).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("re-queries with the selected file type's extensions and updates the query key", async () => {
+    const user = userEvent.setup();
+    const searchSpy = vi.spyOn(apiClient, "search").mockResolvedValue(SEARCH_RESULTS);
+
+    renderSearchPage();
+    const input = await screen.findByRole("combobox");
+    await user.type(input, "vendor renewal");
+    await screen.findAllByRole("option", {}, { timeout: 3000 });
+
+    searchSpy.mockClear();
+    await user.click(screen.getByRole("button", { name: "All types" }));
+    await user.click(await screen.findByText("PDF"));
+
+    await waitFor(() =>
+      expect(searchSpy).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          filters: [{ field: "extension", operator: "in", value: ["pdf"] }],
+        })
+      )
+    );
+    expect(screen.getByText("1 filter")).toBeInTheDocument();
   });
 
   it("surfaces the indexing banner without blocking search", async () => {

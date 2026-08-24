@@ -149,6 +149,95 @@ regardless of scope (see `docs/CHANGELOG.md`'s grounding-hardening entry); a sco
 refusal's wording, and — when the scope does return something — selects `PromptBuilder`'s scoped
 system-prompt variant, which names the attachment explicitly.
 
+### Custom Search Filters (Search's extensible filter system)
+
+Search can filter on more than one criterion at once — file type, file size, date modified, date
+indexed, and folder today, designed to grow without touching the API shape for each new one. This
+generalizes an earlier file-extension-only filter (`Query.extensions`, now removed) into a single
+mechanism: `Query.filters: list[FilterClause] | None`, where each `FilterClause(field, operator,
+value)` is validated against a closed, server-defined registry rather than accepting an arbitrary
+caller-supplied field name.
+
+**The registry — `modules/retrieval/domain/filter_registry.py`'s `FILTER_REGISTRY`.** The single
+source of truth for what's filterable: each `FilterFieldSpec` names a field (`"extension"`,
+`"size_bytes"`, `"last_modified"`, `"indexed_at"`, `"folder"`, `"source_type"`), its value type
+(`string_enum` / `integer` / `datetime` / `path_prefix`), which operators it allows (`in` / `eq` /
+`gte` / `lte` / `between` / `prefix`), and — for enumerable fields — an `options_resolver` that
+produces its legal values. Adding a new filterable field is one registry entry, not a new query
+param, `Query` field, and `MetadataDB` method the way the extension-only version was built.
+
+**Why a closed registry, not "any field the caller names":** a clause's `field` ultimately
+selects a column in a SQL `WHERE` clause (`PostgresMetadataDB.list_job_ids_matching`). Letting an
+external caller's raw string choose that column would be the same shape of mistake
+`agentic/domain/path_safety.py`'s `validate_move` exists to prevent for filesystem paths — never
+let untyped external input reach a real operation directly. `FilterClause.__post_init__`
+(`modules/shared/schemas.py`) validates every clause against `FILTER_REGISTRY` at construction
+time (unknown field, disallowed operator for that field, or a malformed value shape for the
+operator — non-empty list for `in`, an ordered 2-tuple for `between`, a scalar otherwise — all
+raise `ValueError`). `_FILTER_COLUMN_BY_FIELD` in `postgres.py` is a *second*, independent
+whitelist mapping a validated field to its real column — the clause's `field` string never
+becomes part of the SQL string itself.
+
+```
+Query(text, top_k, filters=[FilterClause("extension", "in", ["pdf", "docx"]),
+                             FilterClause("size_bytes", "lte", 5_000_000)])
+        │
+  HybridSearchService._resolve_filters(filters)
+        │  MetadataDB.list_job_ids_matching(filters) -> job_ids   (one WHERE, all clauses ANDed)
+        │  ChunkStore.get_vector_ids_by_jobs(job_ids) -> allowed_vector_ids
+        │
+        ├── DenseRetriever.retrieve(..., allowed_vector_ids)
+        └── BM25Retriever.retrieve(..., allowed_vector_ids)
+                    │
+              reciprocal_rank_fusion(...)
+```
+
+Resolves the same way `job_ids` scoping does — and for the same reason: extension/size/dates/
+folder are all known per-file, up front, in the permanent `metadata` table, so it's cheap to
+resolve every clause together (one `WHERE ... AND ... AND ...`) to a `job_id` set, then a
+`vector_id` set, **before** retrieval/fusion, rather than filtering the fused result post-hoc the
+way `source_type` does (below). When both `job_ids` (Ask's attachment scope) and `filters` are set
+on the same `Query`, `HybridSearchService` **intersects** the two resolved vector-id sets
+(`_intersect_optional`) rather than one overriding the other. The same "zero real results found ⇒
+return `[]`, never fall back to the unconstrained index" rule `job_ids` scoping applies (previous
+section) extends to `filters` too.
+
+**`source_type` deliberately stays outside this mechanism.** It's the one `FILTER_REGISTRY` entry
+with `resolves_pre_fusion=False` — `source_kind` lives on the *chunk*, not the file, so it isn't
+resolvable via `MetadataDB` the way the others are. It keeps its own dedicated `Query.source_type`
+field and the existing post-fusion `_filter_by_source_type` mechanism described above, completely
+unchanged. It's listed in `FILTER_REGISTRY` purely so `GET /search/filters` (below) presents one
+complete, self-describing view of everything Search can filter on — a `FilterClause` naming
+`"source_type"` reaching `Query.filters` is a caller bug, and `Query.__post_init__` rejects it
+immediately (a `ValueError` inside the same construction step every other bad filter already
+fails at, so it surfaces as a clean 400, not a 500 raised deep inside `search()`).
+
+**Discovery API — `GET /search/filters`.** Returns `FiltersOut{filters: list[FilterFieldOut]}`
+built straight from `FILTER_REGISTRY` (`apps/api/routes/search.py` and its cloud twin;
+`apps_shared/wire.py` for the shared response types), self-describing enough that the frontend's
+filter panel — or, eventually, an LLM tool wrapper — can construct valid filter clauses from this
+response alone, with no hardcoded knowledge of what fields exist. Mirrors the existing
+`GET /ollama/recommendations` convention of a flat model wrapping a list of self-describing option
+objects. No LLM tool-calling integration is wired up anywhere in this codebase yet
+(`LLMCapabilities.supports_tools` is a dead, always-`False` placeholder) — this endpoint only
+makes the API surface ready for one to be added later.
+
+**Wire format — `GET /search?filters=...`.** A single JSON-encoded array of
+`{"field", "operator", "value"}` objects, e.g.
+`?filters=[{"field":"extension","operator":"in","value":["pdf"]}]` — not one query param per
+filter type. `apps_shared/wire.py`'s `parse_filter_clauses` does the JSON parsing plus two pieces
+of wire-to-domain coercion both desktop and cloud routes need identically: `datetime` fields
+arrive as ISO-8601 strings (JSON has no date type) and are parsed to real `datetime` objects
+before reaching SQL — passing a bare string through would compare a `timestamptz` column against
+untyped text, which Postgres rejects — and `path_prefix` (`folder`) values are normalized via
+`discoverer/domain/hashing.py`'s `normalize_folder_prefix` (shared with `indexing.py`'s folder
+removal/document-count features, not re-derived), so a folder filter matches the same rows those
+features do. `sourceType`/`Query.source_type` stays its own separate, unchanged query param.
+
+Audio/video files have no extractor at all yet (`modules/shared/common.py`'s
+`SUPPORTED_EXTENSIONS`) — the frontend filter shows that category disabled with an explanatory
+tooltip rather than silently omitting it or pretending it works.
+
 ### Reciprocal Rank Fusion
 
 `score = Σ weight / (k + rank)`, default `k = 60`.

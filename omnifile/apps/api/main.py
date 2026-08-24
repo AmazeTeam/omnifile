@@ -352,13 +352,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         database_url=worker_config.metadata_database_url,
         embedding_model=embedding_config.model,
     )
+    app.state.metadata_db = PostgresMetadataDB(worker_config.metadata_database_url)
     app.state.search_service = build_search_service(
         worker_config,
         retrieval_config,
         embedder=app.state.embedder,
         vector_store=app.state.vector_store,
+        metadata_db=app.state.metadata_db,
     )
-    app.state.metadata_db = PostgresMetadataDB(worker_config.metadata_database_url)
     app.state.chat_store = PostgresChatStore(worker_config.metadata_database_url)
     app.state.chunk_store = PostgresChunkStore(worker_config.metadata_database_url)
     app.state.jobs_queue = JobsBuffer(worker_config.metadata_database_url)

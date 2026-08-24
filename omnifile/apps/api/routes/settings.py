@@ -301,6 +301,7 @@ def update_embedding_settings(
         request.app.state.retrieval_config,
         embedder=request.app.state.embedder,
         vector_store=new_vector_store,
+        metadata_db=metadata_db,
     )
     # Reaches the already-running indexing engine's EmbeddingWorker AND
     # StorageWorker, not just the next backend start -- see
