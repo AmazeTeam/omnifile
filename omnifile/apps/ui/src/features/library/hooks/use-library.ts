@@ -1,34 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  beginIndexingSource,
+  displayNameOf,
+  failuresUnder,
+  resolveDocumentCount,
+} from "@/features/library/lib/begin-indexing";
 import { completedFrom, totalFrom } from "@/features/library/lib/progress";
 import { useLibraryStore } from "@/features/library/state/library-store";
-import type { LibraryFailedFile, LibraryPartialFile, LibrarySource } from "@/lib/api";
+import { apiClient } from "@/lib/api";
+import type { LibraryPartialFile, LibrarySource } from "@/lib/api";
 import {
   getDocumentCounts,
   getIndexStatus,
   removeFolder as realRemoveFolder,
-  startIndexing,
-  type IndexStatusFailedFile,
   type IndexStatusPartialFile,
 } from "@/lib/api/real-library";
 import { notifyTaskComplete } from "@/lib/notifications";
 import { NotSupportedError, platform } from "@/lib/platform";
 
 const POLL_INTERVAL_MS = 1500;
-
-function displayNameOf(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-}
-
-/** apps/api has no concept of "this source's" failures -- GET /index/status
- * returns every currently-failed job across the whole index. Attribute by
- * path prefix, the same way this whole Source model already works. */
-function failuresUnder(path: string, failedFiles: IndexStatusFailedFile[]): LibraryFailedFile[] {
-  return failedFiles
-    .filter((f) => f.path.startsWith(path))
-    .map((f) => ({ path: f.path, reason: f.errorMessage ?? f.errorCode ?? "Unknown error" }));
-}
 
 /** Same path-prefix attribution as failuresUnder, for documents that finished
  * but lost images. */
@@ -91,12 +83,31 @@ export function useLibrary() {
   const refreshDocumentCounts = useCallback(async () => {
     const current = useLibraryStore.getState().sources;
     if (current.length === 0) return;
+    // Folders and files need different lookups -- see resolveDocumentCount's
+    // docstring (GET /index/document-counts matches by path prefix, which
+    // can never match a single file's own exact path). Each branch is
+    // still one batched request for everything of that kind, same
+    // "one request for all of them" principle either way.
+    const folders = current.filter((s) => s.isFolder !== false);
+    const files = current.filter((s) => s.isFolder === false);
     try {
-      const counts = await getDocumentCounts(current.map((s) => s.path));
-      for (const source of current) {
-        const count = counts[source.path];
-        if (count !== undefined && count !== source.documentCount) {
-          upsertSource({ ...source, documentCount: count });
+      if (folders.length > 0) {
+        const counts = await getDocumentCounts(folders.map((s) => s.path));
+        for (const source of folders) {
+          const count = counts[source.path];
+          if (count !== undefined && count !== source.documentCount) {
+            upsertSource({ ...source, documentCount: count });
+          }
+        }
+      }
+      if (files.length > 0) {
+        const items = await apiClient.resolveScope(files.map((s) => s.path));
+        const byPath = new Map(items.map((item) => [item.path, item]));
+        for (const source of files) {
+          const count = byPath.get(source.path)?.docCount;
+          if (count !== undefined && count !== source.documentCount) {
+            upsertSource({ ...source, documentCount: count });
+          }
         }
       }
     } catch {
@@ -142,28 +153,21 @@ export function useLibrary() {
   }, [sources]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
+  // Thin wrapper: the actual start/queue/fail logic now lives in
+  // beginIndexingSource, shared with Ask's "Index this file/folder" action
+  // so a source behaves identically regardless of where it was added.
+  // Folders only here -- Library itself has no "add a single file" entry
+  // point yet. beginIndexingSource re-throws (Ask's indexAttachment needs
+  // to know whether a run actually started) -- swallowed here, matching
+  // this function's original contract: it already reflected the outcome
+  // (queued/failed) onto the source itself, and neither of this function's
+  // own callers (sync(), the queue effect below) ever awaited a result.
   async function beginIndexing(path: string, existingId?: string) {
-    const id = existingId ?? crypto.randomUUID();
-    const displayName = displayNameOf(path);
-    upsertSource({ id, path, displayName, health: "indexing" });
-
+    const existing = existingId ? sources.find((s) => s.id === existingId) : undefined;
     try {
-      await startIndexing(path);
-    } catch (err) {
-      // A 409 here means another run raced ahead of us -- requeue rather
-      // than surfacing it as a failure the user has to notice and retry.
-      if (err instanceof Error && err.message.toLowerCase().includes("already running")) {
-        enqueue(path);
-        upsertSource({ id, path, displayName, health: "queued" });
-      } else {
-        upsertSource({
-          id,
-          path,
-          displayName,
-          health: "failed",
-          errorMessage: err instanceof Error ? err.message : "Couldn't start indexing.",
-        });
-      }
+      await beginIndexingSource(path, { existingId, isFolder: existing?.isFolder ?? true });
+    } catch {
+      // Already reflected onto the source by beginIndexingSource.
     }
   }
 
@@ -190,11 +194,10 @@ export function useLibrary() {
           const partials = partialsUnder(activeSource.path, status.partialFiles);
           // Scoped to THIS folder, from the permanent index. `status.counts`
           // is a global tally of the transient jobs buffer -- using it here is
-          // what made every folder show the same cumulative total.
-          const scoped = await getDocumentCounts([activeSource.path]).catch(
-            (): Record<string, number> => ({})
-          );
-          const indexed = scoped[activeSource.path] ?? activeSource.documentCount ?? 0;
+          // what made every folder show the same cumulative total. See
+          // resolveDocumentCount's own docstring for why a file source needs
+          // a different lookup than a folder one.
+          const indexed = await resolveDocumentCount(activeSource);
           upsertSource({
             ...activeSource,
             health: "up-to-date",
@@ -269,7 +272,7 @@ export function useLibrary() {
       // window to change Settings or IndexingControlPanel's config first.
       const id = crypto.randomUUID();
       const displayName = displayNameOf(selected.path);
-      upsertSource({ id, path: selected.path, displayName, health: "pending" });
+      upsertSource({ id, path: selected.path, displayName, isFolder: true, health: "pending" });
     } catch (err) {
       if (err instanceof NotSupportedError) {
         toast.error("Can't select a folder here", { description: err.message });

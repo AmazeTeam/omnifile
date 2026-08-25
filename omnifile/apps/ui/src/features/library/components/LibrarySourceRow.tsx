@@ -160,7 +160,11 @@ export function LibrarySourceRow({
         <div className="flex shrink-0 items-center gap-3">
           {source.health === "up-to-date" && (
             <div className="text-right text-xs text-muted-foreground">
-              {source.documentCount != null && <div>{source.documentCount} documents</div>}
+              {source.documentCount != null && (
+                <div>
+                  {source.documentCount} document{source.documentCount !== 1 ? "s" : ""}
+                </div>
+              )}
               {synced && <div>Synced {synced}</div>}
             </div>
           )}
@@ -189,7 +193,11 @@ export function LibrarySourceRow({
               </IconButton>
             )}
             <IconButton
-              label={busy ? "Removing folder" : "Remove folder"}
+              label={
+                busy
+                  ? `Removing ${source.isFolder === false ? "file" : "folder"}`
+                  : `Remove ${source.isFolder === false ? "file" : "folder"}`
+              }
               size="icon-sm"
               onClick={onRemoveRequest}
               disabled={busy}

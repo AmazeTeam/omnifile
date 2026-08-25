@@ -53,6 +53,7 @@ export function AskComposer({
   const attachments = useAttachmentsStore((s) => s.attachments);
   const addPaths = useAttachmentsStore((s) => s.addPaths);
   const removeAttachment = useAttachmentsStore((s) => s.remove);
+  const indexAttachment = useAttachmentsStore((s) => s.indexAttachment);
   const canAttach = platform.getPlatformCapabilities().canSelectFolder;
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -104,6 +105,7 @@ export function AskComposer({
                 key={attachment.id}
                 attachment={attachment}
                 onRemove={() => removeAttachment(attachment.id)}
+                onIndex={() => indexAttachment(attachment.id)}
               />
             ))}
           </div>

@@ -95,8 +95,11 @@ would be the "fake parity" this project explicitly avoids (see
   `["cloud-account"]`, `["drive-connection"]`, `["cloud-index-status"]`,
   `["settings"]`, `["index-file-count"]`.
 - **`useLibraryStore` is not evidence that anything is indexed.** It records
-  folders added through *this client's* Add-folder button and nothing else, so
-  it is empty for an index built by the CLI worker or restored from a dump.
+  folders added through *this client's* Add-folder button, plus files/folders
+  indexed via Ask's "Index this file/folder" action (`features/library/lib/
+  begin-indexing.ts`'s `beginIndexingSource`, shared by both entry points so a
+  source behaves identically either way) — and nothing else, so it is empty
+  for an index built by the CLI worker or restored from a dump.
   "Is there anything to search?" belongs to
   `features/library/hooks/use-indexed-file-count.ts`, which reads
   `indexedFiles` (the permanent metadata count) from `GET /index/status`;
