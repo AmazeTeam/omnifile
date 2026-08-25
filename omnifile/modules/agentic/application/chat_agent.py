@@ -77,7 +77,7 @@ class ChatAgent(IChatAgent):
     ) -> ChatAnswer:
         history = self._history_messages(chat_id)
         graph = self._build_graph(history, scope_job_ids, top_k)
-        final_state = graph.invoke(self._initial_state(question, history))
+        final_state = graph.invoke(self._initial_state(question, history, scope_job_ids))
         result = self._finalize(final_state)
         self._persist_exchange(chat_id, question, result)
         return result
@@ -93,12 +93,14 @@ class ChatAgent(IChatAgent):
         token by token; everything before it is real, live progress."""
         history = self._history_messages(chat_id)
         graph = self._build_graph(history, scope_job_ids, top_k)
-        initial_state = self._initial_state(question, history)
+        initial_state = self._initial_state(question, history, scope_job_ids)
         streamed = StreamedChatAnswer(_deltas=iter([]))
         streamed._deltas = self._events(graph, initial_state, chat_id, question, streamed)
         return streamed
 
-    def _initial_state(self, question: str, history: list[Message]) -> dict:
+    def _initial_state(
+        self, question: str, history: list[Message], scope_job_ids: list[str] | None
+    ) -> dict:
         return {
             "messages": [
                 Message(role=Role.SYSTEM, content=[TextContent(text=self._system_prompt)]),
@@ -106,6 +108,31 @@ class ChatAgent(IChatAgent):
                 Message(role=Role.USER, content=[TextContent(text=question)]),
             ],
             "rounds_remaining": self._config.max_tool_rounds,
+            # See chat_graph.py's conditional entry / chat_nodes.forced_search.
+            # Two independent reasons to force the first search rather than
+            # leave it to the model's judgment:
+            #   - A real scope, OR the deliberate empty-list "scoped to
+            #     nothing" state (Query.job_ids's own docstring) -- an
+            #     attached file/folder must always be consulted, regardless
+            #     of what the question sounds like (found live: an attached
+            #     image, asked "tell me about omnifile", answered from the
+            #     system prompt's own self-description without ever
+            #     touching the attachment).
+            #   - The configured model doesn't support tool-calling
+            #     reliably (GenerationConfig.supports_tools=False, the
+            #     for_ollama() preset) -- docs/agentic/chat_agent_plan.md §6
+            #     promises this degrades to "the current always-search
+            #     behavior" (RagAnswerer's old unconditional retrieve()),
+            #     not "silently never searching" -- which is exactly what
+            #     happened live before this fix: offered a tool it can't be
+            #     trusted to call, a 7B local model just free-associated a
+            #     plausible-sounding "I couldn't find anything" instead of
+            #     ever running a real search. chat_nodes.agent() also stops
+            #     offering tool definitions to such a model for any later
+            #     round in the same turn, for the same reason.
+            # An unscoped question against a tool-capable model is the only
+            # case left unforced -- today's model-decides behavior, unchanged.
+            "force_search": scope_job_ids is not None or not self._llm.capabilities.supports_tools,
         }
 
     def _events(self, graph, initial_state, chat_id, question, streamed):

@@ -15,6 +15,17 @@ class ChatState(TypedDict, total=False):
     messages: list[Message]             # full LLM-visible turn history, incl. tool round trips
     rounds_remaining: int                # agent<->tools loop budget for this turn
 
+    # Set once at graph-build time (ChatAgent._initial_state), true when
+    # EITHER scope_job_ids is not None (a real scope, or the deliberate
+    # empty-list "scoped to nothing" state -- never the unscoped default) OR
+    # the configured LLM doesn't support tool-calling reliably
+    # (GenerationConfig.supports_tools=False, the for_ollama() preset -- see
+    # docs/agentic/chat_agent_plan.md §6's promised, previously-unimplemented
+    # "degrades to always-search" fallback). Read exactly once, by the
+    # conditional edge out of START (chat_nodes.route_entry): the loop never
+    # returns to START, so this never needs re-checking or resetting mid-turn.
+    force_search: bool
+
     citation_pool: dict[str, dict]       # global marker -> serialized source (tools node)
     next_marker: int                     # next global marker to assign
     conflicts: list                      # Conflict objects, globally-keyed
