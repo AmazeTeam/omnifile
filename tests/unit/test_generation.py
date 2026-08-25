@@ -379,6 +379,39 @@ def test_scoped_search_with_zero_results_names_the_attachment_count():
     assert answer.citations == []
 
 
+def test_scope_job_ids_empty_list_is_a_real_scope_not_unscoped():
+    """Real bug, found live: every attachment the user picks can turn out
+    unindexed (jobIds: [] each) -- the union sent as scope_job_ids is then a
+    genuine [], not None. This must behave as "scoped to nothing" (refuse,
+    scope-specific wording), not crash (Query used to reject job_ids=[] with
+    a ValueError that broke the whole /ask SSE stream) and not silently
+    behave as unscoped (which would search the whole index and answer from
+    documents the user never attached -- confirmed live via a real backend
+    call before this fix).
+
+    Regression guard: this exact bug was reintroduced in
+    RagAnswerer.retrieve() (rag_answerer.py) by the "agent" branch merge,
+    which rewrote answer_service.py's retrieval logic into a new module
+    without carrying this fix forward -- a truthy check (`if scope_job_ids`)
+    silently replaced the `is not None` check this test exists to pin down."""
+    llm = FakeLLM("this should never be seen")
+    service = AnswerService(
+        search_service=FakeSearch([]),
+        llm_client=llm,
+        metadata_db=FakeMetadataDB({}),
+    )
+    answer = service.answer("anything", scope_job_ids=[])
+
+    assert llm.seen_messages is None  # the LLM was never called
+    assert answer.finish_reason == "no_context"
+    assert answer.citations == []
+    # Distinct wording from both the non-empty-scope refusal ("2 attached
+    # files don't contain...") and the fully-unscoped one ("I don't know
+    # based on the indexed documents") -- this is neither.
+    assert "None of the attached" in answer.text
+    assert "indexed yet" in answer.text
+
+
 def test_scoped_refusal_is_persisted_to_chat_history():
     chat_store = FakeChatStore()
     service = AnswerService(

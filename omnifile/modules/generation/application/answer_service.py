@@ -28,6 +28,7 @@ from omnifile.modules.generation.domain.injection import sanitize_untrusted_text
 from omnifile.modules.shared.schemas import Answer, Message, Role, TextContent
 
 if TYPE_CHECKING:
+    from omnifile.config.retrieval import RetrievalConfig
     from omnifile.modules.conversation.contracts.chat_store import ChatStore
     from omnifile.modules.generation.contracts.llm_client import LLMClient
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
@@ -48,10 +49,12 @@ class AnswerService:
         chat_store: "ChatStore | None" = None,
         history_window: int = 10,
         enforce_grounding: bool = True,
+        retrieval_config: "RetrievalConfig | None" = None,
     ) -> None:
         self._rag = RagAnswerer(
             search_service, llm_client, metadata_db,
             hardened=hardened, enforce_grounding=enforce_grounding,
+            retrieval_config=retrieval_config,
         )
         self._chat_store = chat_store
         self._history_window = history_window
