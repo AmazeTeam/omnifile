@@ -124,6 +124,41 @@ def test_scope_job_ids_are_forwarded_to_the_search_query():
     assert search.last_query.job_ids == ["job-a", "job-b"]
 
 
+def test_search_mode_setting_reaches_the_search_query():
+    """RagAnswerer forwards RetrievalConfig.search_mode into every Query it
+    builds -- the same live-mutated instance Settings edits in place (see
+    apps/api/routes/settings.py), so a search_mode change reaches SearchTool
+    (and therefore Ask) without a service rebuild, same as it already
+    reaches GET /search."""
+    from omnifile.config.retrieval import RetrievalConfig
+    from omnifile.modules.shared.schemas import SearchStrategy
+
+    search = _FakeSearch([_result()])
+    config = RetrievalConfig(search_mode=SearchStrategy.SPARSE)
+    rag = RagAnswerer(search, _FakeLLM(), _FakeMetadataDB(), retrieval_config=config)
+    tool = SearchTool(rag)
+
+    tool.run(query="a keyword-heavy question")
+
+    assert search.last_query.strategy == SearchStrategy.SPARSE
+
+
+def test_no_retrieval_config_keeps_the_querys_own_default():
+    """A RagAnswerer built without a RetrievalConfig (every existing test
+    above, and any caller yet to be updated) must not silently start sending
+    a strategy override -- Query.strategy's own HYBRID default keeps
+    deciding, exactly as before this setting existed."""
+    from omnifile.modules.shared.schemas import SearchStrategy
+
+    search = _FakeSearch([_result()])
+    rag = RagAnswerer(search, _FakeLLM(), _FakeMetadataDB())
+    tool = SearchTool(rag)
+
+    tool.run(query="anything")
+
+    assert search.last_query.strategy == SearchStrategy.HYBRID
+
+
 def test_definition_matches_the_shape_the_llm_needs():
     tool = SearchTool(RagAnswerer(_FakeSearch([]), _FakeLLM(), _FakeMetadataDB()))
     definition = tool.definition()
