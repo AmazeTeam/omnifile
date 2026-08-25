@@ -47,6 +47,8 @@ def test_save_then_load_round_trips_every_field(store):
         embedding_dimension=768,
         ollama_base_url="http://localhost:11434",
         default_top_k=15,
+        search_mode="sparse",
+        reranking_enabled=False,
     )
     store.save(settings)
 

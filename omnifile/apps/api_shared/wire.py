@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from omnifile.modules.shared.schemas import SearchStrategy
+
 from omnifile.config.api import (
     MAX_CONTEXT_TOKENS,
     MAX_OUTPUT_TOKENS,
@@ -196,6 +198,12 @@ class SettingsOut(BaseModel):
     maxTokens: int
     contextTokens: int
     defaultTopK: int
+    # How a query with no explicit strategy is retrieved, and whether the
+    # cross-encoder reranker is applied afterward -- both apply to Search and
+    # Ask alike (see RetrievalConfig.search_mode/use_reranker, threaded into
+    # HybridSearchService and RagAnswerer respectively).
+    searchMode: SearchStrategy = SearchStrategy.HYBRID
+    rerankingEnabled: bool = True
     apiKeyPresent: bool
     # Whether prompt-injection defences are active. Always true in a normal
     # build. ``injectionDemoAvailable`` tells the UI whether to render the
@@ -229,6 +237,8 @@ class SettingsIn(BaseModel):
         default=None, ge=MIN_CONTEXT_TOKENS, le=MAX_CONTEXT_TOKENS
     )
     defaultTopK: int | None = Field(default=None, ge=1, le=MAX_TOP_K)
+    searchMode: SearchStrategy | None = None
+    rerankingEnabled: bool | None = None
     # Test-mode only. Ignored entirely unless the backend was started with
     # OMNIFILE_ENABLE_INJECTION_DEMO=1 -- a normal build silently keeps
     # hardening on rather than trusting a client-supplied flag.

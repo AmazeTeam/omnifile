@@ -47,6 +47,7 @@ import {
   type EmbeddingProvider,
   type EmbeddingSettings,
   type Provider,
+  type SearchMode,
   type Settings,
 } from "@/lib/api/real-settings";
 import { useBackendModeStore } from "@/lib/api/backend-mode";
@@ -79,6 +80,8 @@ type FieldKey =
   | "maxTokens"
   | "contextTokens"
   | "defaultTopK"
+  | "searchMode"
+  | "rerankingEnabled"
   | "promptHardening"
   | "vlmProvider"
   | "vlmBaseUrl"
@@ -94,6 +97,8 @@ const FIELD_LABELS: Record<FieldKey, string> = {
   maxTokens: "Max answer tokens",
   contextTokens: "Context budget",
   defaultTopK: "Default results",
+  searchMode: "Search mode",
+  rerankingEnabled: "Reranking",
   promptHardening: "Prompt injection defences",
   vlmProvider: "Provider",
   vlmBaseUrl: "Base URL",
@@ -115,6 +120,28 @@ const NUMERIC_BOUNDS = {
 } as const;
 
 type NumericFieldKey = keyof typeof NUMERIC_BOUNDS;
+
+/** One entry per SearchStrategy value (modules/shared/schemas.py) -- label +
+ * a one-line description of what it trades off, since "Dense"/"Sparse"
+ * alone means nothing to someone who isn't already familiar with retrieval
+ * terminology. */
+const SEARCH_MODE_OPTIONS: { value: SearchMode; label: string; helper: string }[] = [
+  {
+    value: "hybrid",
+    label: "Hybrid (recommended)",
+    helper: "Combines meaning-based and keyword search for the best overall results.",
+  },
+  {
+    value: "dense",
+    label: "Dense (meaning-based)",
+    helper: "Finds passages by meaning, even when the exact words differ.",
+  },
+  {
+    value: "sparse",
+    label: "Sparse (keyword / BM25)",
+    helper: "Finds passages by exact keyword match -- best for names, codes, and jargon.",
+  },
+];
 
 /** Returns an error message when `raw` is not an acceptable value, else null. */
 function validateNumeric(field: NumericFieldKey, raw: string): string | null {
@@ -1071,6 +1098,51 @@ export function SettingsPage() {
                           }
                           className="h-8 w-28 text-sm"
                         />
+                      </Field>
+                      <Field
+                        label={FIELD_LABELS.searchMode}
+                        htmlFor="search-mode-select"
+                        status={fieldStatus.searchMode}
+                        helper={
+                          SEARCH_MODE_OPTIONS.find((o) => o.value === draft.searchMode)?.helper
+                        }
+                      >
+                        <Select
+                          value={draft.searchMode}
+                          onValueChange={(value) =>
+                            void save("searchMode", { searchMode: value as SearchMode })
+                          }
+                        >
+                          <SelectTrigger id="search-mode-select" className="w-56">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {SEARCH_MODE_OPTIONS.map((o) => (
+                              <SelectItem key={o.value} value={o.value}>
+                                {o.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </Field>
+                      <Field
+                        label={FIELD_LABELS.rerankingEnabled}
+                        htmlFor="reranking-switch"
+                        status={fieldStatus.rerankingEnabled}
+                        helper="Re-scores results for relevance after retrieval, at the cost of a little latency. Saving this rebuilds the search index in memory, so it takes a moment longer than other settings."
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <Switch
+                            id="reranking-switch"
+                            checked={draft.rerankingEnabled}
+                            onCheckedChange={(checked) =>
+                              void save("rerankingEnabled", { rerankingEnabled: checked })
+                            }
+                          />
+                          <span className="text-xs text-muted-foreground">
+                            {draft.rerankingEnabled ? "On" : "Off"}
+                          </span>
+                        </div>
                       </Field>
                     </div>
                   </DisclosureContent>

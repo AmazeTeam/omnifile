@@ -69,6 +69,8 @@ Advanced                    <- both modes (cloud: only once signed in), collapse
   Max answer tokens
   Context budget
   Default results (top_k)
+  Search mode (dense / sparse / hybrid)   -- desktop only for now, see below
+  Reranking (on/off)                       -- desktop only for now, see below
 ```
 
 **Gating logic**, in the component:
@@ -123,7 +125,10 @@ truncates a real Ask answer, confirmed on the source branch), `POST
 /settings/test-connection` (a real round-trip to the configured LLM).
 `WorkerConfig.embedding_model_name` is deliberately **not** exposed —
 changing it invalidates every existing vector, an operational decision, not
-a settings toggle. "Current config" is one process-wide `app.state`.
+a settings toggle. "Current config" is one process-wide `app.state`. Also
+updates `RetrievalConfig.search_mode`/`.use_reranker` — see
+`docs/retrieval.md`'s "Settings: search mode and reranking" for how those
+two reach Search and Ask (one live-mutated, one a `search_service` rebuild).
 
 **Cloud** (`apps/api_cloud/routes/settings.py`): same three routes, same
 wire shapes (imported from `apps/api_shared/wire.py`, not duplicated —
@@ -133,7 +138,11 @@ that request's authenticated tenant's own `TenantServices.generation_config`
 /`retrieval_config`/`provider`, mutated in place. `GROQ_API_KEYS` stays one
 shared, server-side, environment-level secret pool for every tenant (no
 per-tenant API key storage) — `apiKeyPresent` reports whether that shared
-key is configured, same as desktop.
+key is configured, same as desktop. `searchMode`/`rerankingEnabled` are
+**not yet threaded through this route body** — they exist on the shared
+wire shape (so a cloud-mode Settings page renders the same controls) but
+cloud's handler doesn't read or apply them yet; see this doc's "If you're
+extending this page" below before wiring that up.
 
 **Cloud, unrelated to AI config** (`apps/api_cloud/routes/drive.py`):
 `GET /drive/status`, `POST /drive/folder` — see `CLOUD_ARCHITECTURE.md` for

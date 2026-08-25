@@ -69,7 +69,11 @@ def search(
     request: Request,
     q: str = QueryParam(..., min_length=1),
     top_k: Optional[int] = QueryParam(None, ge=1, le=100),
-    strategy: SearchStrategy = QueryParam(SearchStrategy.HYBRID),
+    # No caller-supplied strategy falls back to the Settings-editable default
+    # (RetrievalConfig.search_mode) below, mirroring top_k's own fallback --
+    # the frontend never sends this param today, so this is what actually
+    # decides Search's dense/sparse/hybrid behavior in practice.
+    strategy: Optional[SearchStrategy] = QueryParam(None),
     source_type: Optional[str] = QueryParam(
         None, pattern="^(document|image)$", alias="sourceType"
     ),
@@ -87,13 +91,16 @@ def search(
     # disconnected from RetrievalConfig, so changing that setting would have
     # done nothing.
     effective_top_k = top_k if top_k is not None else request.app.state.retrieval_config.default_top_k
+    effective_strategy = (
+        strategy if strategy is not None else request.app.state.retrieval_config.search_mode
+    )
     try:
         # json.JSONDecodeError subclasses ValueError, so malformed JSON,
         # an unknown field/operator (FilterClause.__post_init__), and a
         # missing "field"/"operator"/"value" key (KeyError) all land here.
         parsed_filters = parse_filter_clauses(filters) if filters is not None else None
         query = Query(
-            text=q, top_k=effective_top_k, strategy=strategy,
+            text=q, top_k=effective_top_k, strategy=effective_strategy,
             source_type=source_type, filters=parsed_filters,
         )
     except (ValueError, KeyError, TypeError) as exc:

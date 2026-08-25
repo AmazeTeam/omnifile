@@ -42,6 +42,14 @@ class PersistedSettings:
 
     default_top_k: Optional[int] = None
 
+    # RetrievalConfig.search_mode's value ("dense"/"sparse"/"hybrid", see
+    # SearchStrategy) and .use_reranker, persisted so a restart doesn't
+    # revert a Settings choice back to the hardcoded default -- the same gap
+    # default_top_k had (see main.py's retrieval_config construction) until
+    # both were fixed together.
+    search_mode: Optional[str] = None
+    reranking_enabled: Optional[bool] = None
+
 
 class ISettingsStore(ABC):
     """Responsibility: hold exactly one PersistedSettings, durably.
