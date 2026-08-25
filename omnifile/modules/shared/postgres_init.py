@@ -119,6 +119,8 @@ SETTINGS_TABLE = """
         embedding_dimension INTEGER,
         ollama_base_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
         default_top_k INTEGER,
+        search_mode TEXT,
+        reranking_enabled BOOLEAN,
         updated_at TIMESTAMPTZ NOT NULL
     );
 """

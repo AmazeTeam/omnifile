@@ -33,6 +33,7 @@ from omnifile.config.image_analysis import ImageAnalysisConfig
 from omnifile.config.omni import OmniPricingConfig
 from omnifile.config.retrieval import RetrievalConfig
 from omnifile.config.worker import WorkerConfig
+from omnifile.modules.shared.schemas import SearchStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -275,17 +276,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from omnifile.modules.text_indexing.application.factory import build_text_indexing_engine
 
     worker_config = WorkerConfig()
-    # Reranking on by default for the desktop app, which is what makes the
-    # relevance gate possible: RRF alone has no notion of "irrelevant", only
-    # of "ranked lower", so Ask filled top_k with unrelated documents whenever
-    # the corpus had nothing better. Enabled here rather than in
-    # RetrievalConfig's own default so benchmarks keep controlling it
-    # explicitly and offline test runs don't start downloading a model.
-    # OMNIFILE_DISABLE_RERANKER=1 falls back to the old behaviour if the model
-    # cannot be fetched on a given machine.
-    retrieval_config = RetrievalConfig(
-        use_reranker=os.environ.get("OMNIFILE_DISABLE_RERANKER") != "1"
-    )
     omni_pricing = OmniPricingConfig()
 
     # Settings persist here now -- a fresh install (load() returns None) falls
@@ -298,6 +288,41 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.settings_store = PostgresSettingsStore(worker_config.metadata_database_url)
     persisted = app.state.settings_store.load()
     generation_config, image_config, embedding_config = _configs_from_persisted(persisted)
+
+    # Reranking on by default for the desktop app, which is what makes the
+    # relevance gate possible: RRF alone has no notion of "irrelevant", only
+    # of "ranked lower", so Ask filled top_k with unrelated documents whenever
+    # the corpus had nothing better. Defaulted here (env override) rather than
+    # in RetrievalConfig's own default so benchmarks keep controlling it
+    # explicitly and offline test runs don't start downloading a model --
+    # persisted.reranking_enabled (set via the Settings "Reranking" toggle)
+    # wins once it exists, same precedence every other persisted field here
+    # already gets. OMNIFILE_DISABLE_RERANKER=1 only matters for a fresh
+    # install that has never saved a Settings choice.
+    #
+    # default_top_k/search_mode read the same way -- these three, plus every
+    # *_config above, were previously rebuilt from hardcoded dataclass
+    # defaults on every restart despite Settings writing them to app_settings
+    # (defaultTopK's own persistence was silently a no-op) -- found while
+    # wiring search_mode's persistence, fixed here rather than left for
+    # search_mode alone to newly depend on.
+    retrieval_config = RetrievalConfig(
+        default_top_k=(
+            persisted.default_top_k
+            if persisted and persisted.default_top_k is not None
+            else RetrievalConfig.default_top_k
+        ),
+        use_reranker=(
+            persisted.reranking_enabled
+            if persisted and persisted.reranking_enabled is not None
+            else os.environ.get("OMNIFILE_DISABLE_RERANKER") != "1"
+        ),
+        search_mode=(
+            SearchStrategy(persisted.search_mode)
+            if persisted and persisted.search_mode
+            else SearchStrategy.HYBRID
+        ),
+    )
 
     app.state.worker_config = worker_config
     app.state.retrieval_config = retrieval_config
@@ -385,6 +410,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         metadata_db=app.state.metadata_db,
         hardened=app.state.prompt_hardening,
         chat_store=app.state.chat_store,
+        retrieval_config=retrieval_config,
     )
     # /ask talks to this now, not answer_service directly -- the chat agent
     # decides whether a question needs search_service at all (see
@@ -399,6 +425,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         search_service=app.state.search_service,
         metadata_db=app.state.metadata_db,
         chat_store=app.state.chat_store,
+        retrieval_config=retrieval_config,
     )
     # embedder AND image_config reused, not rebuilt: without passing them
     # explicitly, the engine's own factory would construct its own hardcoded

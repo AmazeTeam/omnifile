@@ -377,6 +377,23 @@ def test_hybrid_search_scope_with_no_indexed_content_returns_empty(service):
     assert results == []
 
 
+def test_hybrid_search_scope_of_literal_empty_list_returns_empty_not_unscoped():
+    """job_ids=[] (every attached file/folder turned out unindexed -- a real,
+    deliberate scope, distinct from job_ids=None) must behave exactly like a
+    scope that resolved to nothing: return [], never fall back to searching
+    the whole index. Regression guard for a real bug: Query used to reject
+    [] outright with a ValueError (crashing the whole /ask SSE stream)."""
+    from omnifile.modules.shared.schemas import Query as _Query
+
+    query = _Query(text="anything", top_k=10, job_ids=[])  # must not raise
+    assert query.job_ids == []
+
+
+def test_hybrid_search_scope_of_literal_empty_list_returns_empty(service):
+    results = service.search(Query(text="invoice", top_k=3, job_ids=[]))
+    assert results == []
+
+
 def test_hybrid_search_scope_filters_before_fusion_not_after(service, chunk_store):
     """The bug this feature deliberately avoids: a post-hoc filter (applied
     after RRF fusion, like the existing source_type filter) can starve out a

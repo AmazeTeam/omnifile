@@ -42,6 +42,7 @@ from omnifile.modules.shared.schemas import (
 )
 
 if TYPE_CHECKING:
+    from omnifile.config.retrieval import RetrievalConfig
     from omnifile.modules.generation.contracts.llm_client import LLMClient
     from omnifile.modules.metadata_storage.contracts.metadata_db import MetadataDB
     from omnifile.modules.retrieval.contracts.search_interface import ISearchService
@@ -100,12 +101,18 @@ class RagAnswerer:
         metadata_db: "MetadataDB",
         hardened: bool = True,
         enforce_grounding: bool = True,
+        retrieval_config: "RetrievalConfig | None" = None,
     ) -> None:
         self._search = search_service
         self._llm = llm_client
         self._metadata_db = metadata_db
         self._hardened = hardened
         self._enforce_grounding = enforce_grounding
+        # Held by reference, not copied -- the same live object Settings
+        # mutates in place (see apps/api/routes/settings.py's `defaultTopK`
+        # pattern), so a search_mode change reaches the next Ask with no
+        # rebuild, exactly like it already reaches the next GET /search.
+        self._retrieval_config = retrieval_config
         self._prompt_builder = PromptBuilder(hardened=hardened)
         self._condenser = QueryCondenser(llm_client)
         self._path_cache: dict[str, str | None] = {}
@@ -183,18 +190,33 @@ class RagAnswerer:
         here."""
         history = history or []
         retrieval_query = self._condenser.condense(question, history)
+        strategy = (
+            self._retrieval_config.search_mode if self._retrieval_config is not None else None
+        )
         results = self._search.search(
             Query(
                 text=retrieval_query,
                 top_k=top_k,
+                # Query.strategy defaults to HYBRID on its own -- only pass an
+                # explicit override when a RetrievalConfig is actually wired
+                # in, so a caller (a test, most obviously) built without one
+                # keeps today's behavior rather than silently depending on
+                # this constructor arg.
+                **({"strategy": strategy} if strategy is not None else {}),
                 apply_relevance_gate=True,
                 job_ids=scope_job_ids,
                 filters=filters,
             )
         )
         if not results:
+            # `is not None`, not a truthy check: an empty list is a REAL scope
+            # (every attached file/folder turned out unindexed) and must still
+            # get the scope-specific message, not silently fall through to
+            # the generic "nothing is indexed at all" wording as if no scope
+            # had been set (found live -- see also Query.job_ids, which
+            # accepts [] as "scoped to nothing" rather than rejecting it).
             refusal_text = (
-                self._scope_refusal_text(scope_job_ids) if scope_job_ids else _NO_CONTEXT
+                self._scope_refusal_text(scope_job_ids) if scope_job_ids is not None else _NO_CONTEXT
             )
             return RetrievedPassages(
                 refusal=Answer(text=refusal_text, finish_reason="no_context"),
@@ -288,6 +310,16 @@ class RagAnswerer:
     @staticmethod
     def _scope_refusal_text(scope_job_ids: list[str]) -> str:
         count = len(scope_job_ids)
+        if count == 0:
+            # A real, deliberate scope (the user attached something) that
+            # resolved to zero indexed files -- distinct from "the attached
+            # files don't answer this" below, which implies real content was
+            # searched and came up short. The caller path that reaches this
+            # with an empty list is exactly "every attachment is unindexed"
+            # (see attachments-store.ts / use-ask.ts), so the honest message
+            # is that nothing was indexed yet, not that it was searched and
+            # insufficient.
+            return "None of the attached files or folders are indexed yet, so there's nothing to answer from."
         noun, verb = ("file", "doesn't") if count == 1 else ("files", "don't")
         return f"The {count} attached {noun} {verb} contain enough information to answer this question."
 

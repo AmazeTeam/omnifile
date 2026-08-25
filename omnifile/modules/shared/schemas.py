@@ -234,7 +234,12 @@ class Query:
     # is applied post-fusion, a narrow scope can be smaller than the
     # candidate pool and a post-hoc filter would starve out real matches.
     # None (the default) means unscoped: search the whole index, today's
-    # unchanged behaviour.
+    # unchanged behaviour. Unlike every other optional list field on this
+    # dataclass, [] is deliberately VALID here, not rejected: it means "the
+    # user attached specific files/folders and every one of them turned out
+    # unindexed" -- a real, deliberate scope that must resolve to zero
+    # results (see HybridSearchService._resolve_scope/search()), not be
+    # rejected outright or silently treated as unscoped.
     job_ids: list[str] | None = None
     # Search's extensible filter system (file type, size, dates, folder, ...)
     # -- see FilterClause and retrieval/domain/filter_registry.py for the
@@ -255,8 +260,6 @@ class Query:
             raise ValueError("top_k must be greater than zero.")
         if self.source_type not in (None, "document", "image"):
             raise ValueError('source_type must be "document", "image", or None.')
-        if self.job_ids is not None and not self.job_ids:
-            raise ValueError("job_ids must be None or a non-empty list.")
         if self.filters is not None:
             if not self.filters:
                 raise ValueError("filters must be None or a non-empty list.")

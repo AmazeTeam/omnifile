@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from omnifile.apps.api.dependencies import get_metadata_db, get_search_service
 from omnifile.apps.api.routes.search import router
-from omnifile.modules.shared.schemas import Query
+from omnifile.modules.shared.schemas import Query, SearchStrategy
 
 
 class FakeSearchService:
@@ -30,6 +30,7 @@ class FakeMetadataDB:
 
 class FakeRetrievalConfig:
     default_top_k = 10
+    search_mode = SearchStrategy.HYBRID
 
 
 def _client(search_service: FakeSearchService) -> TestClient:
@@ -144,3 +145,31 @@ def test_search_filters_discovery_endpoint_lists_every_registry_field():
     assert extension_entry["options"] is not None and len(extension_entry["options"]) > 0
     folder_entry = next(f for f in body["filters"] if f["field"] == "folder")
     assert folder_entry["options"] is None
+
+
+def test_no_strategy_param_falls_back_to_the_settings_default():
+    """Regression guard for the Search Configuration settings feature: the
+    frontend never sends `strategy` today, so RetrievalConfig.search_mode is
+    what actually decides Search's dense/sparse/hybrid behavior -- this must
+    not silently stay hardcoded to HYBRID once that setting exists."""
+    service = FakeSearchService()
+    app = FastAPI()
+    app.include_router(router)
+
+    class SparseDefault(FakeRetrievalConfig):
+        search_mode = SearchStrategy.SPARSE
+
+    app.state.retrieval_config = SparseDefault()
+    app.dependency_overrides[get_search_service] = lambda: service
+    app.dependency_overrides[get_metadata_db] = lambda: FakeMetadataDB()
+    resp = TestClient(app).get("/search", params={"q": "hello"})
+
+    assert resp.status_code == 200
+    assert service.last_query.strategy == SearchStrategy.SPARSE
+
+
+def test_explicit_strategy_param_overrides_the_settings_default():
+    service = FakeSearchService()
+    resp = _client(service).get("/search", params={"q": "hello", "strategy": "dense"})
+    assert resp.status_code == 200
+    assert service.last_query.strategy == SearchStrategy.DENSE

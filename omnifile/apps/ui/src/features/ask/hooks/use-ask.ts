@@ -40,13 +40,25 @@ export function useAsk() {
     const trimmed = question.trim();
     if (!trimmed || isStreaming) return;
 
-    // Only fully-resolved attachments with real indexed content contribute
-    // to the scope -- a still-resolving or failed/empty chip must never
-    // silently narrow (or silently fail to narrow) what gets searched.
-    const attachments = useAttachmentsStore.getState().attachments;
-    const scopeJobIds = attachments
-      .filter((a) => a.status === "resolved" && a.docCount > 0)
-      .flatMap((a) => a.jobIds);
+    // Any attachment at all means the user wants a SCOPED question -- even
+    // if every one of them turns out unindexed (jobIds: [] each). Sending
+    // `undefined` in that case would silently search the whole index and
+    // answer from documents the user never attached (found live: asking
+    // "what does the attached content say about X" with only an unindexed
+    // folder attached returned a real answer from an unrelated file,
+    // prefixed "The attached content describes..." -- actively misleading).
+    // `undefined` is reserved for the genuinely different case of zero
+    // attachments at all.
+    //
+    // refreshScopes(), not each chip's cached `jobIds`: a chip's cached
+    // state is only ever written at attach time or when indexAttachment
+    // finishes, so it can go stale if the file is re-indexed, removed, or
+    // the index otherwise changes afterward -- found live, a "ready"
+    // chip's stale job_id silently matched nothing, producing a confusing
+    // "the attached file doesn't contain enough information" refusal for a
+    // file that, queried fresh, answered fine.
+    const hasAttachments = useAttachmentsStore.getState().attachments.length > 0;
+    const scopeJobIds = hasAttachments ? await useAttachmentsStore.getState().refreshScopes() : undefined;
 
     // No active chat yet -- this question starts a brand-new one. Minted
     // client-side (crypto.randomUUID(), same convention turn ids already
@@ -80,7 +92,7 @@ export function useAsk() {
       const streamed = await apiClient.ask(trimmed, {
         signal: controller.signal,
         chatId,
-        scopeJobIds: scopeJobIds.length > 0 ? scopeJobIds : undefined,
+        scopeJobIds,
       });
       for await (const event of streamed.events) {
         if (event.kind === "delta") {

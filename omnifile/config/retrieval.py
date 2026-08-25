@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from omnifile.modules.retrieval.domain.fusion import DEFAULT_RRF_K
+from omnifile.modules.shared.schemas import SearchStrategy
 
 
 @dataclass
@@ -12,6 +13,15 @@ class RetrievalConfig:
 
     default_top_k: int = 10
     max_top_k: int = 100
+
+    # User-facing Settings default: which retriever(s) a query with no
+    # explicit strategy uses. GET /search already accepts `strategy` per
+    # request (the frontend never sends one, so this is what actually
+    # decides Search's behavior in practice); Ask's RagAnswerer reads the
+    # same live field via the RetrievalConfig instance it's handed at
+    # construction, so one setting covers both surfaces without either
+    # needing its own copy.
+    search_mode: SearchStrategy = SearchStrategy.HYBRID
 
     # Each retriever fetches top_k * candidate_multiplier so a document ranked
     # well by one retriever and just outside the other's cut still gets fused.

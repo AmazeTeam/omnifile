@@ -41,16 +41,22 @@ class _ScriptedLLM(LLMClient):
     """Returns one scripted Answer per call, in order. Records every messages
     list it was given, so a test can assert on what the model actually saw."""
 
-    def __init__(self, script: list[Answer]) -> None:
+    def __init__(self, script: list[Answer], supports_tools: bool = True) -> None:
         self._script = list(script)
+        self._supports_tools = supports_tools
         self.calls: list[list] = []
+        # Parallel to .calls -- the `tools` argument each generate() call
+        # actually received, so a test can assert a weak-tool-support model
+        # was never even offered any (chat_nodes.agent's own gating).
+        self.tools_offered: list[object] = []
 
     @property
     def capabilities(self) -> LLMCapabilities:
-        return LLMCapabilities(max_context=6000, supports_tools=True)
+        return LLMCapabilities(max_context=6000, supports_tools=self._supports_tools)
 
     def generate(self, messages, tools=None) -> Answer:
         self.calls.append(messages)
+        self.tools_offered.append(tools)
         return self._script.pop(0)
 
     def stream(self, messages) -> Iterator[Delta]:
@@ -176,6 +182,120 @@ def test_document_question_calls_search_and_cites_the_result():
     assert search.queries  # search really ran
 
 
+def test_scoped_offtopic_question_refuses_without_calling_llm():
+    """Real bug, found live: an attached image, asked "tell me about
+    omnifile" (nothing to do with the image), got answered with a generic
+    description of OmniFile's own features -- CHAT_SYSTEM_PROMPT says
+    "answer directly... for anything you already know" and never mentions
+    scope, so the model just never called search. scope_job_ids being set
+    must force a real look regardless of what the question sounds like --
+    an empty script proves the LLM is never even called for this turn."""
+    search = _FakeSearch()  # empty results for everything
+    llm = _ScriptedLLM([])  # any .generate() call is a bug -- nothing scripted
+    agent = _build_agent(llm, search=search)
+
+    result = agent.answer("tell me about omnifile", scope_job_ids=["job-x"])
+
+    assert llm.calls == []
+    assert result.text == "The 1 attached file doesn't contain enough information to answer this question."
+    assert result.citations == []
+    assert search.queries  # the forced search really ran
+
+
+def test_scoped_ontopic_question_finds_and_cites_normally():
+    """The forced search doesn't cost an extra LLM round trip when it finds
+    something -- the model sees real context on its very first call."""
+    search = _FakeSearch(default=[_result("job-a", "Invoice total: $500")])
+    llm = _ScriptedLLM([Answer(text="The invoice total is $500 [1].")])
+    agent = _build_agent(llm, search=search)
+
+    result = agent.answer("what's the invoice total?", scope_job_ids=["job-a"])
+
+    assert len(llm.calls) == 1
+    assert "[1]" in result.text
+    assert len(result.citations) == 1
+    assert result.citations[0].job_id == "job-a"
+
+
+def test_scoped_empty_list_also_forces_refusal():
+    """job_ids=[] is a real, deliberate scope (every attached file/folder
+    turned out unindexed), not the same as unscoped -- same force-search
+    treatment, distinct refusal wording (see rag_answerer.py's
+    _scope_refusal_text)."""
+    llm = _ScriptedLLM([])
+    agent = _build_agent(llm, search=_FakeSearch())
+
+    result = agent.answer("tell me about omnifile", scope_job_ids=[])
+
+    assert llm.calls == []
+    assert result.text == (
+        "None of the attached files or folders are indexed yet, so there's nothing to answer from."
+    )
+
+
+def test_unscoped_question_never_forces_a_search():
+    """Regression guard alongside test_greeting_never_calls_search: an
+    unscoped question that merely SOUNDS like it might need a document
+    (unlike a bare greeting) still must not trigger a phantom forced call --
+    force_search is keyed on scope_job_ids being set, nothing else."""
+    search = _FakeSearch()
+    llm = _ScriptedLLM([Answer(text="I can help with that -- what would you like to know?")])
+    agent = _build_agent(llm, search=search)
+
+    agent.answer("what's in my documents?")
+
+    assert search.queries == []
+    assert len(llm.calls) == 1
+
+
+def test_tool_incapable_model_always_forces_search_even_for_a_greeting():
+    """docs/agentic/chat_agent_plan.md §6's promised fallback, previously
+    unimplemented: GenerationConfig.for_ollama()'s supports_tools=False
+    means "this model degrades to the old always-search behavior", never
+    "silently let it decide, badly" -- found live, a 7B local Ollama model
+    offered the search tool anyway just free-associated a plausible-sounding
+    "I don't have access to that" for a genuine document question, never
+    once calling search."""
+    search = _FakeSearch(default=[_result("job-a", "Five kittens in a basket.")])
+    llm = _ScriptedLLM(
+        [Answer(text="There are five kittens, per your documents [1].")],
+        supports_tools=False,
+    )
+    agent = _build_agent(llm, search=search)
+
+    result = agent.answer("hello")  # a bare greeting -- would normally never search
+
+    assert search.queries  # forced search ran anyway
+    assert "[1]" in result.text
+    assert result.citations[0].job_id == "job-a"
+
+
+def test_tool_incapable_model_is_never_offered_tool_definitions():
+    """Not just "search runs first" -- the model must never be dangled tool
+    definitions it's already been declared unreliable at using, on ANY
+    round, or the same free-association failure could recur on a follow-up
+    turn."""
+    llm = _ScriptedLLM([Answer(text="Five kittens, per your documents [1].")], supports_tools=False)
+    agent = _build_agent(llm, search=_FakeSearch(default=[_result("job-a", "Five kittens.")]))
+
+    agent.answer("how many kittens are there")
+
+    assert llm.tools_offered == [None]
+
+
+def test_tool_capable_model_still_free_to_skip_search_when_unscoped():
+    """Regression guard: the supports_tools=False fallback must not
+    accidentally widen to tool-capable models -- test_greeting_never_calls_search
+    already covers the default fixture; this pins the same thing down
+    explicitly against a model constructed with supports_tools=True."""
+    llm = _ScriptedLLM([Answer(text="Hello!")], supports_tools=True)
+    agent = _build_agent(llm, search=_FakeSearch())
+
+    agent.answer("hello")
+
+    assert llm.tools_offered[0]  # a real, non-empty tool list was offered
+
+
 def test_two_search_calls_in_one_turn_get_globally_unique_markers():
     search = _FakeSearch(
         results_by_query={
@@ -288,6 +408,21 @@ def test_stream_emits_live_tool_call_and_tool_result_before_the_answer_text():
     assert result_event.tool_call_id == "call_1"
     assert result_event.tool_name == "search"
     assert result_event.tool_summary == "Found 1 result"
+
+
+def test_stream_scoped_offtopic_question_emits_refusal_without_llm_call():
+    llm = _ScriptedLLM([])
+    agent = _build_agent(llm, search=_FakeSearch())
+
+    events = list(agent.stream("tell me about omnifile", scope_job_ids=["job-x"]))
+    kinds = [e.kind for e in events]
+
+    assert kinds.index("tool_call") < kinds.index("tool_result") < kinds.index("delta")
+    assert llm.calls == []
+    text = "".join(e.text for e in events if e.kind == "delta")
+    assert text.strip() == (
+        "The 1 attached file doesn't contain enough information to answer this question."
+    )
 
 
 def test_stream_emits_a_tool_result_summary_for_zero_search_results():

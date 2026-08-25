@@ -17,6 +17,13 @@ import { getApiBaseUrl, getFetchCredentials } from "./backend-mode";
 
 export type Provider = "groq" | "ollama";
 
+/** Which retriever(s) a query uses when nothing else says otherwise -- see
+ * modules/shared/schemas.py's SearchStrategy. Applies to both Search (GET
+ * /search's own `strategy` param, when the caller doesn't set one -- the
+ * Search UI never does) and Ask (RagAnswerer reads the same RetrievalConfig
+ * instance). */
+export type SearchMode = "dense" | "sparse" | "hybrid";
+
 export interface Settings {
   provider: Provider;
   model: string;
@@ -25,6 +32,13 @@ export interface Settings {
   maxTokens: number;
   contextTokens: number;
   defaultTopK: number;
+  /** Retrieval strategy default, and whether the cross-encoder reranker
+   * runs afterward -- both apply to Search and Ask alike. Changing
+   * searchMode takes effect on the very next query; rerankingEnabled
+   * rebuilds the running search service (reloads the BM25 index, and the
+   * reranker model if turning it on), so it's a little slower to save. */
+  searchMode: SearchMode;
+  rerankingEnabled: boolean;
   apiKeyPresent: boolean;
   /** Whether prompt-injection defences are active. Always true in a normal build. */
   promptHardening: boolean;

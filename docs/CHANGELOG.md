@@ -7,6 +7,374 @@ commit for the full diff and reasoning.
 
 ---
 
+## Ask "Index file/folder": a successful index could permanently fail to show as indexed
+
+**Symptom:** attach an unindexed file/folder to Ask, click "Index file"/"Index folder", indexing
+genuinely completes (confirmed independently via Library/Search) — but the attachment chip never
+updates to ready. Removing the attachment and re-selecting the exact same path was the only thing
+that fixed it.
+
+**Investigation:** reproduced live against a real backend by driving `indexAttachment` directly and
+polling its state every ~700ms. With the chip's path held byte-identical from attach through
+index through re-check, the flow worked correctly — poll loop exits once `GET /index/status`
+reports the run drained, `POST /ask/scope/resolve` comes back with the real `jobIds`/`docCount`,
+chip flips to ready. The failure only appeared once the query path differed from what
+`File_Discoverer.discover_path` actually stored: it calls `Path(path).resolve()` before yielding
+anything, so `metadata.path`/`path_normalized` is always the CANONICAL form (true on-disk case,
+`.`/`..` collapsed, symlinks/junctions/reparse points followed) — but `resolve_scope`
+(`apps/api/routes/ask.py`) compared the raw, unresolved client-supplied path against it, for both
+the exact-file lookup and the folder-prefix lookup. Any path a real Windows environment can hand
+back that `.resolve()` would change — a case difference, a mapped drive, a OneDrive-style reparse
+point (this very repo lives under `OneDrive\Desktop`) — indexes successfully and then compares two
+permanently different strings forever after. Not a race: no amount of polling fixes a string
+mismatch. "Remove and reselect" only ever appeared to fix it because a different path-supplying
+route (e.g. a native picker dialog) happened to hand back an already-canonical path for the same
+file, not because anything about resolution itself changed.
+
+**Fix:** `resolve_scope` now calls `Path(raw_path).resolve()` once per path and matches against
+that for both lookups, mirroring discovery exactly. The wire response still keys `path` by what
+the client sent (`attachments-store.ts`'s `byPath` lookup depends on that), only the *matching* is
+resolved. Also closed a related gap surfaced while fixing this: a run that finished with the
+attachment still unindexed was indistinguishable from "never attempted" — same "resolved, docCount
+0" state, same bare Index-again button, no hint a real attempt just failed. `indexAttachment` now
+checks `GET /index/status`'s `failedFiles` (attributed by path prefix — `begin-indexing.ts`'s new
+shared `failuresUnder`, factored out of `use-library.ts`'s own identical attribution, since the
+backend has no per-run concept of "these failures belong to this request") and surfaces a genuine
+failure as the chip's `error` state with the real reason, instead of silently re-offering the same
+button. A folder where only *some* files failed is unaffected — it keeps its real partial
+`docCount`, matching Library's own partial-success model, since only-just-failed vs.
+never-attempted was the actual gap, not partial vs. full success.
+
+**Verification:** `test_ask_scope_route.py` gained two tests using a `..` traversal specifically
+(not case) to prove this is genuinely about resolution — both fail on the pre-fix code and pass
+after. `attachments-store.test.ts` gained three tests: a genuine failure surfaces as `error` with
+the real message, a folder with partial failures stays `resolved` with its real count, and an
+unrelated failure elsewhere in the global `failedFiles` list is never misattributed to this
+attachment. 101 frontend tests pass (up from 98), 70 targeted backend tests pass. Live-verified
+end-to-end against a real backend: an attachment added through a deliberately unresolved (`..`)
+path now correctly flips to `resolved` with a real `jobId` once indexing finishes, no manual
+reselect needed.
+
+---
+
+## Search Configuration settings: search mode (dense/sparse/hybrid) and reranking, both persisted and wired to Search and Ask
+
+**Ask:** expose retrieval strategy and reranking as real Settings, applying to the actual
+retrieval pipeline (not just the UI), reusing `DenseRetriever`/`BM25Retriever`/
+`HybridSearchService`/the existing cross-encoder reranker rather than building anything new.
+
+**Architecture:** two new `RetrievalConfig` fields (`search_mode: SearchStrategy`,
+`use_reranker: bool` already existed) threaded through the one composition root every retrieval
+caller already shares:
+
+- `search_mode` is a **live in-place mutation**, the same pattern `default_top_k` already used.
+  `HybridSearchService` and the new `RagAnswerer.retrieve()` (Ask's RAG pipeline, post-agent-merge)
+  are both handed the *same* `RetrievalConfig` instance by reference at startup
+  (`apps/api/main.py`), so `POST /settings` writing `retrieval.search_mode = ...` reaches the very
+  next `GET /search` or Ask turn with zero rebuild. `GET /search`'s own `strategy` query param
+  (previously hardcoded to default `HYBRID`) now falls back to this setting instead — the frontend
+  never sends `strategy` today, so this setting is what actually decides Search's behavior.
+- `use_reranker` is fixed at `HybridSearchService` construction time, not read per call — toggling
+  it rebuilds `search_service` via the existing `build_search_service` factory (reusing the
+  already-built embedder/vector_store/metadata_db, so only the BM25 index and, if turning it on,
+  the cross-encoder model reload), then rebuilds `answer_service`/`chat_agent` exactly like an
+  LLM/VLM settings change already does.
+
+Both persist to `app_settings` (new `search_mode`/`reranking_enabled` columns, via the same
+`ALTER TABLE ADD COLUMN IF NOT EXISTS` migration `embedding_dimension` needed — `CREATE TABLE IF
+NOT EXISTS` alone doesn't add a column to an existing install). Current behavior is the default:
+`search_mode` defaults to `HYBRID`, `use_reranker` keeps its existing desktop-startup default
+(`True` unless `OMNIFILE_DISABLE_RERANKER=1`) when nothing is persisted yet. Desktop-only for now
+— `apps/api_cloud`'s settings route shares the wire shape but doesn't yet apply either field to a
+tenant's `RetrievalConfig`.
+
+**Bug found and fixed in the same pass, not introduced by it:** `default_top_k` was already being
+written to `app_settings` on every `POST /settings`, but `apps/api/main.py` built a fresh
+`RetrievalConfig()` at startup from hardcoded dataclass defaults plus only an env-var override for
+`use_reranker` — `persisted.default_top_k` was never read back in, so a saved "Default results"
+value silently reverted to `10` on every backend restart. Found while wiring the new settings'
+persistence (which needed the same read-back main.py wasn't doing); fixed for all three fields
+together rather than leaving `default_top_k` broken while its two new neighbors worked.
+
+**Out of scope, flagged separately (not fixed here):** the recent `agent`-branch merge (PR #24)
+rewrote `/ask`'s retrieval into a new `rag_answerer.py` and, in doing so, reintroduced a
+truthy-check bug (`if scope_job_ids` instead of `if scope_job_ids is not None`) that an earlier,
+not-yet-merged branch had already fixed — an empty-list scope (every attached file/folder turned
+out unindexed) now gets the wrong refusal wording again. Also: `pytest` run from the repo root
+currently fails to even collect (two test files added by the same merge import
+`tests.unit.test_retrieval` as a dotted package that doesn't exist — no `tests/__init__.py`
+anywhere), and three image-pipeline integration tests fail on a clean database independent of any
+change here. All three are pre-existing, confirmed by reproducing them against unmodified `main`.
+
+**Verification:** new/updated unit tests — `test_search_route.py` (strategy falls back to the
+Settings default when the query param is omitted, and an explicit param still overrides it),
+`test_search_tool.py` (a `RetrievalConfig.search_mode` reaches `SearchTool`'s query; a
+`RagAnswerer` built without one keeps `Query`'s own `HYBRID` default), `test_settings_persistence.py`
+(round-trips `search_mode`/`reranking_enabled` through Postgres). 107 targeted unit tests pass; two
+known-flaky `test_retrieval.py` tests (documented above in this file) reproduce identically on a
+dirty database and pass clean, unrelated to this change. `pnpm build`/`lint`/`test`: clean, 56
+tests. Live-verified against a real backend + real Postgres on an isolated port (to avoid
+disturbing an already-running dev session): `POST /settings {"searchMode":"sparse"}` persisted to
+`app_settings`, survived a full process restart, and `rerankingEnabled` toggling off then back on
+both rebuilt `search_service` successfully with `GET /search` still returning 200 throughout.
+
+---
+
+## Agent-branch merge reintroduced the stale-scope refusal bug, plus a Query.job_ids=[] crash
+
+**Symptom:** attaching only unindexed files/folders to Ask and asking a question either crashed
+retrieval (`ValueError: job_ids must be None or a non-empty list.`) or, once that was worked around,
+gave the generic "nothing is indexed at all" refusal instead of naming the attachment as the cause.
+
+**Root cause:** both fixes for this exact scenario had already landed once, on the not-yet-merged
+`fix/scoped-file-folder-ask` branch (see "Scoped Ask: a real leak..." below) -- but the `agent`
+branch's "RAG Search as a tool" refactor (PR #24) rewrote the same retrieval logic into a new
+`rag_answerer.py` and moved `Query`'s validation, without carrying either fix forward:
+`RagAnswerer.retrieve()` went back to a truthy check (`if scope_job_ids`) instead of
+`is not None`, and `Query.__post_init__` (`modules/shared/schemas.py`) went back to rejecting
+`job_ids=[]` outright.
+
+**Fix:** removed the `job_ids=[]` rejection in `Query.__post_init__` (an empty list is a real,
+deliberate scope -- "every attached file/folder turned out unindexed" -- not an invalid one).
+Restored the `is not None` check and the `count == 0` branch of `_scope_refusal_text` in
+`rag_answerer.py`, so an empty scope gets "None of the attached files or folders are indexed yet,
+so there's nothing to answer from." instead of crashing or the generic no-context message.
+Confirmed `answer_service.py` no longer has its own copy of this logic post-merge (it fully
+delegates to `RagAnswerer`), so this is the one fix point -- covers `/ask`, the chat agent's
+`SearchTool`, and cloud alike.
+
+**Verification:** ported `test_scope_job_ids_empty_list_is_a_real_scope_not_unscoped` into
+`test_generation.py` as an explicit regression guard against the merge dropping the fix again.
+116 targeted tests pass (generation, search tool, chat agent, retrieval, search route, search
+filters); backend isolation check clean.
+
+---
+
+## Files/folders indexed from Ask now show up as real Library sources
+
+**Ask:** clicking "Index" on an unindexed Ask attachment genuinely indexed the content (Search and
+scoped Ask both found it afterward), but Library never knew about it -- the file was searchable
+with no way to see it, remove it, or re-sync it from the screen that's supposed to be the one place
+for exactly that.
+
+**Investigation:** `useLibraryStore`'s "Source" is an explicit, documented frontend-only v1 concept
+(`library-store.ts`) -- the backend has no folder/source concept at all, only a flat permanent
+`metadata` table. Ask's `indexAttachment` called `POST /index` directly, bypassing
+`useLibraryStore` entirely, so nothing ever added an entry there. Library itself is a flat list (no
+folder hierarchy), and `LibrarySourceRow`/`RemoveFolderDialog` turned out to already be generic
+enough (path/displayName/health/documentCount, no folder-only assumptions in the row itself) to
+represent a single FILE, not just a folder -- Library's own "Add Folder" flow just never happened
+to exercise that shape before.
+
+**Design:** rather than choosing between "nest under its root folder" and "show at the top level,"
+do both, driven by what's actually already tracked: `features/library/lib/begin-indexing.ts` (new)
+adds `findCoveringSource(path)`, which checks whether an *already-tracked* Library folder already
+covers the path (exact match, or an ancestor). If yes, the existing folder already represents it --
+its own document count includes the new file automatically via the backend's existing path-prefix
+counting, so nothing new is created. If no covering source exists (the common case -- an ask-picked
+file whose folder was never added to Library), a standalone top-level Library source is created for
+it. Either way, it's discoverable.
+
+The actual start-indexing logic moved out of `use-library.ts`'s `beginIndexing` into a new shared
+`beginIndexingSource(path, {existingId, isFolder})` in the same module -- the ONE place both
+Library's own "Add Folder" -> "Start indexing" and Ask's "Index this file/folder" start a run and
+register/update the Library source, so a source behaves identically regardless of where it was
+added: same `LibrarySource` shape, same store, same real `POST /index`/`GET /index/status` calls,
+same remove/re-sync/status UI. `LibrarySource` gains `isFolder?: boolean` (Library's own flow always
+sets it `true`; Ask passes the real value) so remove/status copy reads correctly for a file
+("Remove file" vs "Remove folder").
+
+**Fixed during implementation (three real bugs, found while building/testing this):**
+- `beginIndexingSource` originally swallowed `startIndexing`'s error internally (to update the
+  Library source gracefully) without re-throwing, so Ask's `indexAttachment` had no way to know a
+  run never actually started and would proceed into its own polling loop for nothing, crashing with
+  a `.active` read on `undefined`. Now re-throws after updating the Library-side state either way;
+  `use-library.ts`'s thin wrapper swallows it again for its own callers, which never awaited a
+  result.
+- The "another run already active -> queue, don't fail" check compared the error message against
+  the substring `"already running"` -- the backend's real 409 detail is `"An indexing run is
+  already active."` (`apps/api/routes/indexing.py`), which never contains that substring. This
+  queueing path has silently never fired since it was written; every busy-conflict fell through to
+  "failed" instead. Fixed to check for `"already active"`.
+- `GET /index/document-counts` matches by path *prefix*, with a trailing separator appended
+  (`normalize_folder_prefix`) -- exactly right for a folder, but it can never match a single file's
+  own exact path (the query ends up longer than the stored value), so a freshly-indexed file source
+  showed "0 documents" despite indexing having genuinely succeeded -- caught live while manually
+  verifying this feature. New shared `resolveDocumentCount(source)` (same module) branches: a file
+  uses the exact-match `/ask/scope/resolve` lookup instead (reusing data already fetched where
+  possible, e.g. in `indexAttachment`'s completion step); a folder keeps using
+  `getDocumentCounts`. Both `use-library.ts`'s own poll-loop completion and its `refreshDocumentCounts`
+  (the on-mount/periodic batch refresh, previously unconditional over every source) now split
+  folders from files. Also fixed in passing: `LibrarySourceRow`'s document count always said "1
+  documents" (no singular form).
+
+**Verification:** new tests -- `begin-indexing.test.ts` (`findCoveringSource`'s exact/ancestor/
+no-match/case-insensitivity cases including a same-prefix-but-different-folder guard;
+`beginIndexingSource`'s registration, id reuse, the queue-and-rethrow and fail-and-rethrow paths;
+`resolveDocumentCount`'s file vs. folder branch and its fallback-on-error behavior) and new/updated
+cases in `attachments-store.test.ts` (`indexAttachment` creates a real Library source with the
+right count, reuses an existing exact-match source rather than duplicating it, skips creating a
+duplicate when an ancestor folder already covers the path, and uses the folder-counting path only
+for folder attachments). Manually verified live end-to-end against a real backend: attached and
+indexed a standalone file from Ask, confirmed it appeared in Library with the correct "1 document"
+count (reproduced the "0 documents" bug first, then confirmed the fix), clicked "Sync now" from
+Library successfully, then "Remove file" -- confirmed both the Library UI and the permanent
+`metadata` table reflected the real removal, exactly as they would for a folder added through
+Library itself. Full backend-unaffected; frontend `build`/`lint`/`test` clean (88 tests, up from 84).
+
+---
+
+## Scoped Ask: a "ready" attachment chip could hold a stale job_id and silently refuse
+
+**Symptom, reported with a screenshot:** attached `OmniFile_SRS.pdf` via the "Index this file"
+flow, chip showed as normal/ready (no "not indexed" badge), asked a question the file clearly
+answers ("what is omnifile") -- got "The 1 attached file doesn't contain enough information to
+answer this question." every time.
+
+**Root cause:** querying the backend directly with the file's *current* job_id, scoped, answered
+perfectly (see `docs/retrieval.md`) -- so retrieval itself was never broken. The chip's cached
+`jobIds` (written once, at attach time or when `indexAttachment` finishes) had gone stale: nothing
+ever re-validated it against the index later. If the underlying file gets re-indexed, removed, or
+the index otherwise changes after a chip resolves, the chip keeps showing "ready" with a job_id
+that no longer matches any real chunk -- `Query.job_ids=["<stale-id>"]` then correctly resolves to
+zero results and correctly refuses (exactly the "no fallback to the unscoped index" guarantee
+working as designed), but the *scope itself* was wrong, and nothing told the user why.
+
+**Fix:** `attachments-store.ts` gains `refreshScopes()` -- re-resolves every current attachment's
+path against `POST /ask/scope/resolve` (the exact same call `addPaths`/`indexAttachment` already
+make; no new mechanism) and writes the fresh `jobIds`/`docCount` back onto each chip. `use-ask.ts`
+now calls this immediately before every `submit()` instead of reading each chip's cached `jobIds`
+directly, so the scope sent to `/ask` always reflects the index's current state, not whatever was
+true when the chip last resolved. Fails closed on a resolve error (`[]`, not the stale cached ids)
+-- an empty scope refuses safely; falling back to a possibly-wrong cached job_id could silently
+answer from content the user didn't actually attach, the same class of leak an earlier entry in
+this file already hardened against. Skips a chip currently `"indexing"` -- that transition stays
+owned by `indexAttachment`'s own poll loop.
+
+**Verification:** new tests -- `attachments-store.test.ts`'s `refreshScopes` (fresh job_ids
+returned and written back, stale cache overridden, a currently-indexing chip left untouched, fails
+closed on a resolve error) and `use-ask.test.ts` (stale cached job_id is never sent, only the
+freshly-resolved one is; the closed-fail case). Backend re-confirmed correct by direct query
+(see above). Full `build`/`lint`/`test` clean (73 frontend tests, up from 68).
+
+---
+
+## Scoped Ask: drag-and-drop covered by the same fix, plus test coverage for the previously-untested wiring
+
+**Ask:** re-review the "not indexed" attachment + "Index this file/folder" work below specifically
+for the drag-and-drop entry point (dropping a file/folder onto the Ask tab), not just the Browse
+button, and add tests -- neither `use-file-drop-zone.ts` nor `AttachmentChip.tsx` had any test
+coverage before this.
+
+**Finding:** no code change was needed. `use-file-drop-zone.ts`'s `"drop"` handler calls
+`useAttachmentsStore.getState().addPaths(event.paths)` -- the exact same store action
+`AskComposer.tsx`'s Browse-button handlers (`handleAddFiles`/`handleAddFolder`) call. Drag-and-drop
+and Browse have always converged on one shared path (detect indexed status, mark "not indexed",
+offer "Index file"/"Index folder", auto-update once indexing finishes) -- the previous entry's fix
+already covers both entry points identically.
+
+**New tests** (previously zero coverage for this wiring): `use-file-drop-zone.test.ts` (enter/leave
+toggle `isDragOver` without touching attachments; a `"drop"` event calls `addPaths` with the
+dropped paths; no subscription at all when `canDropFiles` is false, i.e. the web adapter; cleans up
+its listener on unmount) and `AttachmentChip.test.tsx` (an indexed attachment shows no "not
+indexed"/Index UI; an unindexed file offers "Index file", an unindexed folder "Index folder";
+clicking it calls `onIndex`; the `"indexing…"` state shows no button; a still-`"resolving"` chip
+shows neither).
+
+**Verification:** re-ran the full live end-to-end flow through the real browser UI (not just curl)
+against a fresh backend and two real files, one pre-indexed and one not -- confirmed the
+already-indexed file attaches normally and contributes to the scope immediately (no "not indexed"
+shown), the unindexed file is clearly marked with a working "Index file" action, clicking it fires
+a real `POST /index`, the chip auto-updates to ready with no page reload or navigation away from
+Ask, and a scoped question against both then answers correctly, citing only the two attached
+files. Full backend + frontend `build`/`lint`/`test` clean (68 frontend tests, up from 57).
+
+---
+
+## Scoped Ask: a real leak (unscoped fallback) and a crash, both from unindexed attachments; plus "Index this file/folder"
+
+**Ask:** review the existing "Ask about specific files or folders" feature end-to-end (backend
+retrieval correctness and the frontend), then add: when an attached file/folder turns out not
+indexed, show it clearly in the UI (not silently dropped or rejected) with an "Index this
+file"/"Index this folder" action that reuses the existing indexing pipeline.
+
+**Root cause (the leak):** `use-ask.ts` computed `scopeJobIds` by filtering attachments to
+`status === "resolved" && docCount > 0` before flat-mapping `jobIds`, then collapsed an empty
+result to `undefined`. If **every** attachment turned out unindexed, this made the request
+indistinguishable from "nothing attached at all" — Ask silently searched the *entire* index and
+answered from documents the user never attached, with the answer's own wording ("The attached
+content describes...") actively misrepresenting where it came from. Confirmed live: attaching
+only an unindexed folder and asking about content that exists elsewhere in the index returned a
+real, cited answer from an unrelated file.
+
+**Root cause (the crash):** the fix for the leak requires sending a real, empty `scopeJobIds: []`
+when every attachment is unindexed (distinct from `undefined` = no attachment). `Query.job_ids`
+rejected `[]` outright (`ValueError`, the same "must be None or non-empty" convention every other
+optional list field on `Query` follows) — and that raise happened inside
+`HybridSearchService.search()`, called from `answer_service.stream()` at a point in
+`apps/api/routes/ask.py`'s `event_stream()` that runs **outside** its own `try/except`. The result
+was an unhandled exception mid-stream: `StreamingResponse` had already sent headers, so the
+client got a `200` with a silently truncated, empty body — no SSE `error` frame, no clean failure.
+Confirmed live via a direct `POST /ask` with `scopeJobIds: []`.
+
+**Also found, same code path:** `AnswerService._prepare`'s refusal-wording selection used
+`if scope_job_ids else _NO_CONTEXT` — a truthy check, so even once `[]` stopped crashing, it would
+silently fall through to the generic "nothing is indexed at all" refusal instead of the
+scope-specific one, hiding from the user that a real scope *was* applied.
+
+**Fix (three layers, all required together):**
+- `modules/shared/schemas.py`: `Query.job_ids` now accepts `[]` — a deliberate, different-from-`None`
+  state meaning "scoped to nothing real." (`Query.filters` keeps rejecting `[]`; that field's
+  semantics are narrowing, not identity/scope, so an empty list there really is ambiguous.)
+- `modules/generation/application/answer_service.py`: refusal-wording check changed to
+  `is not None`; `_scope_refusal_text` gets a dedicated, honest message for the zero-attachment-
+  content case ("None of the attached files or folders are indexed yet...") instead of a
+  grammatically-odd "The 0 attached files don't contain enough information..." fallthrough of the
+  non-empty-case wording.
+- `apps/ui/src/features/ask/hooks/use-ask.ts`: `scopeJobIds` is now `undefined` only when
+  `attachments.length === 0`; any attachment at all (regardless of whether it resolved to real
+  content) sends the real, possibly-empty job_ids array.
+
+**Also fixed, found during review (not the leak, a separate bug in the same endpoint):**
+`apps/api/routes/ask.py`'s `POST /ask/scope/resolve` determined `isFolder` purely from whether
+`MetadataDB.get_by_path` found a match — so a real, unindexed *file* always fell into the "not
+found" branch and was misreported as `isFolder: true`. This route is desktop-only (confirmed: no
+equivalent exists in `apps/api_cloud`) and always refers to a path on the same machine, so it's
+safe to check the real filesystem when the database lookup misses; now does
+(`Path(raw_path).is_file()`) before falling back to the folder-prefix search. Matters because the
+new "Index this file/folder" action's copy and `POST /index` semantics differ by this exact flag.
+
+**New feature — "Index this file/folder":** `attachments-store.ts`'s `indexAttachment(id)` reuses
+the existing pipeline exactly, no new indexing mechanism: `POST /index` (already indexes a single
+file path correctly — `File_Discoverer.discover_path` branches on `os.path.isfile`, confirmed it
+does not walk the parent directory) via the same `real-library.ts::startIndexing` Library's own
+"Start indexing" button calls, polls `GET /index/status` the same way `use-library.ts` does, then
+re-resolves the one path via the existing `/ask/scope/resolve` once the run goes idle. Offered on
+any attachment chip with `status === "resolved" && docCount === 0` (`AttachmentChip.tsx`), labeled
+"Index file"/"Index folder" by the (now-correct) `isFolder` flag, with a tooltip making the folder
+case's recursive scope explicit ("Indexes every supported file inside this folder, including
+subfolders.").
+
+**Verification:** new tests — `tests/unit/test_generation.py` (empty-list scope refusal wording
+and no-crash), `tests/unit/test_retrieval.py` (`Query(job_ids=[])` construction and
+`HybridSearchService.search()` resolving it to `[]`), `tests/unit/test_ask_scope_route.py` (new —
+`isFolder` correctness for indexed files, unindexed files, unindexed folders, a since-deleted
+path, and a mixed request), `apps/ui/.../attachments-store.test.ts` (new — `indexAttachment`'s
+start/poll/re-resolve flow, no-op on an already-indexed attachment, error surfacing, and stopping
+cleanly if the chip is removed mid-poll) and `.../use-ask.test.ts` (new — the exact `scopeJobIds`
+regression: zero attachments → `undefined`, all-unindexed → real `[]`, mixed → only the real
+job_ids). All existing scoping tests re-verified passing (no prior test exercised
+`scope_job_ids=[]`, which is why this shipped unnoticed). Full backend suite and frontend
+`build`/`lint`/`test` clean. Manually verified live end-to-end against a real backend and the real
+demo corpus: single-file scope, multi-file scope, folder scope, cross-file leak checks (both
+directions), the crash reproduced and then confirmed fixed, the leak reproduced (a real cited
+answer from an unattached file) and then confirmed fixed (clean scope-specific refusal), and the
+full "Index this file" UI flow through a real browser session — attach an unindexed file, click
+"Index file", watch the real `POST /index` → polling → re-resolve, then ask a question answered
+correctly and only from that file.
+
+---
+
 ## Repeated empty-result search retries collapse into one row, not one each
 
 **Symptom (reported with a screenshot):** when the model retried `search` with a different query

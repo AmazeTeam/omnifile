@@ -37,6 +37,15 @@ class PostgresSettingsStore(ISettingsStore):
                 "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS "
                 "embedding_dimension INTEGER"
             )
+            # Same gotcha, same fix, for search_mode/reranking_enabled --
+            # CREATE TABLE IF NOT EXISTS above only shapes a fresh install.
+            conn.execute(
+                "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS search_mode TEXT"
+            )
+            conn.execute(
+                "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS "
+                "reranking_enabled BOOLEAN"
+            )
             conn.commit()
 
     def load(self) -> PersistedSettings | None:
@@ -59,6 +68,8 @@ class PostgresSettingsStore(ISettingsStore):
             embedding_dimension=row["embedding_dimension"],
             ollama_base_url=row["ollama_base_url"],
             default_top_k=row["default_top_k"],
+            search_mode=row["search_mode"],
+            reranking_enabled=row["reranking_enabled"],
         )
 
     def save(self, settings: PersistedSettings) -> None:
@@ -70,14 +81,16 @@ class PostgresSettingsStore(ISettingsStore):
                     llm_max_tokens, llm_context_tokens,
                     vlm_provider, vlm_model, vlm_base_url,
                     embedding_provider, embedding_model, embedding_dimension,
-                    ollama_base_url, default_top_k, updated_at
+                    ollama_base_url, default_top_k, search_mode, reranking_enabled,
+                    updated_at
                 )
                 VALUES (
                     1, %(llm_provider)s, %(llm_model)s, %(llm_base_url)s, %(llm_temperature)s,
                     %(llm_max_tokens)s, %(llm_context_tokens)s,
                     %(vlm_provider)s, %(vlm_model)s, %(vlm_base_url)s,
                     %(embedding_provider)s, %(embedding_model)s, %(embedding_dimension)s,
-                    %(ollama_base_url)s, %(default_top_k)s, %(updated_at)s
+                    %(ollama_base_url)s, %(default_top_k)s, %(search_mode)s, %(reranking_enabled)s,
+                    %(updated_at)s
                 )
                 ON CONFLICT (id) DO UPDATE SET
                     llm_provider = EXCLUDED.llm_provider,
@@ -94,6 +107,8 @@ class PostgresSettingsStore(ISettingsStore):
                     embedding_dimension = EXCLUDED.embedding_dimension,
                     ollama_base_url = EXCLUDED.ollama_base_url,
                     default_top_k = EXCLUDED.default_top_k,
+                    search_mode = EXCLUDED.search_mode,
+                    reranking_enabled = EXCLUDED.reranking_enabled,
                     updated_at = EXCLUDED.updated_at
                 """,
                 {
@@ -111,6 +126,8 @@ class PostgresSettingsStore(ISettingsStore):
                     "embedding_dimension": settings.embedding_dimension,
                     "ollama_base_url": settings.ollama_base_url,
                     "default_top_k": settings.default_top_k,
+                    "search_mode": settings.search_mode,
+                    "reranking_enabled": settings.reranking_enabled,
                     "updated_at": _utc_now(),
                 },
             )

@@ -40,6 +40,11 @@ export function RemoveFolderDialog({
   pending = false,
 }: RemoveFolderDialogProps) {
   const isIndexing = source?.health === "indexing";
+  // Most sources are folders (Library's own "Add Folder" is the only
+  // built-in entry point), but Ask's "Index this file" action can attach a
+  // single file with no containing folder tracked at all -- copy reads
+  // correctly for both rather than always saying "folder".
+  const noun = source?.isFolder === false ? "file" : "folder";
   return (
     <Dialog
       open={source !== null}
@@ -64,8 +69,9 @@ export function RemoveFolderDialog({
                 ? `Cancel indexing and remove ${source?.displayName}? Files already indexed before ` +
                   "cancelling will be removed along with the rest. Your original files on disk are " +
                   "not deleted or modified."
-                : "Your original files are not deleted or modified. Their content will disappear " +
-                  "from Search and Ask until this folder is added again."}
+                : `Your original ${noun === "file" ? "file is" : "files are"} not deleted or modified. ` +
+                  `${noun === "file" ? "Its" : "Their"} content will disappear from Search and Ask ` +
+                  `until this ${noun} is added again.`}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -82,7 +88,7 @@ export function RemoveFolderDialog({
                 : "Removing…"
               : isIndexing
                 ? "Cancel indexing and remove"
-                : "Remove folder"}
+                : `Remove ${noun}`}
           </Button>
         </DialogFooter>
       </DialogContent>

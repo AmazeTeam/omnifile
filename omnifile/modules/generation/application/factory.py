@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from omnifile.config.generation import GenerationConfig
+    from omnifile.config.retrieval import RetrievalConfig
     from omnifile.config.worker import WorkerConfig
     from omnifile.modules.conversation.contracts.chat_store import ChatStore
     from omnifile.modules.generation.application.answer_service import AnswerService
@@ -22,6 +23,7 @@ def build_answer_service(
     metadata_db: "Optional[MetadataDB]" = None,
     hardened: bool = True,
     chat_store: "Optional[ChatStore]" = None,
+    retrieval_config: "Optional[RetrievalConfig]" = None,
 ) -> "AnswerService":
     """Wire an AnswerService over the retrieval layer and an LLM adapter.
 
@@ -59,6 +61,7 @@ def build_answer_service(
         hardened=hardened,
         chat_store=chat_store,
         history_window=generation_config.history_window,
+        retrieval_config=retrieval_config,
         # Tied to the injection demo's switch, not because they defend the same
         # thing, but because that demo's claim is "this is the pre-hardening
         # system" -- leaving the grounding gate on would silently repair or

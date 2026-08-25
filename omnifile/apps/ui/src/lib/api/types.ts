@@ -317,6 +317,12 @@ export interface LibrarySource {
   id: string;
   path: string;
   displayName: string;
+  /** True for a folder, false for a single file -- undefined on any source
+   * added before this field existed, treated as a folder (the only kind
+   * Library's own "Add Folder" flow ever created). A single-file source
+   * exists because Ask's "Index this file" action can attach and index one
+   * specific file without its containing folder being tracked at all. */
+  isFolder?: boolean;
   health: SourceHealth;
   /** 0-1, only meaningful while health === "indexing". */
   progress?: number;

@@ -183,6 +183,7 @@ def build_chat_agent(
     organization_agent_factory: "Any" = None,
     plan_registry: "Any" = None,
     chat_store: "Any" = None,
+    retrieval_config: "Any" = None,
 ):
     """Build a ready-to-run ChatAgent.
 
@@ -226,6 +227,7 @@ def build_chat_agent(
             _resolve(search_service, _search_service),
             resolved_llm,
             _resolve(metadata_db, _metadata_db),
+            retrieval_config=retrieval_config,
         )
 
     def _organization_agent_factory():

@@ -32,6 +32,15 @@ Scope:
       running indexing engine's EmbeddingWorker too (update_embedder) --
       safe specifically because the guard guarantees no in-flight job or
       existing vector row could mismatch the new model.
+    - Retrieval (RetrievalConfig.search_mode/use_reranker): searchMode is a
+      live in-place mutation, like defaultTopK -- both Search and Ask read
+      the same RetrievalConfig instance by reference, so no rebuild is
+      needed. rerankingEnabled rebuilds search_service (reusing the already-
+      built embedder/vector_store/metadata_db, only the BM25 index and,
+      if turning reranking on, the cross-encoder model actually reload)
+      because whether a reranker exists at all is fixed at
+      HybridSearchService construction time, unlike a config field it reads
+      per call.
 """
 from __future__ import annotations
 
@@ -104,6 +113,34 @@ def update_settings(payload: SettingsIn, request: Request) -> SettingsOut:
     retrieval = request.app.state.retrieval_config
     if payload.defaultTopK is not None:
         retrieval.default_top_k = payload.defaultTopK
+
+    # Live-read, no rebuild: HybridSearchService/RagAnswerer both hold this
+    # exact RetrievalConfig instance by reference (see main.py), so mutating
+    # the field in place reaches the very next Search/Ask call -- same
+    # pattern as default_top_k just above.
+    if payload.searchMode is not None:
+        retrieval.search_mode = payload.searchMode
+
+    # Unlike search_mode, whether a reranker exists at all is decided once,
+    # at HybridSearchService construction (see retrieval/application/
+    # factory.py) -- toggling the field alone would do nothing to a running
+    # service. Rebuilt only when the value actually changes, reusing the
+    # already-built embedder/vector_store/chunk_store/metadata_db so this
+    # costs a BM25 reindex and, if turning reranking on, one cross-encoder
+    # model load -- not a fresh embedding pass (same qualified reuse
+    # /settings/embedding's rebuild below relies on).
+    if payload.rerankingEnabled is not None and payload.rerankingEnabled != retrieval.use_reranker:
+        from omnifile.modules.retrieval.application.factory import build_search_service
+
+        retrieval.use_reranker = payload.rerankingEnabled
+        request.app.state.search_service = build_search_service(
+            request.app.state.worker_config,
+            retrieval,
+            embedder=request.app.state.embedder,
+            chunk_store=request.app.state.chunk_store,
+            vector_store=request.app.state.vector_store,
+            metadata_db=request.app.state.metadata_db,
+        )
 
     # Security toggle, and the only setting here the server refuses on its own
     # authority. A normal backend ignores this field entirely: the client is
@@ -392,6 +429,7 @@ def _rebuild_answer_service(request: Request) -> None:
         metadata_db=request.app.state.metadata_db,
         hardened=request.app.state.prompt_hardening,
         chat_store=request.app.state.chat_store,
+        retrieval_config=request.app.state.retrieval_config,
     )
     request.app.state.chat_agent = build_chat_agent(
         request.app.state.worker_config,
@@ -399,6 +437,7 @@ def _rebuild_answer_service(request: Request) -> None:
         search_service=request.app.state.search_service,
         metadata_db=request.app.state.metadata_db,
         chat_store=request.app.state.chat_store,
+        retrieval_config=request.app.state.retrieval_config,
     )
 
 
@@ -435,6 +474,8 @@ def _persist_current_settings(request: Request) -> None:
             embedding_dimension=request.app.state.vector_store.dimension,
             ollama_base_url=emb.ollama_base_url,
             default_top_k=request.app.state.retrieval_config.default_top_k,
+            search_mode=request.app.state.retrieval_config.search_mode.value,
+            reranking_enabled=request.app.state.retrieval_config.use_reranker,
         )
     )
 
@@ -452,6 +493,8 @@ def _settings_out(request: Request) -> SettingsOut:
         maxTokens=gen.max_tokens,
         contextTokens=gen.max_context_tokens,
         defaultTopK=request.app.state.retrieval_config.default_top_k,
+        searchMode=request.app.state.retrieval_config.search_mode,
+        rerankingEnabled=request.app.state.retrieval_config.use_reranker,
         apiKeyPresent=bool(load_groq_api_keys()),
         promptHardening=request.app.state.prompt_hardening,
         injectionDemoAvailable=request.app.state.injection_demo_enabled,

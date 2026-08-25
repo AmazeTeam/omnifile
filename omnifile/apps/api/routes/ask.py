@@ -169,21 +169,56 @@ def resolve_scope(
     otherwise it's treated as a folder prefix, indexed or not -- a folder with
     zero indexed documents under it just resolves to an empty jobIds list,
     which the caller surfaces rather than silently dropping the attachment.
+
+    A path that ISN'T indexed still needs an accurate isFolder -- the desktop
+    app offers an "Index this file"/"Index this folder" action off this
+    response, and those need different copy and different POST /index
+    semantics (one file vs. a recursive folder walk). Real filesystem access
+    is safe here (unlike the rest of this file, which never touches the
+    caller's disk): this route only exists on the desktop backend, which is
+    the same machine the path is on -- see ScopeResolveRequest's docstring.
+    A path that no longer exists on disk at all (deleted, unmounted network
+    drive) falls back to the folder-prefix branch, same as before this
+    fix -- there is no fourth "missing" state in the wire response, and that
+    branch is a safe no-op (resolves to zero job_ids) either way.
+
+    Resolved (`Path.resolve()`) before either lookup, matching
+    `File_Discoverer.discover_path`'s own `Path(path).resolve()` -- every
+    path stored in `metadata` is the CANONICAL form (true on-disk case,
+    `.`/`..` collapsed, symlinks/junctions/reparse points followed), never
+    whatever raw string the client happened to send. Skipping this here was
+    a real bug, found live: a file/folder indexed successfully but reached
+    through a path `.resolve()` would change (a case difference, a OneDrive
+    reparse point, a mapped drive) could never resolve as indexed
+    afterwards -- polling `/ask/scope/resolve` again and again returned the
+    same empty result forever, since the two sides were comparing different
+    strings for the same file, not racing. Only re-picking the SAME target
+    through a picker that happened to return an already-canonical path (or
+    editing it) masked this as "removing and reselecting fixes it."
     """
     items: list[ScopeItemOut] = []
     seen_job_ids: dict[str, None] = {}
     for raw_path in payload.paths:
+        resolved_path = str(Path(raw_path).resolve())
         name = Path(raw_path).name or raw_path
         # Exact-file match compares path_normalized (see MetadataDB.get_by_path).
-        # The prefix search below intentionally does NOT normalize -- it
+        # The prefix search below intentionally does NOT normalize case -- it
         # matches on the raw stored `path` column, same as remove_folder's
-        # list_job_ids_by_path_prefix(path) call in indexing.py.
-        record = metadata_db.get_by_path(normalize_path(raw_path))
+        # list_job_ids_by_path_prefix(path) call in indexing.py -- but DOES
+        # need the same .resolve() discovery already applied, or the compare
+        # is apples to oranges regardless of case.
+        record = metadata_db.get_by_path(normalize_path(resolved_path))
         if record is not None:
             job_ids = [record.job_id]
             is_folder = False
+        elif Path(resolved_path).is_file():
+            # Not indexed, but a real file on disk -- previously misreported
+            # as isFolder=True (found live), since this branch only ever
+            # checked the database, never the filesystem.
+            job_ids = []
+            is_folder = False
         else:
-            job_ids = metadata_db.list_job_ids_by_path_prefix(raw_path)
+            job_ids = metadata_db.list_job_ids_by_path_prefix(resolved_path)
             is_folder = True
         for job_id in job_ids:
             seen_job_ids[job_id] = None
