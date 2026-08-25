@@ -149,6 +149,63 @@ regardless of scope (see `docs/CHANGELOG.md`'s grounding-hardening entry); a sco
 refusal's wording, and — when the scope does return something — selects `PromptBuilder`'s scoped
 system-prompt variant, which names the attachment explicitly.
 
+**`job_ids=[]` is a real, deliberate scope, not the same as `job_ids=None`.** Every attachment a
+user picks can turn out unindexed (`/ask/scope/resolve` resolves it to `jobIds: []`), and the
+union of every attached item's job_ids can therefore legitimately be an empty list — distinct
+from *no attachment at all* (`None`). `Query` accepts `[]` here (unlike every other optional list
+field on the dataclass, which rejects an empty list as ambiguous) precisely so this case resolves
+to zero vector ids and refuses with the scope-specific wording
+(`RagAnswerer._scope_refusal_text`, `is not None` — not a truthy check — selects it), rather
+than being rejected outright (a real bug, found live: it used to raise `ValueError` deep inside
+`HybridSearchService.search()`, crashing the whole `/ask` stream with no error frame) or
+silently treated as unscoped by the frontend collapsing it to `undefined` (a real leak, also found
+live: Ask would then search the *entire* index and answer from documents the user never attached,
+prefixed misleadingly with "The attached content describes..."). See
+`omnifile/apps/ui/src/features/ask/hooks/use-ask.ts` — the frontend computes `scopeJobIds` as
+`undefined` only when `attachments.length === 0`; any attachment at all, indexed or not, produces
+a real (possibly empty) array.
+
+**Indexing an attachment that turns out unindexed.** `/ask/scope/resolve`'s per-item `isFolder` is
+also used for this: a path that doesn't match any indexed file's `path_normalized` is checked
+against the real filesystem (`Path(raw_path).is_file()`) before falling back to a folder-prefix
+search — a real, unindexed *file* must report `isFolder: false`, not default to `true` the way it
+used to (found live) — since the desktop UI's "Index this file"/"Index this folder" action on a
+`docCount === 0` attachment (`attachments-store.ts`'s `indexAttachment`) needs the right one to
+show the right copy and, for a folder, make clear indexing is recursive over every supported file
+inside it. `indexAttachment` also registers/updates a real Library source for the path it indexes
+(`beginIndexingSource`, shared with `use-library.ts`) — see this file's "Settings: search mode and
+reranking" section for the unrelated retrieval-config settings, and `SETTINGS_ARCHITECTURE.md` /
+`docs/CHANGELOG.md`'s "Files/folders indexed from Ask now show up as real Library sources" entry
+for that integration's own design.
+
+**Path identity between `resolve_scope` and discovery must match exactly, or a real success looks
+like a permanent failure.** `File_Discoverer.discover_path` calls `Path(path).resolve()` before
+storing anything — every `metadata.path`/`path_normalized` is the CANONICAL form (true on-disk
+case, `.`/`..` collapsed, symlinks/junctions/reparse points followed), never the raw string a
+client happened to send. `resolve_scope` must resolve its own query path the same way before
+either lookup (the exact-file match and the folder-prefix match), or a file/folder reached through
+a path `.resolve()` would change — a case difference, a mapped drive, a OneDrive-style reparse
+point — indexes successfully and then **never** resolves as indexed again: not a timing race (no
+amount of polling or retrying fixes it), because the two sides are comparing two different,
+permanently mismatched strings for the same file. Found live via Ask's "Index file" action: the
+attachment's own chip silently stayed on "not indexed" after a genuinely successful index, with no
+error, until removed and re-picked through a route that happened to hand back an already-canonical
+path. See `test_ask_scope_route.py`'s `test_an_unresolved_file_path_still_matches_its_resolved_stored_identity`
+/ `..._folder_path_...` for a repro that isolates this from ordinary case-insensitivity (both use a
+`..` traversal, which lowercasing alone could never fix).
+
+**A run that finishes with the attachment still unindexed isn't automatically "never tried."**
+`indexAttachment` used to treat "resolve came back empty after the run drained" as identical to
+"nothing has been attempted yet" — silently re-offering the same "Index file"/"Index folder"
+button with no indication a real attempt just failed. It now checks `GET /index/status`'s
+`failedFiles` (attributed by path prefix, `begin-indexing.ts`'s `failuresUnder` — the same
+attribution `use-library.ts`'s own poll loop already relies on, since the backend has no
+per-run/per-source concept of "these failures belong to that request") and surfaces a genuine
+failure as the chip's `error` state instead. A folder where *some* files failed but others
+succeeded is untouched by this — it keeps `indexAttachment`'s existing "resolved" state with its
+real (partial) `docCount`, matching Library's own partial-success handling, since only-just-failed
+and never-attempted are the two states that were actually indistinguishable before.
+
 ### Custom Search Filters (Search's extensible filter system)
 
 Search can filter on more than one criterion at once — file type, file size, date modified, date
@@ -281,6 +338,48 @@ API layer lands it will need its own refresh policy.
 | `candidate_multiplier` | 4 | each retriever fetches `top_k × 4` so a document ranked well by one retriever and just outside the other's cut still gets fused |
 | `rrf_k` | 60 | RRF smoothing constant; smaller amplifies rank differences |
 | `dense_weight` / `sparse_weight` | 1.0 / 1.0 | per-retriever fusion weights |
+| `search_mode` | `HYBRID` | which retriever(s) a query with no explicit `Query.strategy` uses -- see below |
+| `use_reranker` | `False` (desktop overrides `True` at startup, see `apps/api/main.py`) | whether a `CrossEncoderReranker` runs after fusion |
+
+## Settings: search mode and reranking
+
+Desktop's Settings page (Advanced section) exposes two of the fields above --
+"Search mode" (`search_mode`: Dense / Sparse (BM25) / Hybrid) and
+"Reranking" (`use_reranker`, on/off) -- as user-facing, persisted settings.
+Both apply to Search and Ask alike, because both read the *same*
+`RetrievalConfig` instance:
+
+- **`search_mode`** is a live in-place mutation, the same pattern
+  `default_top_k` already used: `HybridSearchService` and `RagAnswerer`
+  (Ask's RAG pipeline, see `modules/generation/application/rag_answerer.py`)
+  are both handed the process's one `RetrievalConfig` by reference at
+  startup, so `POST /settings` writing `retrieval.search_mode = ...` reaches
+  the very next `GET /search` or Ask turn with no rebuild. `GET /search`'s
+  own `strategy` query param still overrides it per-request when the caller
+  sets one (the frontend never does today, so this setting is what actually
+  decides Search's behavior in practice).
+- **`use_reranker`** is not something either service re-reads per call --
+  whether a reranker exists at all is fixed at `HybridSearchService`
+  construction time (see `retrieval/application/factory.py::build_search_service`).
+  Toggling it therefore rebuilds `search_service` (reusing the already-built
+  embedder/vector_store/metadata_db, so only the BM25 index and, if turning
+  reranking on, the cross-encoder model itself reload -- not a fresh
+  embedding pass), then rebuilds `answer_service`/`chat_agent` the same way
+  an LLM/VLM settings change already does.
+
+Both are persisted to `app_settings` (`search_mode`/`reranking_enabled`
+columns) and reloaded into a fresh `RetrievalConfig` at the next backend
+start -- see `apps/api/main.py`'s `retrieval_config` construction, which
+also fixed a pre-existing gap where `default_top_k` was written to
+`app_settings` on every save but never actually read back into
+`RetrievalConfig` at startup (silently reverting to `10` on every restart
+until now).
+
+Desktop-only for now: `apps/api_cloud/routes/settings.py` shares the wire
+shape (`SettingsIn.searchMode`/`.rerankingEnabled`) but doesn't yet apply
+either field to a tenant's own `RetrievalConfig` -- see
+`SETTINGS_ARCHITECTURE.md`'s "If you're extending this page" for what
+threading it through cloud's route body would need.
 
 ## Evaluating it
 
