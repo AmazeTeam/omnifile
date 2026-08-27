@@ -120,7 +120,15 @@ rather than orphaning them, exactly as it did before images existed.
 ## Retry, rate limits, and multiple API keys
 
 * **Per-call retry**: `ImageAnalysisConfig.max_retries` (default 3) retries a single VLM call
-  inline with linear backoff before the image is recorded as failed.
+  inline with linear backoff before the image is recorded as failed. One failure shape is
+  deliberately **not** retried: Groq's `json_validate_failed` (its JSON-mode validator rejecting
+  the model's output) with an *empty* `failed_generation` means the model wrote no content at
+  all — consistent with a hosted safety/content-moderation stop, not a token-budget problem, so
+  more `max_tokens` cannot fix it (unlike the *non-empty* case, which genuinely is a truncated
+  reply and does get the token-doubling retry). `openai_vlm.py::_classify` tells the two apart
+  from the parsed error body; a refusal fails immediately with a readable `VLMRefusedError`
+  instead of retrying a foregone conclusion three times. See `docs/CHANGELOG.md`, "VLM refusal on
+  sensitive images surfaced as a raw JSON error blob."
 * **Job-level retry**: a permanently-failed *standalone* image job re-queues through the normal
   `error_policies` / `HousekeepingWorker` path, like any other failed job. A failed *embedded*
   image row does **not** get a housekeeping requeue — re-running it after its parent already

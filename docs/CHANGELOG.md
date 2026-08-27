@@ -375,6 +375,70 @@ correctly and only from that file.
 
 ---
 
+## VLM refusal on sensitive images surfaced as a raw JSON error blob
+
+**Symptom (reported by the user, with the exact error text):** indexing a folder containing a
+government ID photo (`national_ID_front.jpeg`) failed with `Error code: 400 -
+{'error': {'message': "Failed to validate JSON. Please adjust your prompt. See
+'failed_generation' for more details.", 'type': 'invalid_request_error', 'code':
+'json_validate_failed', 'failed_generation': ''}}` shown verbatim as the failure reason, and the
+image was retried and failed three times before giving up.
+
+**Root cause:** `openai_vlm.py::_classify` already special-cases `json_validate_failed` — added
+for a real, different, previously-fixed problem: a reasoning-adjacent vision model running out of
+its `max_tokens` budget mid-JSON. That case is genuinely fixed by doubling `max_tokens` and
+retrying, which is exactly what `_call_with_retries` did here too. But `json_validate_failed`
+covers two unrelated failures under one Groq error code, distinguished only by
+`failed_generation`: **non-empty** means partial JSON (the truncation case, fixable by more
+room); **empty** — exactly what this error showed — means the model wrote *nothing at all*.
+Doubling an already-unused token budget cannot produce tokens the model never started writing.
+An empty generation for a photo ID (personal identifying information, a face, a document) is
+consistent with a hosted provider's safety/content-moderation stop firing before generation
+began — plausible, though nothing in Groq's error response confirms it explicitly, so this
+remains the best-supported explanation rather than a certainty. Either way, retrying the
+identical model/prompt/image three times was guaranteed to fail identically each time, and
+whatever eventually got recorded on the job was the raw, unfiltered SDK exception string — a
+Python dict repr, not a sentence a user could act on.
+
+**Fix:** `_classify` (`modules/image_analysis/infrastructure/openai_vlm.py`) now reads the
+parsed error body off a real `openai.BadRequestError` (`exc.body["failed_generation"]`, and
+`exc.code` rather than string-matching alone for the `json_validate_failed` check itself — more
+robust than searching the message text, which doesn't reliably contain the code on every SDK
+error shape) to split `json_validate_failed` into `"refused"` (empty generation) vs `"truncated"`
+(non-empty, unchanged token-doubling behavior). A plain exception with no parsed body (including
+this module's own existing tests, which use bare `RuntimeError`s to exercise the string-matching
+path) falls back to `"truncated"`, the prior behavior — there's no way to tell the two apart from
+text alone, so the fallback stays conservative rather than guessing "refused."
+
+On a `"refused"` classification, `_call_with_retries` fails immediately — no sleep, no further
+attempts, doesn't burn the rest of the retry budget on a foregone conclusion — and raises a new
+`VLMRefusedError` (chaining the original exception for debugging) with a plain-language message:
+names the file, says the model returned nothing with no reason given, names the likely cause
+(a hosted safety filter, common trigger examples), states plainly that retrying will not help,
+and suggests a concrete next step (switch image analysis provider in Settings, or exclude the
+file). This is what now reaches `ImageWorker`'s `error_msg` and, from there, the Library UI's
+per-file failure list — replacing the raw provider blob the user originally saw.
+
+**Not changed:** the job-level housekeeping retry (`error_policies.ERR_IMAGE_ANALYSIS_FAILED`,
+still retryable) will still attempt this image again later, and will hit the same refusal again,
+since nothing about the request changes between job-level attempts. Teaching housekeeping to
+respect a tool/stage's own "don't retry this" verdict is a real gap, but a different, larger
+change (the job-level retry policy has no visibility into *why* a stage failed today) than what
+was asked here.
+
+**Verification:** `tests/unit/test_image_analysis.py` gained 4 tests — classification of a real
+`BadRequestError` with empty vs. non-empty `failed_generation`, confirming a plain-body-less
+exception still falls back to `"truncated"` unchanged, and an end-to-end
+`_call_with_retries` test proving a refusal fails after exactly one attempt (two more queued
+"successes" behind it are never reached), sleeps zero times, and raises a `VLMRefusedError`
+whose message names the file and contains neither the raw error code nor a dict-shaped blob.
+Full existing suite re-run clean: `test_image_analysis.py` 30/30, full unit suite 767 passed, 25
+skipped, the same pre-existing environment-dependent failures already documented in this file
+(now including the second clean-DB `test_retrieval.py` case this run happened to surface, since
+this branch's dev database has real rows in it from this session's own indexing).
+
+---
+
 ## Repeated empty-result search retries collapse into one row, not one each
 
 **Symptom (reported with a screenshot):** when the model retried `search` with a different query

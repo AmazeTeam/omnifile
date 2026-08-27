@@ -137,6 +137,17 @@ class OpenAICompatibleVisionClient(IVisionClient):
                 )
                 if attempt >= attempts:
                     break
+                if kind == "refused":
+                    # Not transient and not a budget problem -- see
+                    # _classify's docstring. Retrying (even on a different
+                    # key) reruns the identical model/prompt/image and will
+                    # refuse again; fail now instead of burning the rest of
+                    # the retry budget on a foregone conclusion.
+                    logger.warning(
+                        "VLM returned no content for %s; not retrying inline.",
+                        image_path.name,
+                    )
+                    break
                 if kind == "rate_limit":
                     delay = _rate_limit_delay(exc, attempt, self._config.retry_backoff_s)
                     if delay is None:
@@ -157,11 +168,33 @@ class OpenAICompatibleVisionClient(IVisionClient):
                 else:
                     time.sleep(self._config.retry_backoff_s * attempt)
         assert last_exc is not None
+        if _classify(last_exc) == "refused":
+            raise VLMRefusedError(_refusal_message(image_path)) from last_exc
         raise last_exc
 
 
+class VLMRefusedError(RuntimeError):
+    """The vision model returned no content at all for an image -- see
+    ``_classify``'s docstring for why this is distinguished from a genuine
+    truncation. Raised (chaining the original provider exception) instead of
+    letting the raw SDK error propagate, so what ends up recorded on the job
+    and shown to the user is a sentence explaining what happened, not an
+    unparsed provider error blob."""
+
+
+def _refusal_message(image_path: Path) -> str:
+    return (
+        f'The vision model declined to describe "{image_path.name}" -- it returned '
+        "no content at all, with no error detail explaining why. This is "
+        "consistent with a hosted provider's safety/content filter silently "
+        "refusing sensitive-looking images (ID documents, faces, and similar are "
+        "common triggers), not a transient failure, so retrying will not help. "
+        "Try a different image analysis provider in Settings, or exclude this "
+        "file from indexing."
+    )
+
+
 _TRUNCATION_MARKERS = (
-    "json_validate_failed",
     "max completion tokens",
     "max_tokens",
     "length_finish_reason",
@@ -169,11 +202,31 @@ _TRUNCATION_MARKERS = (
 
 
 def _classify(exc: Exception) -> str:
-    """Sort a VLM-call failure into "rate_limit" / "truncated" / "other" so
-    the retry loop can react appropriately instead of treating every failure
-    identically. String-matched (not just isinstance) because Groq's
-    OpenAI-compatible endpoint reports some of these as plain 400s with a
-    distinctive message rather than a dedicated SDK exception type."""
+    """Sort a VLM-call failure into "rate_limit" / "refused" / "truncated" /
+    "other" so the retry loop can react appropriately instead of treating
+    every failure identically. String-matched (not just isinstance) because
+    Groq's OpenAI-compatible endpoint reports some of these as plain 400s
+    with a distinctive message rather than a dedicated SDK exception type.
+
+    "json_validate_failed" (Groq's own JSON-mode validator rejecting the
+    model's output) covers two genuinely different failures that happen to
+    share one error code, and only one of them is fixable by retrying with
+    more room:
+      - non-empty ``failed_generation``: the model wrote PARTIAL json and ran
+        out of tokens mid-object -- escalating max_tokens genuinely helps
+        (the "truncated" path below).
+      - empty ``failed_generation``: the model wrote NOTHING. A bigger token
+        budget cannot produce tokens the model never started writing -- this
+        looks like a hosted provider's safety/content-moderation stop before
+        any generation began. Observed live on a government-ID photo (see
+        docs/CHANGELOG.md, "VLM refusal on sensitive images...").
+    Telling them apart needs the parsed error body (``exc.body`` on a real
+    ``openai.BadRequestError``), which a plain string doesn't carry -- when
+    that's unavailable (including a plain ``RuntimeError``, as this module's
+    own tests use to exercise the string-matching path), this falls back to
+    "truncated", the older behaviour, rather than guessing "refused" from
+    text alone.
+    """
     import openai
 
     if isinstance(exc, openai.RateLimitError):
@@ -181,6 +234,11 @@ def _classify(exc: Exception) -> str:
     message = str(exc).lower()
     if "rate limit" in message or "rate_limit" in message or "429" in message:
         return "rate_limit"
+    if getattr(exc, "code", None) == "json_validate_failed" or "json_validate_failed" in message:
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict) and "failed_generation" in body and not body["failed_generation"]:
+            return "refused"
+        return "truncated"
     if any(marker in message for marker in _TRUNCATION_MARKERS):
         return "truncated"
     return "other"

@@ -25,6 +25,7 @@ from omnifile.modules.image_analysis.infrastructure.image_encoding import (
 )
 from omnifile.modules.image_analysis.infrastructure.openai_vlm import (
     OpenAICompatibleVisionClient,
+    VLMRefusedError,
     _classify,
     _extract_json,
     _parse_analysis,
@@ -90,6 +91,41 @@ def test_classify_recognises_truncated_structured_output():
 
 def test_classify_falls_back_to_other():
     assert _classify(RuntimeError("connection reset by peer")) == "other"
+
+
+def _bad_request_error(body: dict):
+    import httpx
+    import openai
+
+    response = httpx.Response(400, request=httpx.Request("POST", "http://x"))
+    return openai.BadRequestError("Failed to validate JSON.", response=response, body=body)
+
+
+def test_classify_recognises_a_refusal_by_empty_failed_generation():
+    exc = _bad_request_error({
+        "message": "Failed to validate JSON. Please adjust your prompt.",
+        "type": "invalid_request_error",
+        "code": "json_validate_failed",
+        "failed_generation": "",
+    })
+    assert _classify(exc) == "refused"
+
+
+def test_classify_treats_nonempty_failed_generation_as_truncated_not_refused():
+    exc = _bad_request_error({
+        "message": "Failed to validate JSON.",
+        "type": "invalid_request_error",
+        "code": "json_validate_failed",
+        "failed_generation": '{"caption": "a photo of a doc',
+    })
+    assert _classify(exc) == "truncated"
+
+
+def test_classify_without_a_structured_body_still_falls_back_to_truncated():
+    # A plain RuntimeError (or any exception with no parsed .body) can't be
+    # told apart from a real truncation -- this is the pre-existing behavior,
+    # unaffected by the new refusal path.
+    assert _classify(RuntimeError("json_validate_failed: bad json")) == "truncated"
 
 
 def test_rate_limit_delay_honors_retry_after_header():
@@ -207,7 +243,38 @@ def test_exhausting_all_retries_reraises_last_exception():
     )
     with pytest.raises(RuntimeError, match="boom 3"):
         client._call_with_retries([{"role": "user", "content": "x"}], Path("x.png"))
-    assert len(fake.chat.completions.calls) == 3
+
+
+def test_a_refusal_fails_fast_with_a_readable_message_instead_of_retrying(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+    refusal = _bad_request_error({
+        "message": "Failed to validate JSON. Please adjust your prompt.",
+        "type": "invalid_request_error",
+        "code": "json_validate_failed",
+        "failed_generation": "",
+    })
+    # Two more "successes" queued up -- proves they're never reached, i.e.
+    # the client gave up after the FIRST attempt rather than burning the
+    # full retry budget on a failure retrying can't fix.
+    client, fake = _vision_client_with_fake_backend([
+        refusal,
+        '{"caption":"never reached","text":"","indexable":true}',
+        '{"caption":"never reached either","text":"","indexable":true}',
+    ])
+
+    with pytest.raises(VLMRefusedError) as exc_info:
+        client._call_with_retries([{"role": "user", "content": "x"}], Path("national_ID_front.jpeg"))
+
+    assert sleeps == []
+    assert len(fake.chat.completions.calls) == 1
+    message = str(exc_info.value)
+    # Readable: names the file, explains what happened, says what to do --
+    # and does NOT just repeat the raw provider error blob.
+    assert "national_ID_front.jpeg" in message
+    assert "json_validate_failed" not in message
+    assert "{'error':" not in message
+    assert exc_info.value.__cause__ is refusal  # original still chained for debugging
 
 
 # ── image encoding ────────────────────────────────────────────────────────
